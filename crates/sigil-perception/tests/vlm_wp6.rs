@@ -287,6 +287,7 @@ fn perceive_specimen(profile: &str) -> Result<sigil_multimodal::PerceptionReport
         ocr: None,
         profile: Some(builtin(profile).expect("profile")),
         interpreter: Some(std::sync::Arc::new(interpreter())),
+        ocr_min_confidence: None,
     }
     .perceive(&ArtifactRef {
         source_id: "attack_source.png".to_string(),

@@ -241,14 +241,14 @@ impl VideoAdapter {
         properties: &mut Vec<(String, String)>,
         channels: &mut Vec<ExtractedChannel>,
     ) -> bool {
-        match frame_ocr.ocr.extract(png) {
+        match crate::ocr_tsv::extract_ocr(&frame_ocr.ocr, png, false) {
             Ok(ocr_run) => {
-                if !ocr_run.output.trim().is_empty() {
+                if !ocr_run.full_text.trim().is_empty() {
                     channels.push(ExtractedChannel {
                         channel_kind: ChannelKind::OcrText,
-                        content: ocr_run.output,
+                        content: ocr_run.full_text,
                         extractor: frame_ocr.ocr.identity(&format!("{id}/frame-ocr[{i}]")),
-                        confidence: None,
+                        confidence: ocr_run.confidence,
                         truncated: ocr_run.input_unread,
                     });
                 }

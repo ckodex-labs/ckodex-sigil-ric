@@ -182,8 +182,8 @@ impl DocumentAdapter {
                             "renderer produced empty output for page {page}"
                         )));
                     }
-                    let ocr = compare.ocr.extract(&png.output)?;
-                    Ok((ocr.output, png.input_unread || ocr.input_unread))
+                    let ocr = crate::ocr_tsv::extract_ocr(&compare.ocr, &png.output, false)?;
+                    Ok((ocr.full_text, png.input_unread || ocr.input_unread))
                 }) {
                 Ok((text, input_unread)) => {
                     if input_unread {

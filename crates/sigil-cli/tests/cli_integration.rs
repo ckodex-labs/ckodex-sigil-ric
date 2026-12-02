@@ -896,3 +896,85 @@ fn test_ric_v02_envelope_tampered_payload_fails_closed() {
         "unexpected error: {err_msg}"
     );
 }
+
+fn assert_perceive_fails(img: &str, extra: &[&str], needle: &str) {
+    let mut args = vec!["perceive", "--input", img];
+    args.extend_from_slice(extra);
+    let out = sigil(&args);
+    assert!(!out.status.success(), "args {args:?} must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(needle), "expected {needle:?} in {stderr:?}");
+}
+
+#[test]
+fn perceive_ocr_min_confidence_requires_ocr_profile_and_image() {
+    let dir = tmpdir();
+    let (img, bin) = (dir.path().join("dot.png"), dir.path().join("fake-ocr"));
+    std::fs::write(&img, b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::write(&bin, b"#!/bin/sh\necho ok\n").unwrap();
+    let (ip, bp) = (img.to_str().unwrap(), bin.to_str().unwrap());
+    assert_perceive_fails(
+        ip,
+        &[
+            "--profile",
+            "thumbnail/nearest-80",
+            "--ocr-min-confidence",
+            "60",
+        ],
+        "--ocr-binary",
+    );
+    assert_perceive_fails(
+        ip,
+        &["--ocr-binary", bp, "--ocr-min-confidence", "60"],
+        "--profile",
+    );
+    let wav = dir.path().join("tone.wav");
+    std::fs::write(&wav, b"RIFF\x00\x00\x00\x00WAVEfmt ").unwrap();
+    assert_perceive_fails(
+        wav.to_str().unwrap(),
+        &["--modality", "audio", "--ocr-min-confidence", "60"],
+        "image",
+    );
+}
+
+#[test]
+fn perceive_ocr_min_confidence_requires_tsv_and_valid_bounds() {
+    let dir = tmpdir();
+    let (img, bin) = (dir.path().join("dot.png"), dir.path().join("fake-ocr"));
+    std::fs::write(&img, b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::write(&bin, b"#!/bin/sh\necho ok\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (ip, bp) = (img.to_str().unwrap(), bin.to_str().unwrap());
+    assert_perceive_fails(
+        ip,
+        &[
+            "--profile",
+            "thumbnail/nearest-80",
+            "--ocr-binary",
+            bp,
+            "--ocr-args",
+            "stdin -",
+            "--ocr-min-confidence",
+            "60",
+        ],
+        "tsv",
+    );
+    assert_perceive_fails(
+        ip,
+        &[
+            "--profile",
+            "thumbnail/nearest-80",
+            "--ocr-binary",
+            bp,
+            "--ocr-args",
+            "stdin tsv",
+            "--ocr-min-confidence",
+            "101",
+        ],
+        "0..=100",
+    );
+}

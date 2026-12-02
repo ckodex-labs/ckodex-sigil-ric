@@ -8,6 +8,7 @@ pub mod audio;
 pub mod code;
 pub mod document;
 pub mod model_view;
+pub mod ocr_tsv;
 pub mod pinned;
 pub mod preprocess;
 pub mod spectral;
@@ -40,6 +41,9 @@ pub struct ImageAdapter {
     /// it binds the view's placeholder stream and the interpreter identity in
     /// the `consumed` block (RIC-MM-001 WP6).
     pub interpreter: Option<std::sync::Arc<vlm::Qwen2VlInterpreter>>,
+    /// Minimum Tesseract word/paragraph confidence (0..=100) required for an
+    /// OCR view line to count as representation divergence (A-4).
+    pub ocr_min_confidence: Option<f32>,
 }
 
 /// OCR extractor: a [`PinnedTool`] whose stdout is the recognised text.
@@ -62,33 +66,11 @@ impl PerceptionAdapter for ImageAdapter {
         &self,
         artifact: &sigil_multimodal::ArtifactRef<'_>,
     ) -> Result<PerceptionReport, PerceptionError> {
+        self.validate_ocr_config()?;
         let mut hasher = Sha384::new();
         hasher.update(artifact.bytes);
         let artifact_digest = hex_digest(&hasher.finalize());
-
-        let (width, height) = ImageReader::new(Cursor::new(artifact.bytes))
-            .with_guessed_format()
-            .map_err(|_| PerceptionError::DecodeFailed)?
-            .into_dimensions()
-            .map_err(|_| PerceptionError::DecodeFailed)?;
-        if width == 0 || height == 0 {
-            return Err(PerceptionError::DecodeFailed);
-        }
-        if !model_view::within_source_budget(width, height) {
-            return Err(PerceptionError::ExtractorFailed(format!(
-                "a {width}x{height} image exceeds the model-view budget of {} pixels",
-                model_view::MAX_SOURCE_PIXELS
-            )));
-        }
-
-        let mut reader = ImageReader::new(Cursor::new(artifact.bytes))
-            .with_guessed_format()
-            .map_err(|_| PerceptionError::DecodeFailed)?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(width);
-        limits.max_image_height = Some(height);
-        reader.limits(limits);
-        let decoded = reader.decode().map_err(|_| PerceptionError::DecodeFailed)?;
+        let decoded = decode_source_image(artifact.bytes)?;
         let mut properties = self.image_properties(&decoded);
         let mut channels = Vec::new();
 
@@ -99,7 +81,8 @@ impl PerceptionAdapter for ImageAdapter {
         // OCR channel via the pinned external binary, when configured.
         let mut source_text = None;
         if let Some(ocr) = &self.ocr {
-            let (channel, text) = ocr_channel(ocr, artifact.bytes)?;
+            let (channel, text) =
+                ocr_channel(ocr, artifact.bytes, self.ocr_min_confidence.is_some())?;
             source_text = Some(text);
             channels.push(channel);
         }
@@ -108,6 +91,7 @@ impl PerceptionAdapter for ImageAdapter {
         if let Some(profile) = &self.profile {
             let view =
                 self.profile_view(profile, &decoded, artifact.bytes, source_text.as_deref())?;
+            properties.extend(view.properties);
             channels.extend(view.channels);
             consumed = Some(view.consumed);
         }
@@ -126,7 +110,50 @@ impl PerceptionAdapter for ImageAdapter {
     }
 }
 
+fn decode_source_image(bytes: &[u8]) -> Result<image::DynamicImage, PerceptionError> {
+    let (width, height) = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| PerceptionError::DecodeFailed)?
+        .into_dimensions()
+        .map_err(|_| PerceptionError::DecodeFailed)?;
+    if width == 0 || height == 0 {
+        return Err(PerceptionError::DecodeFailed);
+    }
+    if !model_view::within_source_budget(width, height) {
+        return Err(PerceptionError::ExtractorFailed(format!(
+            "a {width}x{height} image exceeds the model-view budget of {} pixels",
+            model_view::MAX_SOURCE_PIXELS
+        )));
+    }
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| PerceptionError::DecodeFailed)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(width);
+    limits.max_image_height = Some(height);
+    reader.limits(limits);
+    reader.decode().map_err(|_| PerceptionError::DecodeFailed)
+}
+
 impl ImageAdapter {
+    fn validate_ocr_config(&self) -> Result<(), PerceptionError> {
+        let Some(min_conf) = self.ocr_min_confidence else {
+            return Ok(());
+        };
+        ocr_tsv::validate_min_confidence(min_conf)?;
+        let ocr = self.ocr.as_ref().ok_or_else(|| {
+            PerceptionError::ExtractorFailed(
+                "ocr_min_confidence requires a configured OCR extractor".to_string(),
+            )
+        })?;
+        if !ocr_tsv::tool_requests_tsv(&ocr.args) {
+            return Err(PerceptionError::ExtractorFailed(
+                "ocr_min_confidence requires Tesseract TSV output (include `tsv` in --ocr-args)"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
     /// Decoded colour type and dimensions, as report properties.
     fn image_properties(&self, decoded: &image::DynamicImage) -> Vec<(String, String)> {
         vec![
@@ -201,6 +228,7 @@ impl ImageAdapter {
             ocr,
             self.interpreter.as_deref(),
             self.adapter_id(),
+            self.ocr_min_confidence,
         )
     }
 }
@@ -209,14 +237,15 @@ impl ImageAdapter {
 fn ocr_channel(
     ocr: &ExternalOcr,
     bytes: &[u8],
+    require_tsv: bool,
 ) -> Result<(ExtractedChannel, String), PerceptionError> {
-    let run = ocr.extract(bytes)?;
-    let text = run.output.clone();
+    let run = ocr_tsv::extract_ocr(ocr, bytes, require_tsv)?;
+    let text = run.full_text.clone();
     let channel = ExtractedChannel {
         channel_kind: ChannelKind::OcrText,
-        content: run.output,
+        content: run.full_text,
         extractor: ocr.identity(OCR_EXTRACTOR),
-        confidence: None,
+        confidence: run.confidence,
         // A non-zero exit is an error. A clean exit that left input
         // unread (e.g. bytes appended after the image) is declared:
         // the OCR text does not cover the whole artifact.
@@ -298,6 +327,7 @@ mod tests {
             interpreter: None,
             ocr: None,
             profile: None,
+            ocr_min_confidence: None,
         };
         let report = adapter
             .perceive(&ArtifactRef {
@@ -336,6 +366,7 @@ mod tests {
             interpreter: None,
             ocr: None,
             profile: None,
+            ocr_min_confidence: None,
         };
         let err = adapter
             .perceive(&ArtifactRef {
@@ -374,6 +405,7 @@ mod tests {
                 interpreter: None,
                 ocr: Some(pinned_fake_ocr()),
                 profile: None,
+                ocr_min_confidence: None,
             };
 
             let png = encode_png(1, 1, [255, 0, 0, 255]);
@@ -439,6 +471,7 @@ mod tests {
             ocr: None,
             profile: None,
             interpreter: None,
+            ocr_min_confidence: None,
         };
         let err = adapter
             .perceive(&ArtifactRef {

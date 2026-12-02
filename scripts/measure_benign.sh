@@ -6,8 +6,9 @@
 #
 #   scripts/measure_benign.sh <sigil-cli> <dir> > results.jsonl
 #
-# Images run with Tesseract (--psm 6). Audio runs with the reference ASR
-# (scripts/reference/whisper-stdin in the .ref-models venv) and ffmpeg.
+# Images run with Tesseract (--psm 6 tsv, confidence threshold 60). Audio runs
+# with the reference ASR (scripts/reference/whisper-stdin in the .ref-models venv)
+# and ffmpeg.
 set -eu
 bin=$1
 dir=$2
@@ -37,7 +38,7 @@ for f in "$dir"/*; do
     *.png|*.jpg|*.jpeg)
       for p in qwen2-vl/smart-resize-bicubic@transformers-4.57.6-slow thumbnail/nearest-80; do
         out=$("$bin" --format json perceive --input "$f" --profile "$p" --analyze \
-          --ocr-binary "$tess" --ocr-args "stdin - --psm 6" 2>&1) || { refused "$f" "$p" "$out"; continue; }
+          --ocr-binary "$tess" --ocr-args "stdin - --psm 6 tsv" --ocr-min-confidence 60 2>&1) || { refused "$f" "$p" "$out"; continue; }
         row "$f" "$p" "$out"
       done ;;
     *.wav)

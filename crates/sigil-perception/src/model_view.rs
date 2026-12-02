@@ -31,6 +31,7 @@ use crate::document::DIVERGENCE_VERSION;
 pub(crate) struct ViewExtraction {
     pub consumed: ConsumedView,
     pub channels: Vec<ExtractedChannel>,
+    pub properties: Vec<(String, String)>,
 }
 
 /// Source pixels a profile will convert to RGB8 and resample: larger inputs
@@ -63,6 +64,7 @@ pub(crate) fn image_view(
     ocr: Option<(&PinnedTool, &str)>,
     interpreter: Option<&Qwen2VlInterpreter>,
     adapter_id: &str,
+    ocr_min_confidence: Option<f32>,
 ) -> Result<ViewExtraction, PerceptionError> {
     let view = profile.model_view(image).ok_or_else(|| {
         PerceptionError::ExtractorFailed(format!(
@@ -89,7 +91,10 @@ pub(crate) fn image_view(
     if let Some(interpreter) = interpreter {
         bind_interpreter(&mut consumed, profile, interpreter, width, height)?;
     }
-    let channels = match ocr {
+    let ViewOcrChannels {
+        channels,
+        properties,
+    } = match ocr {
         Some((tool, source_text)) => ocr_view_channels(
             tool,
             source_text,
@@ -97,10 +102,46 @@ pub(crate) fn image_view(
             profile,
             &mut consumed,
             adapter_id,
+            ocr_min_confidence,
         )?,
-        None => Vec::new(),
+        None => ViewOcrChannels::default(),
     };
-    Ok(ViewExtraction { consumed, channels })
+    Ok(ViewExtraction {
+        consumed,
+        channels,
+        properties,
+    })
+}
+
+#[derive(Default)]
+struct ViewOcrChannels {
+    channels: Vec<ExtractedChannel>,
+    properties: Vec<(String, String)>,
+}
+
+fn gate_view_ocr_text(
+    extracted: &crate::ocr_tsv::ExtractedOcr,
+    adapter_id: &str,
+    min_confidence: Option<f32>,
+    properties: &mut Vec<(String, String)>,
+) -> Result<Option<String>, PerceptionError> {
+    let Some(threshold) = min_confidence else {
+        return Ok(None);
+    };
+    let tsv = extracted
+        .tsv
+        .as_ref()
+        .ok_or_else(|| failed("ocr_min_confidence requires Tesseract TSV output".to_string()))?;
+    let gated = tsv.gate_for_divergence(threshold)?;
+    properties.push((
+        format!("{adapter_id}.ocr.min_confidence"),
+        format!("{threshold:.1}"),
+    ));
+    properties.push((
+        format!("{adapter_id}.ocr.gated_lines"),
+        gated.dropped_lines.to_string(),
+    ));
+    Ok(Some(gated.text))
 }
 
 /// OCR on the model's view, then the divergence from the source OCR text.
@@ -112,33 +153,41 @@ fn ocr_view_channels(
     profile: &PreprocessorProfile,
     consumed: &mut ConsumedView,
     adapter_id: &str,
-) -> Result<Vec<ExtractedChannel>, PerceptionError> {
+    min_confidence: Option<f32>,
+) -> Result<ViewOcrChannels, PerceptionError> {
     let factor = OCR_MIN_SIDE
         .div_ceil(view_image.width.min(view_image.height).max(1))
         .max(1);
     let png = encode_png(&replicate(view_image, factor)?)?;
-    let run = tool.extract(&png)?;
+    let extracted = crate::ocr_tsv::extract_ocr(tool, &png, min_confidence.is_some())?;
     let identity = view_identity(tool, OCR_EXTRACTOR, profile, &format!("nearest-x{factor}"));
     consumed.extractor = Some(identity.identity_digest.clone());
+    let mut properties = Vec::new();
+    let gated = gate_view_ocr_text(&extracted, adapter_id, min_confidence, &mut properties)?;
+    let compare_text = gated.as_deref().unwrap_or(&extracted.full_text);
     let mut channels = Vec::new();
-    channels.extend(divergence(
-        &run.output,
+    channels.extend(divergence_with_confidence(
+        compare_text,
         source_text,
         &tool.identity(OCR_EXTRACTOR),
         &identity,
         adapter_id,
+        min_confidence,
     ));
     channels.insert(
         0,
         ExtractedChannel {
             channel_kind: ChannelKind::OcrText,
-            content: run.output,
+            content: extracted.full_text,
             extractor: identity,
-            confidence: None,
-            truncated: run.input_unread,
+            confidence: extracted.confidence,
+            truncated: extracted.input_unread,
         },
     );
-    Ok(channels)
+    Ok(ViewOcrChannels {
+        channels,
+        properties,
+    })
 }
 
 /// Bind the placeholder stream the interpreter derives from the view size.
@@ -238,7 +287,11 @@ pub(crate) fn audio_view(
             },
         );
     }
-    Ok(ViewExtraction { consumed, channels })
+    Ok(ViewExtraction {
+        consumed,
+        channels,
+        properties: Vec::new(),
+    })
 }
 
 /// The waveform a profile produces, with its parity, rate and the transform
@@ -390,17 +443,35 @@ fn divergence(
     view: &ExtractorIdentity,
     adapter_id: &str,
 ) -> Option<ExtractedChannel> {
+    divergence_with_confidence(view_text, source_text, source, view, adapter_id, None)
+}
+
+fn divergence_with_confidence(
+    view_text: &str,
+    source_text: &str,
+    source: &ExtractorIdentity,
+    view: &ExtractorIdentity,
+    adapter_id: &str,
+    min_confidence: Option<f32>,
+) -> Option<ExtractedChannel> {
     let lines = crate::document::divergent_lines(view_text, source_text);
-    (!lines.is_empty()).then(|| ExtractedChannel {
+    if lines.is_empty() {
+        return None;
+    }
+    let mut evidence = vec![
+        ("source", source.identity_digest.clone()),
+        ("view", view.identity_digest.clone()),
+    ];
+    if let Some(min_conf) = min_confidence {
+        evidence.push(("ocr_min_confidence", format!("{min_conf:.1}")));
+    }
+    Some(ExtractedChannel {
         channel_kind: ChannelKind::Divergence,
         content: lines.join("\n"),
         extractor: in_process_identity(
             format!("{adapter_id}/model-view-divergence"),
             DIVERGENCE_VERSION,
-            &[
-                ("source", source.identity_digest.clone()),
-                ("view", view.identity_digest.clone()),
-            ],
+            &evidence,
         ),
         confidence: None,
         truncated: false,

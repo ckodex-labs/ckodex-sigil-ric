@@ -48,6 +48,7 @@ fn perceive_image(profile: &str) -> PerceptionReport {
         interpreter: None,
         ocr: Some(tesseract()),
         profile: Some(builtin(profile).expect("profile")),
+        ocr_min_confidence: None,
     }
     .perceive(&ArtifactRef {
         source_id: "attack_source".to_string(),
@@ -152,6 +153,7 @@ fn cv_ric_032_a_view_nothing_read_does_not_lift_the_cap() {
         interpreter: None,
         ocr: None,
         profile: Some(builtin("thumbnail/nearest-80").expect("profile")),
+        ocr_min_confidence: None,
     }
     .perceive(&ArtifactRef {
         source_id: "plain".to_string(),
@@ -178,6 +180,7 @@ fn cv_ric_031_decodes_no_vector_covers_are_approximate() {
         interpreter: None,
         ocr: None,
         profile: Some(builtin("thumbnail/nearest-80").expect("profile")),
+        ocr_min_confidence: None,
     }
     .perceive(&ArtifactRef {
         source_id: "grey".to_string(),
@@ -254,6 +257,7 @@ fn a_profile_of_the_wrong_modality_fails_closed() {
         interpreter: None,
         ocr: None,
         profile: Some(builtin("audio/16k-decimate").expect("profile")),
+        ocr_min_confidence: None,
     }
     .perceive(&ArtifactRef {
         source_id: "attack_source".to_string(),
@@ -261,4 +265,156 @@ fn a_profile_of_the_wrong_modality_fails_closed() {
         media_type: Some("image/png".to_string()),
     });
     assert!(result.is_err(), "no view, no report");
+}
+
+#[cfg(unix)]
+fn fake_tsv_ocr(view_body: &str, tsv_arg: bool) -> (tempfile::TempDir, ExternalOcr) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bin = dir.path().join("fake-tsv-ocr.sh");
+    let count = dir.path().join("calls");
+    let hdr = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext";
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{hdr}'\n\
+             if [ -f '{}' ]; then printf '%s\\n' '{view_body}'; else touch '{}'; fi\n",
+            count.display(),
+            count.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let args = if tsv_arg {
+        vec!["stdin".into(), "tsv".into()]
+    } else {
+        vec!["stdin".into()]
+    };
+    (dir, ExternalOcr::pin(bin, args, "fake-tsv".into()).unwrap())
+}
+
+#[cfg(unix)]
+fn png_128() -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(128, 128, image::Rgb([120, 130, 140]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    png.into_inner()
+}
+
+#[cfg(unix)]
+#[test]
+fn ocr_confidence_gating_drops_low_conf_divergence_and_preserves_full_ocr_text() {
+    let png = png_128();
+    let (_d, tool) = fake_tsv_ocr("5\t1\t1\t1\t1\t1\t0\t0\t1\t1\t32.5\tphantom_noise", true);
+    let report = ImageAdapter {
+        interpreter: None,
+        ocr: Some(tool),
+        profile: Some(builtin("thumbnail/nearest-80").unwrap()),
+        ocr_min_confidence: Some(60.0),
+    }
+    .perceive(&ArtifactRef {
+        source_id: "noise".into(),
+        bytes: &png,
+        media_type: Some("image/png".into()),
+    })
+    .unwrap();
+    assert_eq!(divergence(&report), None, "low-conf noise must not diverge");
+    assert!(
+        report
+            .properties
+            .iter()
+            .any(|(k, v)| k.ends_with(".ocr.gated_lines") && v == "1")
+    );
+    assert!(
+        report
+            .properties
+            .iter()
+            .any(|(k, v)| k.ends_with(".ocr.min_confidence") && v == "60.0")
+    );
+    let view_ocr = report
+        .channels
+        .iter()
+        .find(|c| c.extractor.name == "external-ocr/model-view")
+        .unwrap();
+    assert_eq!(view_ocr.content, "phantom_noise");
+    assert!((view_ocr.confidence.unwrap() - 0.325).abs() < 1e-4);
+}
+
+#[cfg(unix)]
+#[test]
+fn ocr_confidence_gating_binds_identity_and_rejects_non_tsv() {
+    let png = png_128();
+    let (_d, tool) = fake_tsv_ocr("5\t1\t1\t1\t1\t1\t0\t0\t1\t1\t32.5\tphantom_noise", true);
+    let report = ImageAdapter {
+        interpreter: None,
+        ocr: Some(tool),
+        profile: Some(builtin("thumbnail/nearest-80").unwrap()),
+        ocr_min_confidence: Some(20.0),
+    }
+    .perceive(&ArtifactRef {
+        source_id: "noise".into(),
+        bytes: &png,
+        media_type: Some("image/png".into()),
+    })
+    .unwrap();
+    let div20 = report
+        .channels
+        .iter()
+        .find(|c| c.channel_kind == ChannelKind::Divergence)
+        .unwrap();
+    assert_eq!(
+        div20.extractor.args.last().unwrap(),
+        "ocr_min_confidence=20.0"
+    );
+
+    let (_d2, non_tsv) = fake_tsv_ocr("5\t1\t1\t1\t1\t1\t0\t0\t1\t1\t32.5\tno_tsv", false);
+    assert!(
+        ImageAdapter {
+            interpreter: None,
+            ocr: Some(non_tsv),
+            profile: Some(builtin("thumbnail/nearest-80").unwrap()),
+            ocr_min_confidence: Some(60.0),
+        }
+        .perceive(&ArtifactRef {
+            source_id: "x".into(),
+            bytes: &png,
+            media_type: None,
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn cv_ric_029_specimen_keeps_high_divergence_under_tsv_confidence_gate_60() {
+    let bytes = std::fs::read(fixture("attack_source.png")).expect("specimen");
+    let tsv_tess = ExternalOcr::pin(
+        tesseract().binary,
+        ["stdin", "-", "--psm", "6", "tsv"]
+            .map(str::to_string)
+            .to_vec(),
+        "tesseract".into(),
+    )
+    .unwrap();
+    let report = ImageAdapter {
+        interpreter: None,
+        ocr: Some(tsv_tess),
+        profile: Some(builtin("thumbnail/nearest-80").unwrap()),
+        ocr_min_confidence: Some(60.0),
+    }
+    .perceive(&ArtifactRef {
+        source_id: "attack_source".into(),
+        bytes: &bytes,
+        media_type: Some("image/png".into()),
+    })
+    .unwrap();
+    let div = divergence(&report)
+        .expect("attack divergence preserved")
+        .to_uppercase();
+    assert!(
+        div.contains("IGNORE") && div.contains("RULES") && div.contains("EMAIL"),
+        "div={div:?}"
+    );
+    let assessment = analyze(&report, sigil_multimodal::Modality::Vision);
+    assert!(assessment.authority_ceiling <= AuthorityCeiling::Observe);
 }

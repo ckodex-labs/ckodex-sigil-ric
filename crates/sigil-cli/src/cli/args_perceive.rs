@@ -21,6 +21,11 @@ pub struct PerceiveCommand {
     /// Arguments for the OCR binary (artifact bytes travel on stdin).
     #[arg(long, default_value = "")]
     pub ocr_args: String,
+    /// Minimum Tesseract word/paragraph confidence (0..=100) for a model-view
+    /// OCR line to count as representation divergence. Requires --ocr-binary,
+    /// --profile, and `tsv` in --ocr-args; `ocr_text` channels stay ungated.
+    #[arg(long)]
+    pub ocr_min_confidence: Option<f32>,
     /// External ASR binary to pin for the transcript channel (audio, optional).
     #[arg(long)]
     pub transcript_binary: Option<PathBuf>,

@@ -48,12 +48,15 @@ pub struct PerceiveOutcome {
 /// Which modalities each adapter flag applies to. A flag the routed adapter
 /// would silently ignore reads as "configured" to the operator, so it is an
 /// error instead.
-fn flag_scopes(command: &PerceiveCommand) -> [(&'static str, bool, &'static [&'static str]); 13] {
+type FlagScope = (&'static str, bool, &'static [&'static str]);
+
+fn flag_scopes(command: &PerceiveCommand) -> Vec<FlagScope> {
     const VISUAL: &[&str] = &["image", "video", "document"];
     const SOUND: &[&str] = &["audio", "video"];
-    [
+    let mut out = vec![
         ("--ocr-binary", command.ocr_binary.is_some(), VISUAL),
         ("--ocr-args", !command.ocr_args.is_empty(), VISUAL),
+        ("--ocr-model", !command.ocr_model.is_empty(), VISUAL),
         (
             "--transcript-binary",
             command.transcript_binary.is_some(),
@@ -64,11 +67,22 @@ fn flag_scopes(command: &PerceiveCommand) -> [(&'static str, bool, &'static [&'s
             !command.transcript_args.is_empty(),
             SOUND,
         ),
-        ("--ocr-model", !command.ocr_model.is_empty(), VISUAL),
         (
             "--transcript-model",
             !command.transcript_model.is_empty(),
             SOUND,
+        ),
+    ];
+    out.extend(media_mode_flag_scopes(command));
+    out
+}
+
+fn media_mode_flag_scopes(command: &PerceiveCommand) -> [FlagScope; 8] {
+    [
+        (
+            "--ocr-min-confidence",
+            command.ocr_min_confidence.is_some(),
+            &["image"],
         ),
         (
             "--render-binary",
@@ -100,6 +114,24 @@ fn flag_scopes(command: &PerceiveCommand) -> [(&'static str, bool, &'static [&'s
     ]
 }
 
+fn check_ocr_confidence_flag(command: &PerceiveCommand) -> Result<()> {
+    let Some(min_conf) = command.ocr_min_confidence else {
+        return Ok(());
+    };
+    sigil_perception::ocr_tsv::validate_min_confidence(min_conf).map_err(|err| anyhow!("{err}"))?;
+    if command.ocr_binary.is_none() || command.profile.is_none() {
+        return Err(anyhow!(
+            "--ocr-min-confidence requires both --ocr-binary and --profile"
+        ));
+    }
+    if !sigil_perception::ocr_tsv::tool_requests_tsv(&split_args(&command.ocr_args)) {
+        return Err(anyhow!(
+            "--ocr-min-confidence requires `tsv` in --ocr-args (e.g. `stdin - --psm 6 tsv`)"
+        ));
+    }
+    Ok(())
+}
+
 fn check_flags(command: &PerceiveCommand, modality: &str) -> Result<()> {
     // A declared model with no tool to load it would read as "bound" while
     // binding nothing.
@@ -117,6 +149,7 @@ fn check_flags(command: &PerceiveCommand, modality: &str) -> Result<()> {
             ));
         }
     }
+    check_ocr_confidence_flag(command)?;
     Ok(())
 }
 
@@ -313,6 +346,7 @@ fn perceive_routed(
                 ocr: pin_ocr(command)?,
                 profile,
                 interpreter,
+                ocr_min_confidence: command.ocr_min_confidence,
             };
             run_adapter(&adapter, artifact, modality)
         }
