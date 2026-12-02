@@ -34,6 +34,93 @@ fn bundle_roundtrip_verifies_offline() {
     );
 }
 
+fn p256_self_signed_certificate(key: &p256::ecdsa::SigningKey) -> Vec<u8> {
+    use der::Encode;
+    use p256::ecdsa::{Signature as P256Sig, signature::Signer as _};
+    use x509_cert::spki::SubjectPublicKeyInfoOwned;
+
+    let spki = SubjectPublicKeyInfoOwned::from_key(*key.verifying_key()).expect("spki");
+    let alg = AlgorithmIdentifierOwned {
+        oid: const_oid::db::rfc5912::ECDSA_WITH_SHA_256,
+        parameters: None,
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock");
+    let tbs = x509_cert::certificate::TbsCertificate {
+        version: x509_cert::certificate::Version::V3,
+        serial_number: x509_cert::serial_number::SerialNumber::new(&[2]).expect("serial"),
+        signature: alg.clone(),
+        issuer: x509_cert::name::Name::default(),
+        validity: x509_cert::time::Validity {
+            not_before: x509_cert::time::Time::UtcTime(
+                der::asn1::UtcTime::from_unix_duration(std::time::Duration::from_secs(
+                    now.as_secs() - 60,
+                ))
+                .expect("nb"),
+            ),
+            not_after: x509_cert::time::Time::UtcTime(
+                der::asn1::UtcTime::from_unix_duration(std::time::Duration::from_secs(
+                    now.as_secs() + 3600,
+                ))
+                .expect("na"),
+            ),
+        },
+        subject: x509_cert::name::Name::default(),
+        subject_public_key_info: spki,
+        issuer_unique_id: None,
+        subject_unique_id: None,
+        extensions: None,
+    };
+    let self_sig: P256Sig = key.sign(b"self");
+    x509_cert::certificate::Certificate {
+        tbs_certificate: tbs,
+        signature_algorithm: alg,
+        signature: der::asn1::BitString::new(0, self_sig.to_der().as_bytes().to_vec())
+            .expect("bits"),
+    }
+    .to_der()
+    .expect("der")
+}
+
+#[test]
+fn bundle_verifies_p256_der_signature_and_rejects_tampered_message_digest() {
+    use base64::Engine as _;
+    use p256::ecdsa::{Signature as P256Sig, SigningKey as P256Key, signature::Signer as _};
+    use sha2::Digest as _;
+
+    let key = P256Key::from_slice(&[11u8; 32]).expect("p256 key");
+    let message = b"p256 der bundle payload";
+    let cert_der = p256_self_signed_certificate(&key);
+    let sig: P256Sig = key.sign(message);
+    let mut bundle = SigstoreBundle {
+        media_type: BUNDLE_MEDIA_TYPE.to_string(),
+        verification_material: BundleVerificationMaterial {
+            x509_certificate_chain: BundleX509Chain {
+                certificates: vec![BundleCertificate {
+                    raw_bytes: base64::engine::general_purpose::STANDARD.encode(&cert_der),
+                }],
+            },
+        },
+        message_signature: BundleMessageSignature {
+            message_digest: BundleMessageDigest {
+                algorithm: "SHA2_256".to_string(),
+                digest: base64::engine::general_purpose::STANDARD
+                    .encode(sha2::Sha256::digest(message)),
+            },
+            signature: base64::engine::general_purpose::STANDARD.encode(sig.to_der().as_bytes()),
+        },
+    };
+    assert_eq!(verify_bundle(&bundle, message), Ok(()));
+
+    bundle.message_signature.message_digest.digest =
+        base64::engine::general_purpose::STANDARD.encode([0u8; 32]);
+    assert_eq!(
+        verify_bundle(&bundle, message),
+        Err(SignatureVerifyError::Mismatch)
+    );
+}
+
 #[test]
 fn bundle_rejects_wrong_media_type() {
     let signing_key =

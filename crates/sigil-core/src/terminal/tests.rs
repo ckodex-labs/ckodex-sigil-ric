@@ -204,3 +204,127 @@ fn skipped_and_failed_reports_are_visible() {
     let failed = TerminalReport::failed("ghostty", "parser blew up");
     assert!(matches!(failed.status, TerminalStatus::Failed { .. }));
 }
+
+#[test]
+fn trailing_high_severity_survives_max_sequences_cap_and_marks_truncated() {
+    let mut seqs = vec![seq(csi("sgr"), 0, 4, ""); 5];
+    seqs.push(seq(
+        TerminalSequenceKind::Osc {
+            command: "clipboard_contents".to_string(),
+        },
+        20,
+        40,
+        "OSC 52",
+    ));
+    let (findings, report) = detect_terminal_escapes(&seqs, "fake", 3);
+    assert_eq!(findings.len(), 3);
+    assert!(report.truncated);
+    assert_eq!(findings[0].severity, Severity::High);
+    assert!(findings[0].evidence.contains("clipboard-write"));
+}
+
+#[test]
+fn window_loss_marks_truncated_even_below_max_sequences_and_survives_flood() {
+    let single = vec![seq(
+        TerminalSequenceKind::Pattern {
+            name: "window_degraded".to_string(),
+        },
+        0,
+        5,
+        "loss",
+    )];
+    let (_, report_single) = detect_terminal_escapes(&single, "fake", 16);
+    assert!(report_single.truncated);
+
+    let mut flood = vec![
+        seq(
+            TerminalSequenceKind::Osc {
+                command: "clipboard_contents".to_string(),
+            },
+            0,
+            10,
+            "OSC 52",
+        );
+        10
+    ];
+    flood.push(seq(
+        TerminalSequenceKind::Pattern {
+            name: "window_unmodeled".to_string(),
+        },
+        20,
+        30,
+        "unmodeled",
+    ));
+    let (findings, report) = detect_terminal_escapes(&flood, "fake", 4);
+    assert!(report.truncated);
+    assert_eq!(findings[0].severity, Severity::High);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.evidence.contains("unmodeled terminal op"))
+    );
+
+    let (empty, report_zero) = detect_terminal_escapes(&flood, "fake", 0);
+    assert!(empty.is_empty());
+    assert!(report_zero.truncated);
+    assert!(report_zero.window_loss);
+    assert_eq!(report_zero.max_severity, Severity::High);
+}
+
+struct MultiTerminalScanner;
+
+impl crate::terminal::TerminalSequenceScanner for MultiTerminalScanner {
+    fn name(&self) -> &str {
+        "multi"
+    }
+    fn scan(&self, _: &[u8]) -> Result<Vec<TerminalSequence>, String> {
+        Ok(vec![
+            seq(csi("cursor_up"), 0, 1, "low-1"),
+            seq(csi("sgr_conceal"), 1, 2, "med-1"),
+            seq(
+                TerminalSequenceKind::Osc {
+                    command: "clipboard_contents".to_string(),
+                },
+                2,
+                3,
+                "high-1",
+            ),
+        ])
+    }
+}
+
+#[test]
+fn terminal_cap_preserves_threat_count_score_severity_and_verdict() {
+    use crate::{Policy, Sigil, Vocab};
+    let scan_with_cap = |cap: usize| {
+        let mut policy = Policy::default();
+        policy.scan.terminal_escapes.enabled = true;
+        policy.scan.terminal_escapes.max_sequences = cap;
+        let engine = Sigil::new(Vocab::tiktoken("cl100k_base"), policy)
+            .expect("engine")
+            .with_terminal_scanner(std::sync::Arc::new(MultiTerminalScanner));
+        engine.scan_text("abc").expect("scan")
+    };
+    let uncapped = scan_with_cap(64);
+    let capped_one = scan_with_cap(1);
+    let capped_zero = scan_with_cap(0);
+    for other in [&capped_one, &capped_zero] {
+        assert_eq!(
+            other.assessment.max_severity,
+            uncapped.assessment.max_severity
+        );
+        assert_eq!(
+            other.assessment.threat_count,
+            uncapped.assessment.threat_count
+        );
+        assert!(
+            (other.assessment.injection_score - uncapped.assessment.injection_score).abs() < 1e-6,
+            "score changed across cap: {} vs {}",
+            other.assessment.injection_score,
+            uncapped.assessment.injection_score
+        );
+        assert_eq!(other.assessment.verdict, uncapped.assessment.verdict);
+    }
+    assert_eq!(uncapped.assessment.threat_count, 3);
+    assert_eq!(capped_zero.evidence.expect("evidence").findings.len(), 0);
+}

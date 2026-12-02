@@ -315,6 +315,55 @@ fn transcript_channel_flows_through_kernel_mapping_as_derived() {
     }
 }
 
+#[test]
+fn crafted_wav_header_does_not_drive_unbounded_sample_reads() {
+    // 44-byte canonical PCM WAV header claiming 0x7FFF_0000 data bytes,
+    // with zero actual payload bytes after the header.
+    let mut wav = Vec::with_capacity(44);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&0x7FFF_0024u32.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&16000u32.to_le_bytes());
+    wav.extend_from_slice(&32000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&0x7FFF_0000u32.to_le_bytes());
+
+    let reader = hound::WavReader::new(Cursor::new(&wav)).expect("header parses");
+    let spec = reader.spec();
+    let scale = crate::spectral::normalization_factor(spec.bits_per_sample);
+    let (samples, dropped) = sampling::read_samples_f32(&wav, &spec, scale);
+    assert!(samples.is_empty());
+    assert!(dropped > 0);
+
+    let adapter = AudioAdapter {
+        resampler: None,
+        transcript: None,
+        profile: None,
+    };
+    let report = adapter
+        .perceive(&ArtifactRef {
+            source_id: "crafted.wav".to_string(),
+            bytes: &wav,
+            media_type: Some("audio/wav".to_string()),
+        })
+        .expect("crafted header degrades cleanly");
+    assert!(
+        report
+            .properties
+            .iter()
+            .any(|(k, _)| k.ends_with(".dropped_samples"))
+    );
+    assert!(
+        report.channels.iter().any(|c| c.truncated),
+        "dropped samples must mark truncation even when no spectral channel was emitted"
+    );
+}
+
 mod transcript_tests {
     use super::super::transcript::ExternalTranscript;
     use sigil_multimodal::PerceptionError;

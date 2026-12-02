@@ -161,27 +161,138 @@ fn pinning_a_missing_binary_fails() {
     assert!(PinnedTool::pin(missing, Vec::new(), "v".to_string()).is_err());
 }
 
-/// Linux reports `ETXTBSY` when a binary is executed while a file handle
-/// holds it open for writing (as a forking sibling thread can, mid-write).
-/// The spawn retries that one error a bounded number of times, then fails
-/// closed with the cause; it never waits without limit.
+/// Staging a private verified copy avoids `ETXTBSY` on an unmodified binary
+/// held open for writing, while still rejecting any post-pin byte mutation.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_binary_held_open_for_writing_fails_after_bounded_retries() {
+fn staged_execution_ignores_unmodified_open_writer_and_rejects_mutation() {
     let script = Script::new("busy", "exec cat");
     let tool = script.tool();
     let held = std::fs::OpenOptions::new()
         .write(true)
         .open(&script.0)
-        .expect("hold for writing");
-    let started = Instant::now();
-    let err = tool.run(b"x").expect_err("busy binary");
+        .expect("hold without truncating");
+    let out = tool.run(b"ok").expect("verified bytes run cleanly");
     drop(held);
-    assert!(failure_message(err).contains("could not spawn"));
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "the retries are bounded"
+    assert_eq!(out.output, b"ok");
+    std::fs::write(&script.0, "#!/bin/sh\necho tampered\n").expect("mutate");
+    let err = tool.run(b"ok").expect_err("tampered bytes must fail");
+    assert!(failure_message(err).contains("digest changed since pinning"));
+}
+
+#[cfg(unix)]
+#[test]
+fn staged_execution_runs_private_readonly_copy_immune_to_source_swap() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bin = dir.path().join("selfcheck.sh");
+    let flag = dir.path().join("ready");
+    let body = format!(
+        "#!/bin/sh\nprintf '%s' \"$0\"\ntouch '{}'\nsleep 0.25\nprintf '|%s' \"$(cat)\"\n",
+        flag.display()
     );
-    // Once the writer is gone, the same tool runs.
-    assert_eq!(tool.run(b"ok").expect("run").output, b"ok");
+    std::fs::write(&bin, body).expect("write");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let tool = PinnedTool::pin(bin.clone(), Vec::new(), "v".to_string()).expect("pin");
+    let handle = std::thread::spawn(move || tool.run(b"payload"));
+    for _ in 0..100 {
+        if flag.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(flag.exists(), "child started");
+    std::fs::write(&bin, "#!/bin/sh\necho SWAPPED\nexit 9\n").expect("overwrite source mid-run");
+    let out = handle.join().expect("thread").expect("run");
+    let text = String::from_utf8(out.output).expect("utf8");
+    let (argv0, payload) = text.split_once('|').expect("separator");
+    assert_ne!(std::path::Path::new(argv0), bin.as_path());
+    assert_eq!(payload, "payload");
+    assert!(!std::path::Path::new(argv0).exists(), "staging dir cleaned");
+}
+
+#[test]
+fn modified_binary_after_pin_is_rejected_and_secrets_are_not_inherited() {
+    let script = Script::new(
+        "envcheck",
+        "printf '%s' \"${CARGO_MANIFEST_DIR:-stripped}\"",
+    );
+    let tool = script.tool();
+
+    // CARGO_MANIFEST_DIR is present in the test process, so receiving "stripped"
+    // proves child spawn strips non-allowlisted ambient variables.
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    let out = tool.run(b"").expect("unmodified script runs");
+    assert_eq!(out.output, b"stripped");
+
+    // Mutate binary on disk after pinning: pre-spawn verification must fail closed.
+    std::fs::write(&script.0, "#!/bin/sh\necho tampered\n").expect("overwrite");
+    let err = tool.run(b"").expect_err("tampered binary must fail");
+    assert!(failure_message(err).contains("digest changed since pinning"));
+}
+
+#[test]
+fn pin_canonicalizes_relative_path_and_run_rejects_relative_binary() {
+    let script = Script::new("relcheck", "echo ok");
+    let mut tool = script.tool();
+    assert!(tool.binary.is_absolute());
+
+    // Relative binary paths must never rely on PATH at spawn time.
+    tool.binary = PathBuf::from("echo");
+    let err = tool.run(b"").expect_err("relative binary path must fail");
+    assert!(failure_message(err).contains("binary path must be absolute"));
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_world_writable_and_symlink_binaries() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bin = dir.path().join("ww.sh");
+    std::fs::write(&bin, "#!/bin/sh\necho hi\n").expect("write");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let tool = PinnedTool::pin(bin.clone(), Vec::new(), "v".to_string()).expect("pin");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o777)).expect("chmod ww");
+    let err = tool.run(b"").expect_err("world-writable must fail");
+    assert!(failure_message(err).contains("world-writable"));
+
+    let link = dir.path().join("link.sh");
+    symlink(&bin, &link).expect("symlink");
+    let mut symlink_tool = PinnedTool {
+        binary: link,
+        ..tool
+    };
+    let err = symlink_tool.run(b"").expect_err("symlink must fail");
+    assert!(failure_message(err).contains("symlink"));
+    symlink_tool.binary = bin;
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_fifo_without_blocking() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let regular = dir.path().join("ok.sh");
+    std::fs::write(&regular, "#!/bin/sh\necho ok\n").expect("write");
+    let fifo = dir.path().join("pipe");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(status.success());
+    let started = Instant::now();
+    assert!(PinnedTool::pin(regular, Vec::new(), "v".to_string()).is_ok());
+    let mut fifo_tool = PinnedTool {
+        binary: fifo.clone(),
+        args: Vec::new(),
+        version: "v".to_string(),
+        binary_digest: "00".repeat(48),
+        model_digests: Vec::new(),
+        limits: ExecLimits::default(),
+    };
+    let err = fifo_tool.run(b"").expect_err("fifo must fail fast");
+    assert!(failure_message(err).contains("regular file"));
+    assert!(PinnedTool::pin(fifo, Vec::new(), "v".to_string()).is_err());
+    assert!(started.elapsed() < Duration::from_secs(2));
+    fifo_tool.binary_digest.clear();
 }

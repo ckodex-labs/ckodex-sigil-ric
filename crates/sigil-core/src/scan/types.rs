@@ -61,13 +61,17 @@ pub(crate) fn summarize_findings(findings: &[ScanFinding]) -> Summary {
     }
 }
 
+pub(crate) fn finding_score(finding: &ScanFinding) -> f32 {
+    let severity = finding.severity.rank() as f32 / 4.0;
+    severity * (0.25 + finding.confidence.max(0.1))
+}
+
 pub(crate) fn score_findings(findings: &[ScanFinding]) -> f32 {
-    let mut score = 0.0;
-    for finding in findings {
-        let severity = finding.severity.rank() as f32 / 4.0;
-        score += severity * (0.25 + finding.confidence.max(0.1));
-    }
-    score.clamp(0.0, 1.0)
+    findings
+        .iter()
+        .map(finding_score)
+        .sum::<f32>()
+        .clamp(0.0, 1.0)
 }
 
 pub(crate) fn annotate_graphemes(tainted: &mut [TaintedGrapheme], findings: &[ScanFinding]) {

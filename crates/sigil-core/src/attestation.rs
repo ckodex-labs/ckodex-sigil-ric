@@ -181,6 +181,7 @@ pub fn attest_representation(
     receipt: &crate::types::RepresentationReceipt,
     signer: &dyn ReceiptSigner,
 ) -> Result<DsseEnvelope, AttestationError> {
+    crate::receipt::signing_message(receipt)?;
     sign_statement(&receipt_statement(receipt), signer)
 }
 
@@ -208,6 +209,9 @@ pub fn verify_attestation(
     envelope: &DsseEnvelope,
     verification_key_hex: &str,
 ) -> Result<(), SignatureVerifyError> {
+    if envelope.payload_type != PAYLOAD_TYPE {
+        return Err(SignatureVerifyError::InvalidSignature);
+    }
     let payload = base64::engine::general_purpose::STANDARD
         .decode(&envelope.payload)
         .map_err(|_| SignatureVerifyError::InvalidSignature)?;
@@ -254,6 +258,8 @@ fn pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
 pub enum AttestationError {
     #[error("statement serialization failed")]
     Serialization,
+    #[error("invalid receipt for attestation: {0}")]
+    InvalidReceipt(#[from] crate::receipt::ReceiptVerifyError),
 }
 
 #[cfg(test)]
@@ -340,6 +346,60 @@ mod tests {
             pae,
             b"DSSEv1 16 application/json 2 {}".to_vec(),
             "PAE must match the DSSE pre-authentication encoding"
+        );
+    }
+
+    #[test]
+    fn wrong_payload_type_is_rejected_even_with_valid_signature() {
+        use base64::Engine as _;
+        let signer = signer();
+        let payload = br#"{"_type":"https://in-toto.io/Statement/v1"}"#;
+        let payload_type = "application/json".to_string();
+        let pae_bytes = pae(&payload_type, payload);
+        let sig = signer.sign(&pae_bytes);
+        let envelope = DsseEnvelope {
+            payload_type,
+            payload: base64::engine::general_purpose::STANDARD.encode(payload),
+            signatures: vec![DsseSignature {
+                keyid: signer.key_id(),
+                sig: base64::engine::general_purpose::STANDARD.encode(sig),
+            }],
+        };
+        assert_eq!(
+            verify_attestation(&envelope, &signer.verification_key_hex()),
+            Err(SignatureVerifyError::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn v2_receipt_with_consumed_is_rejected_for_attestation() {
+        let signer = signer();
+        let receipt = crate::types::RepresentationReceipt {
+            receipt_version: 2,
+            raw_digest: "a".repeat(96),
+            canonical_digest: "b".repeat(96),
+            digest_algorithm: "sha384".to_string(),
+            normalization: "nfc".to_string(),
+            vocab: "cl100k_base".to_string(),
+            token_count: 3,
+            consumed: Some(crate::receipt::ConsumedView {
+                profile: "p".to_string(),
+                profile_digest: "c".repeat(96),
+                digest: "d".repeat(96),
+                parity: crate::receipt::ConsumedParity::ReferenceMatched,
+                extractor: None,
+                placeholders: None,
+                placeholder_stream_digest: None,
+                interpreter: None,
+                delivery: None,
+            }),
+            signature: None,
+        };
+        assert_eq!(
+            attest_representation(&receipt, &signer),
+            Err(AttestationError::InvalidReceipt(
+                crate::receipt::ReceiptVerifyError::UnsignedConsumedBlock
+            ))
         );
     }
 }

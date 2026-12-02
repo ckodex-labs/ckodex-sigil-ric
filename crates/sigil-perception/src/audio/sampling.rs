@@ -33,13 +33,40 @@ pub(crate) fn metadata_channel(
     }
 }
 
+fn collect_samples<T, I>(
+    iter: I,
+    declared: usize,
+    max_possible: usize,
+    map: impl Fn(T) -> f32,
+) -> (Vec<f32>, usize)
+where
+    I: Iterator<Item = std::result::Result<T, hound::Error>>,
+{
+    let mut samples = Vec::with_capacity(declared.min(max_possible).min(1_048_576));
+    let mut dropped = 0usize;
+    for r in iter.take(max_possible) {
+        match r {
+            Ok(s) => samples.push(map(s)),
+            Err(_) => {
+                dropped = declared.saturating_sub(samples.len()).max(1);
+                break;
+            }
+        }
+    }
+    if dropped == 0 && declared > samples.len() {
+        dropped = declared - samples.len();
+    }
+    (samples, dropped)
+}
+
 /// Read all samples normalized to f32 in -1.0..1.0.
 ///
 /// The sample type must match `spec.sample_format` (hound returns `Err`
 /// for every sample on mismatch) and `bits_per_sample` determines the
 /// normalization factor — hound does not normalize integer samples
-/// (see ruuda/hound#57). Corrupted samples are counted, not silently
-/// dropped: the caller surfaces the count via `truncated` evidence.
+/// (see ruuda/hound#57). Bounds sample iteration against the input byte
+/// buffer and stops on the first decode error to prevent crafted headers
+/// from amplifying CPU/memory usage.
 pub(crate) fn read_samples_f32(
     bytes: &[u8],
     spec: &hound::WavSpec,
@@ -49,35 +76,24 @@ pub(crate) fn read_samples_f32(
         Ok(reader) => reader,
         Err(_) => return (Vec::new(), 0),
     };
-    let mut samples = Vec::new();
-    let mut dropped = 0usize;
+    let declared = reader.len() as usize;
+    let bytes_per_sample = (spec.bits_per_sample as usize).div_ceil(8).max(1);
+    let max_possible = bytes.len() / bytes_per_sample;
     match spec.sample_format {
         hound::SampleFormat::Float => {
-            for r in reader.into_samples::<f32>() {
-                match r {
-                    Ok(s) => samples.push(s),
-                    Err(_) => dropped += 1,
-                }
-            }
+            collect_samples(reader.into_samples::<f32>(), declared, max_possible, |s| s)
         }
         hound::SampleFormat::Int if spec.bits_per_sample > 16 => {
-            for r in reader.into_samples::<i32>() {
-                match r {
-                    Ok(s) => samples.push(s as f32 / scale),
-                    Err(_) => dropped += 1,
-                }
-            }
+            collect_samples(reader.into_samples::<i32>(), declared, max_possible, |s| {
+                s as f32 / scale
+            })
         }
         hound::SampleFormat::Int => {
-            for r in reader.into_samples::<i16>() {
-                match r {
-                    Ok(s) => samples.push(s as f32 / scale),
-                    Err(_) => dropped += 1,
-                }
-            }
+            collect_samples(reader.into_samples::<i16>(), declared, max_possible, |s| {
+                s as f32 / scale
+            })
         }
     }
-    (samples, dropped)
 }
 
 /// FFT-based subliminal + steganography analysis serialized as JSON for

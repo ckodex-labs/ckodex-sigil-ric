@@ -28,7 +28,7 @@ use sigstore_trust_root::SigstoreInstance;
 use sigstore_trust_root::TrustedRoot as SigstoreTrustedRoot;
 
 use crate::SigstoreError;
-use crate::trust::TrustRoot;
+use crate::trust::{FulcioAuthority, TrustRoot};
 
 /// Load the embedded production trust root and convert it to our
 /// `TrustRoot` struct. No network access required.
@@ -51,55 +51,132 @@ pub fn trust_root_from_embedded_staging() -> Result<TrustRoot, SigstoreError> {
     convert_trusted_root(&trusted)
 }
 
+struct SplitFulcioCerts {
+    roots: Vec<Vec<u8>>,
+    intermediates: Vec<Vec<u8>>,
+}
+
 /// Convert a `sigstore_trust_root::TrustedRoot` into our `TrustRoot`.
 ///
 /// Extracts:
-/// - Fulcio root certificate (self-signed, last in the chain)
+/// - Fulcio root certificates (self-signed CAs)
 /// - Fulcio intermediate certificates (all others)
 /// - Rekor public key + log ID (first active key)
-fn convert_trusted_root(trusted: &SigstoreTrustedRoot) -> Result<TrustRoot, SigstoreError> {
-    // Fulcio certificates: split into root (self-signed) and intermediates.
-    let fulcio_certs = trusted
-        .fulcio_certs()
-        .map_err(|e| SigstoreError::Fulcio(format!("fulcio_certs: {e}")))?;
+fn split_fulcio_root_and_intermediates<T: AsRef<[u8]>>(
+    fulcio_certs: &[T],
+) -> Result<SplitFulcioCerts, SigstoreError> {
+    use der::Decode as _;
+    use x509_cert::certificate::Certificate;
 
-    if fulcio_certs.is_empty() {
+    let mut roots = Vec::new();
+    let mut intermediates = Vec::new();
+    for raw in fulcio_certs {
+        let der_bytes = raw.as_ref().to_vec();
+        if let Ok(cert) = Certificate::from_der(&der_bytes)
+            && cert.tbs_certificate.subject == cert.tbs_certificate.issuer
+        {
+            roots.push(der_bytes);
+            continue;
+        }
+        intermediates.push(der_bytes);
+    }
+    if roots.is_empty() {
+        let fallback = intermediates
+            .pop()
+            .ok_or_else(|| SigstoreError::Fulcio("no Fulcio certificates in trust root".into()))?;
+        roots.push(fallback);
+    }
+    Ok(SplitFulcioCerts {
+        roots,
+        intermediates,
+    })
+}
+
+fn extract_fulcio_authorities(
+    trusted: &SigstoreTrustedRoot,
+) -> Result<Vec<FulcioAuthority>, SigstoreError> {
+    let mut authorities = Vec::new();
+    for ca in &trusted.certificate_authorities {
+        let valid_from = ca
+            .valid_for
+            .as_ref()
+            .map(|vf| vf.start())
+            .transpose()
+            .map_err(|e| SigstoreError::Fulcio(format!("fulcio validFor.start: {e}")))?
+            .flatten()
+            .map(|t| t.as_second());
+        let valid_until = ca
+            .valid_for
+            .as_ref()
+            .map(|vf| vf.end())
+            .transpose()
+            .map_err(|e| SigstoreError::Fulcio(format!("fulcio validFor.end: {e}")))?
+            .flatten()
+            .map(|t| t.as_second());
+        let certs: Vec<Vec<u8>> = ca
+            .cert_chain
+            .certificates
+            .iter()
+            .map(|c| c.raw_bytes.as_bytes().to_vec())
+            .collect();
+        if certs.is_empty() {
+            continue;
+        }
+        let split = split_fulcio_root_and_intermediates(&certs)?;
+        for root_der in split.roots {
+            authorities.push(FulcioAuthority {
+                root_der,
+                intermediates_der: split.intermediates.clone(),
+                valid_from,
+                valid_until,
+            });
+        }
+    }
+    if authorities.is_empty() {
         return Err(SigstoreError::Fulcio(
-            "no Fulcio certificates in trust root".to_string(),
+            "no Fulcio certificate authorities in trust root".to_string(),
         ));
     }
+    Ok(authorities)
+}
 
-    // The root is the last certificate (self-signed). The rest are
-    // intermediates. This matches the Fulcio trust bundle layout
-    // (leaf-first ordering, root last).
-    let (intermediates, root) = fulcio_certs.split_at(fulcio_certs.len() - 1);
-    let fulcio_root_der = root[0].as_ref().to_vec();
-    let fulcio_intermediates_der: Vec<Vec<u8>> =
-        intermediates.iter().map(|c| c.as_ref().to_vec()).collect();
+fn convert_trusted_root(trusted: &SigstoreTrustedRoot) -> Result<TrustRoot, SigstoreError> {
+    let fulcio_authorities = extract_fulcio_authorities(trusted)?;
+    let mut fulcio_roots_der = Vec::new();
+    let mut fulcio_intermediates_der = Vec::new();
+    for auth in &fulcio_authorities {
+        if !fulcio_roots_der.contains(&auth.root_der) {
+            fulcio_roots_der.push(auth.root_der.clone());
+        }
+        for inter in &auth.intermediates_der {
+            if !fulcio_intermediates_der.contains(inter) {
+                fulcio_intermediates_der.push(inter.clone());
+            }
+        }
+    }
+    let fulcio_root_der = fulcio_roots_der.last().cloned().unwrap_or_default();
 
-    // Rekor public keys: pick the first active key.
-    let rekor_keys = trusted
+    let raw_rekor_keys = trusted
         .rekor_keys()
         .map_err(|e| SigstoreError::Fulcio(format!("rekor_keys: {e}")))?;
-
-    if rekor_keys.is_empty() {
+    if raw_rekor_keys.is_empty() {
         return Err(SigstoreError::Fulcio(
             "no Rekor public keys in trust root".to_string(),
         ));
     }
 
-    // Take the first key. The key ID from `sigstore-trust-root` is
-    // base64-encoded; the Rekor entry's `logID` field is hex. Convert.
-    let (rekor_log_id_b64, rekor_public_key) = rekor_keys
+    let mut rekor_keys: Vec<(String, Vec<u8>)> = raw_rekor_keys
         .iter()
-        .next()
-        .ok_or(SigstoreError::Fulcio("empty rekor keys".to_string()))?;
-    let rekor_log_id_bytes = base64::engine::general_purpose::STANDARD
-        .decode(rekor_log_id_b64)
-        .map_err(|e| SigstoreError::Fulcio(format!("rekor log ID base64: {e}")))?;
-    let rekor_log_id = hex::encode(&rekor_log_id_bytes);
+        .map(|(log_id_b64, key)| {
+            let log_id_bytes = base64::engine::general_purpose::STANDARD
+                .decode(log_id_b64)
+                .map_err(|e| SigstoreError::Fulcio(format!("rekor log ID base64: {e}")))?;
+            Ok((hex::encode(&log_id_bytes), key.clone()))
+        })
+        .collect::<Result<Vec<_>, SigstoreError>>()?;
+    rekor_keys.sort_by(|a, b| a.0.cmp(&b.0));
+    let (rekor_log_id, rekor_public_key) = rekor_keys[0].clone();
 
-    // CT log keys for embedded-SCT verification: (log_id, SPKI DER).
     let ctfe_keys = trusted
         .ctfe_keys_with_ids()
         .map_err(|e| SigstoreError::Fulcio(format!("ctfe_keys: {e}")))?
@@ -109,9 +186,12 @@ fn convert_trusted_root(trusted: &SigstoreTrustedRoot) -> Result<TrustRoot, Sigs
 
     Ok(TrustRoot {
         fulcio_root_der,
+        fulcio_roots_der,
         fulcio_intermediates_der,
-        rekor_public_key: rekor_public_key.clone(),
+        fulcio_authorities,
+        rekor_public_key,
         rekor_log_id,
+        rekor_keys,
         ctfe_keys,
     })
 }
@@ -159,5 +239,37 @@ mod tests {
             root.rekor_log_id
         );
         assert_eq!(root.rekor_log_id.len(), 64, "SHA-256 hex = 64 chars");
+    }
+
+    #[test]
+    fn embedded_trust_root_retains_multiple_fulcio_roots_for_active_intermediate() {
+        use der::Decode as _;
+        let root = trust_root_from_embedded().expect("embedded root");
+        assert!(
+            root.fulcio_roots_der.len() >= 2,
+            "expected retired and active Fulcio roots, got {}",
+            root.fulcio_roots_der.len()
+        );
+        let active_inter = root
+            .fulcio_intermediates_der
+            .first()
+            .expect("active Fulcio intermediate");
+        let inter_cert =
+            x509_cert::certificate::Certificate::from_der(active_inter).expect("inter");
+        let matched = root.fulcio_roots_der.iter().any(|r| {
+            x509_cert::certificate::Certificate::from_der(r)
+                .map(|rc| rc.tbs_certificate.subject == inter_cert.tbs_certificate.issuer)
+                .unwrap_or(false)
+        });
+        assert!(
+            matched,
+            "embedded intermediate must chain to a retained root"
+        );
+        assert!(
+            root.fulcio_authorities
+                .iter()
+                .any(|a| a.valid_until.is_some()),
+            "retired Fulcio authority must preserve validFor.end"
+        );
     }
 }

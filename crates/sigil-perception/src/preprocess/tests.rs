@@ -231,3 +231,84 @@ fn cv_ric_031_decimated_waveform_is_bit_exact_with_the_reference() {
     let filtered = builtin("whisper/16k-filtered").expect("profile");
     assert_eq!(filtered.audio_view(&channel0, 96_000), None);
 }
+
+#[test]
+fn resamplers_reject_zero_dimensions_and_short_buffers_without_panic() {
+    let valid = Rgb8 {
+        width: 2,
+        height: 2,
+        data: vec![128; 2 * 2 * 3],
+    };
+    let empty_src = Rgb8 {
+        width: 0,
+        height: 2,
+        data: Vec::new(),
+    };
+    let short_src = Rgb8 {
+        width: 2,
+        height: 2,
+        data: vec![0; 3],
+    };
+    let oversized_src = Rgb8 {
+        width: 2,
+        height: 2,
+        data: vec![0; 2 * 2 * 3 + 1],
+    };
+
+    for out in [
+        resize_bicubic(&valid, 0, 2, PassOrder::HorizontalFirst),
+        resize_bicubic(&empty_src, 2, 2, PassOrder::VerticalFirst),
+        resize_bicubic(&short_src, 2, 2, PassOrder::HorizontalFirst),
+        resize_bicubic(&oversized_src, 2, 3, PassOrder::VerticalFirst),
+        resize_nearest(&valid, 2, 0),
+        resize_nearest(&empty_src, 2, 2),
+        resize_nearest(&short_src, 2, 2),
+    ] {
+        assert_eq!(out.width, 0);
+        assert_eq!(out.height, 0);
+        assert!(out.data.is_empty());
+    }
+}
+
+#[test]
+fn preprocess_rejects_zero_dimensions_zero_factors_and_overflows() {
+    assert_eq!(smart_resize(100, 100, 0, 10, 1000), None);
+    assert_eq!(smart_resize(100, 100, 28, 1000, 500), None);
+    let mut p = builtin("qwen2-vl/smart-resize-bicubic@transformers-4.57.6-slow").expect("qwen");
+    if let ProfileSpec::Image { resize, .. } = &mut p.spec {
+        *resize = ResizeRule::Fixed {
+            width: 0,
+            height: 0,
+        };
+    }
+    assert_eq!(p.output_size(10, 10), None);
+    if let ProfileSpec::Image { resize, .. } = &mut p.spec {
+        *resize = ResizeRule::Fixed {
+            width: 100_000,
+            height: 100_000,
+        };
+    }
+    assert_eq!(p.output_size(10, 10), None);
+    let tiny = Rgb8 {
+        width: 2,
+        height: 2,
+        data: vec![0; 12],
+    };
+    assert_eq!(p.model_view(&tiny), None);
+    for (w, h) in [(usize::MAX, 2), (20_000, 20_000)] {
+        let out = resize_bicubic(&tiny, w, h, PassOrder::HorizontalFirst);
+        assert_eq!((out.width, out.height), (0, 0));
+    }
+
+    for (patch_size, merge_size) in [(0, 2), (1, 0), (1, 2)] {
+        if let ProfileSpec::Image {
+            patching: Some(patching),
+            ..
+        } = &mut p.spec
+        {
+            patching.patch_size = patch_size;
+            patching.merge_size = merge_size;
+        }
+        assert_eq!(p.placeholder_count(u64::MAX, u64::MAX), None);
+    }
+}

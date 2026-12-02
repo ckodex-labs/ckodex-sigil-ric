@@ -81,6 +81,13 @@ pub(crate) fn detect_audio(content: &str, assessment: &InputAssessment) -> Vec<M
     findings
 }
 
+pub(crate) fn detect_spectral_facts(
+    content: &str,
+    assessment: &InputAssessment,
+) -> Vec<MultimodalFinding> {
+    spectral::spectral_findings(content, assessment.max_severity)
+}
+
 pub(crate) fn detect_video(content: &str, assessment: &InputAssessment) -> Vec<MultimodalFinding> {
     detect_keywords(
         content,

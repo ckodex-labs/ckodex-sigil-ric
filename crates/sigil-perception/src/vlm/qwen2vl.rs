@@ -55,6 +55,8 @@ const VISION_START: &str = "<|vision_start|>";
 const VISION_END: &str = "<|vision_end|>";
 /// Upper bound on the text of one request.
 pub const MAX_REQUEST_TEXT_BYTES: usize = 1 << 20;
+/// Maximum placeholder tokens allowed for a single image grid (`1M` tokens).
+pub const MAX_IMAGE_PLACEHOLDERS: u64 = 1_048_576;
 
 /// Why the interpreter could not load or encode.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -206,10 +208,21 @@ fn triple(value: &Value, key: &str) -> Result<[f64; 3], InterpreterError> {
 fn processor_config(bytes: &[u8]) -> Result<ProcessorConfig, InterpreterError> {
     const NAME: &str = "preprocessor_config.json";
     let value = json(bytes, NAME)?;
+    let patch_size = uint(&value, "patch_size", NAME)?;
+    let temporal_patch_size = uint(&value, "temporal_patch_size", NAME)?;
+    let merge_size = uint(&value, "merge_size", NAME)?;
+    if patch_size == 0
+        || temporal_patch_size == 0
+        || merge_size == 0
+        || patch_size.checked_mul(merge_size).is_none()
+        || merge_size.checked_mul(merge_size).is_none()
+    {
+        return Err(InterpreterError::Malformed(format!("{NAME}:patching")));
+    }
     Ok(ProcessorConfig {
-        patch_size: uint(&value, "patch_size", NAME)?,
-        temporal_patch_size: uint(&value, "temporal_patch_size", NAME)?,
-        merge_size: uint(&value, "merge_size", NAME)?,
+        patch_size,
+        temporal_patch_size,
+        merge_size,
         min_pixels: uint(&value, "min_pixels", NAME)?,
         max_pixels: uint(&value, "max_pixels", NAME)?,
         image_mean: triple(&value, "image_mean")?,
@@ -292,7 +305,9 @@ impl Qwen2VlInterpreter {
         else {
             return false;
         };
-        *factor == p.patch_size * p.merge_size
+        p.patch_size > 0
+            && p.merge_size > 0
+            && p.patch_size.checked_mul(p.merge_size) == Some(*factor)
             && *min_pixels == p.min_pixels
             && *max_pixels == p.max_pixels
             && patching.patch_size == p.patch_size
@@ -336,6 +351,9 @@ impl Qwen2VlInterpreter {
     #[must_use]
     pub fn grid_for_view(&self, view_width: u64, view_height: u64) -> [u64; 3] {
         let p = self.processor.patch_size;
+        if p == 0 {
+            return [0, 0, 0];
+        }
         [1, view_height / p, view_width / p]
     }
 
@@ -343,14 +361,27 @@ impl Qwen2VlInterpreter {
     /// `Qwen2VLProcessor.replace_image_token` computes it.
     ///
     /// # Errors
-    /// `Grid` when the grid is empty or not a whole number of merges.
+    /// `Grid` when the grid overflows, is empty, exceeds
+    /// [`MAX_IMAGE_PLACEHOLDERS`], or is not a whole number of merges.
     pub fn placeholders(&self, grid_thw: [u64; 3]) -> Result<u64, InterpreterError> {
-        let merge = self.processor.merge_size * self.processor.merge_size;
-        let cells = grid_thw.iter().product::<u64>();
-        if cells == 0 || merge == 0 || !cells.is_multiple_of(merge) {
+        let merge = self
+            .processor
+            .merge_size
+            .checked_mul(self.processor.merge_size)
+            .filter(|&m| m > 0)
+            .ok_or(InterpreterError::Grid(grid_thw))?;
+        let cells = grid_thw
+            .iter()
+            .try_fold(1u64, |acc, &d| acc.checked_mul(d))
+            .ok_or(InterpreterError::Grid(grid_thw))?;
+        if cells == 0 || !cells.is_multiple_of(merge) {
             return Err(InterpreterError::Grid(grid_thw));
         }
-        Ok(cells / merge)
+        let count = cells / merge;
+        if count > MAX_IMAGE_PLACEHOLDERS {
+            return Err(InterpreterError::Grid(grid_thw));
+        }
+        Ok(count)
     }
 
     /// The token IDs one image contributes:
@@ -361,7 +392,10 @@ impl Qwen2VlInterpreter {
     pub fn image_stream(&self, grid_thw: [u64; 3]) -> Result<Vec<u32>, InterpreterError> {
         let count = usize::try_from(self.placeholders(grid_thw)?)
             .map_err(|_| InterpreterError::Grid(grid_thw))?;
-        let mut ids = Vec::with_capacity(count + 2);
+        let total = count
+            .checked_add(2)
+            .ok_or(InterpreterError::Grid(grid_thw))?;
+        let mut ids = Vec::with_capacity(total);
         ids.push(self.vision_start);
         ids.resize(count + 1, self.image_pad);
         ids.push(self.vision_end);
@@ -391,15 +425,24 @@ impl Qwen2VlInterpreter {
     /// # Errors
     /// `SpecialTokenInText`, `TooLarge`, `Grid`, or a tokenizer error.
     pub fn encode_request(&self, parts: &[Part<'_>]) -> Result<IdStream, InterpreterError> {
-        let text_bytes: usize = parts
-            .iter()
-            .map(|part| match part {
-                Part::Text(text) => text.len(),
-                Part::Image { .. } => 0,
-            })
-            .sum();
+        let text_bytes = parts.iter().try_fold(0usize, |acc, part| match part {
+            Part::Text(text) => acc
+                .checked_add(text.len())
+                .ok_or(InterpreterError::TooLarge),
+            Part::Image { .. } => Ok(acc),
+        })?;
         if text_bytes > MAX_REQUEST_TEXT_BYTES {
             return Err(InterpreterError::TooLarge);
+        }
+        let mut total_placeholders = 0u64;
+        for part in parts {
+            if let Part::Image { grid_thw } = part {
+                let count = self.placeholders(*grid_thw)?;
+                total_placeholders = total_placeholders
+                    .checked_add(count)
+                    .filter(|&sum| sum <= MAX_IMAGE_PLACEHOLDERS)
+                    .ok_or(InterpreterError::Grid(*grid_thw))?;
+            }
         }
         let mut stream = IdStream {
             ids: Vec::new(),
@@ -441,4 +484,75 @@ impl Qwen2VlInterpreter {
 pub fn ids_sha384(ids: &[u32]) -> String {
     let bytes: Vec<u8> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
     sha384_hex(&bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_interpreter() -> Qwen2VlInterpreter {
+        let tokenizer_json = serde_json::json!({
+            "normalizer": { "type": "NFC" },
+            "pre_tokenizer": {
+                "type": "Sequence",
+                "pretokenizers": [
+                    { "type": "Split", "behavior": "Isolated", "invert": false, "pattern": { "Regex": "\\S+" } },
+                    { "type": "ByteLevel", "add_prefix_space": false, "use_regex": false }
+                ]
+            },
+            "added_tokens": [],
+            "model": {
+                "type": "BPE",
+                "byte_fallback": false,
+                "vocab": { "a": 0 },
+                "merges": []
+            }
+        });
+        let bpe =
+            ByteLevelBpe::from_tokenizer_json(tokenizer_json.to_string().as_bytes()).expect("bpe");
+        Qwen2VlInterpreter {
+            bpe,
+            vision_start: 1,
+            vision_end: 2,
+            image_pad: 3,
+            processor: ProcessorConfig {
+                patch_size: 14,
+                temporal_patch_size: 2,
+                merge_size: 2,
+                min_pixels: 3136,
+                max_pixels: 12_845_056,
+                image_mean: [0.5, 0.5, 0.5],
+                image_std: [0.5, 0.5, 0.5],
+            },
+            identity: "test".to_string(),
+        }
+    }
+
+    #[test]
+    fn placeholders_reject_overflow_and_oom_grids() {
+        let interp = test_interpreter();
+        assert_eq!(interp.placeholders([1, 4, 4]).expect("valid grid"), 4);
+        assert!(matches!(
+            interp.placeholders([u64::MAX, 2, 2]),
+            Err(InterpreterError::Grid(_))
+        ));
+        assert!(matches!(
+            interp.placeholders([1, 100_000, 100_000]),
+            Err(InterpreterError::Grid(_))
+        ));
+    }
+
+    #[test]
+    fn encode_request_rejects_multi_image_placeholder_overflow() {
+        let interp = test_interpreter();
+        let near_cap = [1u64, 1_000, 3_200]; // 3_200_000 / 4 = 800_000 (< 1_048_576)
+        assert!(interp.placeholders(near_cap).is_ok());
+        let err = interp
+            .encode_request(&[
+                Part::Image { grid_thw: near_cap },
+                Part::Image { grid_thw: near_cap },
+            ])
+            .expect_err("cumulative placeholders over request cap must fail");
+        assert!(matches!(err, InterpreterError::Grid(_)));
+    }
 }

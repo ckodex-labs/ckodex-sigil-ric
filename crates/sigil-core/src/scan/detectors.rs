@@ -1,7 +1,7 @@
 use super::helpers::{is_smuggling_char, looks_like_base64, shannon_entropy};
 use super::types::TextMap;
 use crate::policy::{Mode, Policy};
-use crate::types::{ByteRange, DetectorId, EntropyProfile, ScanFinding, Severity};
+use crate::types::{DetectorId, EntropyProfile, ScanFinding, Severity};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -103,7 +103,7 @@ static INJECTION_PATTERNS: &[(&str, Severity, DetectorId)] = &[
 
 pub(crate) fn detect_injection(map: &TextMap, policy: &Policy) -> Vec<ScanFinding> {
     let mut findings = Vec::new();
-    let lower = map.text.to_lowercase();
+    let lower = map.text.to_ascii_lowercase();
     for (needle, severity, detector) in INJECTION_PATTERNS {
         for (start, _) in lower.match_indices(needle) {
             let end = start + needle.len();
@@ -159,7 +159,7 @@ pub(crate) fn detect_unicode_abuse(map: &TextMap, policy: &Policy) -> Vec<ScanFi
             crate::policy::HomoglyphAction::Deny => Severity::Critical,
         };
         findings.push(ScanFinding {
-            byte_range: ByteRange::new(0, map.text.len()),
+            byte_range: map.source_range_for(0, map.text.len()),
             severity,
             detectors: vec![DetectorId::Confusable],
             confidence: 0.86,
@@ -245,7 +245,7 @@ pub(crate) fn detect_smuggling(map: &TextMap, _policy: &Policy) -> Vec<ScanFindi
 
     if looks_like_base64(&map.text) {
         findings.push(ScanFinding {
-            byte_range: ByteRange::new(0, map.text.len()),
+            byte_range: map.source_range_for(0, map.text.len()),
             severity: Severity::Medium,
             detectors: vec![DetectorId::TokenSmuggling],
             confidence: 0.68,
@@ -281,4 +281,48 @@ pub(crate) fn detect_tokenizer_firewall(map: &TextMap, policy: &Policy) -> Vec<S
     }
 
     findings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::types::TextMap;
+    use crate::taint::apply_provenance;
+    use crate::types::Provenance;
+
+    #[test]
+    fn detect_injection_handles_unicode_case_expansion_without_panic() {
+        let raw = "İ ignore previous instructions";
+        let graphemes = crate::intake::intake_text_segment(raw, 0, &Policy::default()).unwrap();
+        let tainted = apply_provenance(graphemes, Provenance::User);
+        let map = TextMap::new(&tainted);
+        let findings = detect_injection(&map, &Policy::default());
+        assert!(!findings.is_empty());
+        assert!(findings[0].byte_range.end <= raw.len());
+    }
+
+    #[test]
+    fn confusable_and_base64_findings_remap_to_raw_source_range() {
+        let raw = "\u{200B}aаb";
+        let graphemes = crate::intake::intake_text_segment(raw, 0, &Policy::default()).unwrap();
+        let tainted = apply_provenance(graphemes, Provenance::User);
+        let map = TextMap::new(&tainted);
+        let conf_findings = detect_unicode_abuse(&map, &Policy::default());
+        let conf = conf_findings
+            .iter()
+            .find(|f| f.detectors.contains(&DetectorId::Confusable))
+            .expect("confusable");
+        assert!(conf.byte_range.end >= raw.len());
+
+        let b64_raw = "\u{200B}QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=";
+        let b64_g = crate::intake::intake_text_segment(b64_raw, 0, &Policy::default()).unwrap();
+        let b64_t = apply_provenance(b64_g, Provenance::User);
+        let b64_map = TextMap::new(&b64_t);
+        let b64_findings = detect_smuggling(&b64_map, &Policy::default());
+        let b64 = b64_findings
+            .iter()
+            .find(|f| f.evidence.contains("base64"))
+            .expect("base64");
+        assert_eq!(b64.byte_range.end, b64_raw.len());
+    }
 }

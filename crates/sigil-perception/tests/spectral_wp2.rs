@@ -146,6 +146,7 @@ fn kernel_kinds(report: &SpectralReport) -> Vec<MultimodalFindingKind> {
             channel: None,
             consumed: None,
             retrieval: None,
+            truncated: false,
         }])
         .expect("analyze");
     assessment

@@ -116,7 +116,7 @@ fn ocr_view_channels(
     let factor = OCR_MIN_SIDE
         .div_ceil(view_image.width.min(view_image.height).max(1))
         .max(1);
-    let png = encode_png(&replicate(view_image, factor))?;
+    let png = encode_png(&replicate(view_image, factor)?)?;
     let run = tool.extract(&png)?;
     let identity = view_identity(tool, OCR_EXTRACTOR, profile, &format!("nearest-x{factor}"));
     consumed.extractor = Some(identity.identity_digest.clone());
@@ -425,20 +425,44 @@ fn view_identity(
     )
 }
 
-fn replicate(image: &Rgb8, factor: usize) -> Rgb8 {
-    let (width, height) = (image.width * factor, image.height * factor);
-    let mut data = Vec::with_capacity(width * height * 3);
+fn replicate(image: &Rgb8, factor: usize) -> Result<Rgb8, PerceptionError> {
+    let failed = |msg: &str| PerceptionError::ExtractorFailed(msg.to_string());
+    if factor == 0
+        || image
+            .width
+            .checked_mul(image.height)
+            .and_then(|p| p.checked_mul(3))
+            != Some(image.data.len())
+    {
+        return Err(failed("invalid model-view RGB buffer"));
+    }
+    let width = image
+        .width
+        .checked_mul(factor)
+        .ok_or_else(|| failed("model-view OCR upscale width overflow"))?;
+    let height = image
+        .height
+        .checked_mul(factor)
+        .ok_or_else(|| failed("model-view OCR upscale height overflow"))?;
+    let pixels = width
+        .checked_mul(height)
+        .filter(|&p| p > 0 && p <= crate::preprocess::MAX_RESAMPLE_PIXELS)
+        .ok_or_else(|| failed("model-view OCR upscale exceeds pixel budget"))?;
+    let buf_bytes = pixels
+        .checked_mul(3)
+        .ok_or_else(|| failed("model-view OCR upscale byte budget overflow"))?;
+    let mut data = Vec::with_capacity(buf_bytes);
     for y in 0..height {
         for x in 0..width {
             let i = ((y / factor) * image.width + x / factor) * 3;
             data.extend_from_slice(&image.data[i..i + 3]);
         }
     }
-    Rgb8 {
+    Ok(Rgb8 {
         width,
         height,
         data,
-    }
+    })
 }
 
 fn encode_png(image: &Rgb8) -> Result<Vec<u8>, PerceptionError> {
@@ -486,5 +510,17 @@ mod tests {
         assert!(within_source_budget(8_192, 8_192));
         assert!(!within_source_budget(23_170, 23_170), "the 1.5 GiB L8 case");
         assert!(!within_source_budget(u32::MAX, u32::MAX), "no overflow");
+    }
+
+    #[test]
+    fn replicate_rejects_excessive_ocr_upscale() {
+        // 1x100_000 needs factor = 480 -> 480 * 48_000_000 > MAX_RESAMPLE_PIXELS.
+        let extreme = Rgb8 {
+            width: 1,
+            height: 100_000,
+            data: vec![0; 100_000 * 3],
+        };
+        let err = replicate(&extreme, 480).expect_err("upscale budget must fail closed");
+        assert!(matches!(err, PerceptionError::ExtractorFailed(_)));
     }
 }

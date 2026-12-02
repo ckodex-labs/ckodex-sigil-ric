@@ -42,6 +42,8 @@ const PRECISION_BITS: u32 = 32 - 8 - 2;
 const BICUBIC_A: f64 = -0.5;
 const BICUBIC_SUPPORT: f64 = 2.0;
 const CHANNELS: usize = 3;
+pub(crate) const MAX_RESAMPLE_PIXELS: usize = 64 * 1024 * 1024;
+const MAX_COEFF_ENTRIES: usize = 16 * 1024 * 1024;
 
 fn bicubic(x: f64) -> f64 {
     let x = x.abs();
@@ -186,10 +188,63 @@ pub fn pillow13_pass_order(
     }
 }
 
+fn pixels_within_budget(w: usize, h: usize) -> Option<usize> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let px = w.checked_mul(h).filter(|&px| px <= MAX_RESAMPLE_PIXELS)?;
+    let _bytes = px.checked_mul(CHANNELS)?;
+    Some(px)
+}
+
+fn coeff_entries_within_budget(in_size: usize, out_size: usize) -> bool {
+    let scale = in_size as f64 / out_size as f64;
+    if !scale.is_finite() {
+        return false;
+    }
+    let support = BICUBIC_SUPPORT * scale.max(1.0);
+    if !support.is_finite() || support.ceil() > MAX_COEFF_ENTRIES as f64 {
+        return false;
+    }
+    let Some(ksize) = (support.ceil() as usize)
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(1))
+    else {
+        return false;
+    };
+    out_size
+        .checked_mul(ksize)
+        .is_some_and(|entries| entries <= MAX_COEFF_ENTRIES)
+}
+
+pub(crate) fn has_valid_dims(src: &Rgb8, width: usize, height: usize) -> bool {
+    let Some(src_px) = pixels_within_budget(src.width, src.height) else {
+        return false;
+    };
+    if src_px
+        .checked_mul(CHANNELS)
+        .is_none_or(|need| src.data.len() != need)
+    {
+        return false;
+    }
+    pixels_within_budget(width, height).is_some()
+        && pixels_within_budget(width, src.height).is_some()
+        && pixels_within_budget(src.width, height).is_some()
+        && coeff_entries_within_budget(src.width, width)
+        && coeff_entries_within_budget(src.height, height)
+}
+
 /// Pillow `Image.resize(size, BICUBIC)` with the default box, passes in the
 /// given order.
 #[must_use]
 pub fn resize_bicubic(src: &Rgb8, width: usize, height: usize, order: PassOrder) -> Rgb8 {
+    if !has_valid_dims(src, width, height) {
+        return Rgb8 {
+            width: 0,
+            height: 0,
+            data: Vec::new(),
+        };
+    }
     match order {
         PassOrder::HorizontalFirst => horizontal_first(src, width, height),
         PassOrder::VerticalFirst => {
@@ -235,6 +290,13 @@ fn horizontal_first(src: &Rgb8, width: usize, height: usize) -> Rgb8 {
 /// reproduced as such), truncated to an index.
 #[must_use]
 pub fn resize_nearest(src: &Rgb8, width: usize, height: usize) -> Rgb8 {
+    if !has_valid_dims(src, width, height) {
+        return Rgb8 {
+            width: 0,
+            height: 0,
+            data: Vec::new(),
+        };
+    }
     let table = |in_size: usize, out_size: usize| {
         let scale = in_size as f64 / out_size as f64;
         let mut position = scale * 0.5;

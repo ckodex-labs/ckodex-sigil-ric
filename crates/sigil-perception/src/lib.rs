@@ -66,11 +66,29 @@ impl PerceptionAdapter for ImageAdapter {
         hasher.update(artifact.bytes);
         let artifact_digest = hex_digest(&hasher.finalize());
 
-        let decoded = ImageReader::new(Cursor::new(artifact.bytes))
+        let (width, height) = ImageReader::new(Cursor::new(artifact.bytes))
             .with_guessed_format()
             .map_err(|_| PerceptionError::DecodeFailed)?
-            .decode()
+            .into_dimensions()
             .map_err(|_| PerceptionError::DecodeFailed)?;
+        if width == 0 || height == 0 {
+            return Err(PerceptionError::DecodeFailed);
+        }
+        if !model_view::within_source_budget(width, height) {
+            return Err(PerceptionError::ExtractorFailed(format!(
+                "a {width}x{height} image exceeds the model-view budget of {} pixels",
+                model_view::MAX_SOURCE_PIXELS
+            )));
+        }
+
+        let mut reader = ImageReader::new(Cursor::new(artifact.bytes))
+            .with_guessed_format()
+            .map_err(|_| PerceptionError::DecodeFailed)?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(width);
+        limits.max_image_height = Some(height);
+        reader.limits(limits);
+        let decoded = reader.decode().map_err(|_| PerceptionError::DecodeFailed)?;
         let mut properties = self.image_properties(&decoded);
         let mut channels = Vec::new();
 
@@ -394,5 +412,41 @@ mod tests {
             );
             assert_eq!(mapped.derived_from.as_deref(), Some("img-9"));
         }
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn oversize_image_rejected_before_decode_even_without_profile() {
+        // Patch a valid 1x1 PNG IHDR to claim 20_000 x 20_000 (exceeds MAX_SOURCE_PIXELS).
+        let mut png = encode_png(1, 1, [0, 0, 0, 255]);
+        png[16..20].copy_from_slice(&20_000u32.to_be_bytes());
+        png[20..24].copy_from_slice(&20_000u32.to_be_bytes());
+        let crc = crc32(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+
+        let adapter = ImageAdapter {
+            ocr: None,
+            profile: None,
+            interpreter: None,
+        };
+        let err = adapter
+            .perceive(&ArtifactRef {
+                source_id: "img-huge".to_string(),
+                bytes: &png,
+                media_type: Some("image/png".to_string()),
+            })
+            .expect_err("oversize image dimensions must fail before full decode");
+        assert!(matches!(err, PerceptionError::ExtractorFailed(_)));
     }
 }

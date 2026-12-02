@@ -129,3 +129,37 @@ fn render_compare_renders_every_page() {
         .expect("divergence channel");
     assert_eq!(divergence.content.trim(), "hidden line");
 }
+
+#[test]
+fn empty_renderer_output_marks_render_compare_failed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let renderer = dir.path().join("empty-render");
+    std::fs::write(&renderer, "#!/bin/sh\ncat >/dev/null\n").expect("write renderer");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&renderer, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let ocr = dir.path().join("ocr");
+    std::fs::write(&ocr, "#!/bin/sh\ncat >/dev/null\necho text\n").expect("write ocr");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&ocr, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let adapter = DocumentAdapter {
+        render_compare: Some(RenderCompare {
+            renderer: crate::PinnedTool::pin(renderer, Vec::new(), "empty".into()).unwrap(),
+            ocr: crate::ExternalOcr::pin(ocr, Vec::new(), "ocr".into()).unwrap(),
+        }),
+    };
+    let pdf = create_multi_page_pdf(&["hello"]);
+    let report = adapter
+        .perceive(&ArtifactRef {
+            source_id: "empty-rc".to_string(),
+            bytes: &pdf,
+            media_type: Some("application/pdf".to_string()),
+        })
+        .expect("perceive");
+    assert!(report.channels.iter().any(|c| c.truncated));
+}

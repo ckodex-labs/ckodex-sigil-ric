@@ -2138,6 +2138,7 @@ dependencies = [
  "anyhow",
  "clap",
  "clap_complete",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -2189,6 +2190,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sigil-core",
+ "sigil-vt",
  "thiserror",
  "toml",
 ]
@@ -2201,6 +2203,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sigil-core",
+ "sigil-vt",
  "thiserror",
 ]
 
@@ -2216,6 +2219,7 @@ dependencies = [
  "mp4parse",
  "realfft",
  "rustfft",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -2257,6 +2261,7 @@ dependencies = [
  "sigil-multimodal",
  "sigil-probe",
  "sigil-s",
+ "sigil-vt",
 ]
 
 [[package]]

@@ -14,6 +14,8 @@ pub enum SigilError {
     Io(#[from] std::io::Error),
     #[error("schema validation error: {0}")]
     Schema(String),
+    #[error("tokenizer error: {0}")]
+    Tokenizer(#[from] crate::tokenizer_ffi::ZigTokenizerError),
 }
 
 pub type Result<T> = std::result::Result<T, SigilError>;

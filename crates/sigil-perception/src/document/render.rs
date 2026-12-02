@@ -47,7 +47,8 @@ impl DocumentAdapter {
                 self.render_key("status"),
                 "failed: no page rendered".to_string(),
             ));
-            return (properties, Vec::new());
+            let diagnostic = self.render_failure_channel(compare, &chain_digest, total_pages);
+            return (properties, vec![diagnostic]);
         }
         properties.push((self.render_key("status"), "ran".to_string()));
 
@@ -72,6 +73,28 @@ impl DocumentAdapter {
     }
 
     /// The OCR of the rendered pages: what a human viewing the render sees.
+    fn render_failure_channel(
+        &self,
+        compare: &RenderCompare,
+        chain_digest: &str,
+        total_pages: usize,
+    ) -> ExtractedChannel {
+        ExtractedChannel {
+            channel_kind: ChannelKind::Metadata,
+            content: format!(
+                "render_compare_status = failed: no page rendered\npages = {total_pages}\n"
+            ),
+            extractor: chain_identity(
+                format!("{}/render-ocr", self.adapter_id()),
+                format!("{}+{}", compare.renderer.version, compare.ocr.version),
+                chain_digest,
+                compare,
+            ),
+            confidence: None,
+            truncated: true,
+        }
+    }
+
     fn rendered_text_channel(
         &self,
         compare: &RenderCompare,
@@ -154,6 +177,11 @@ impl DocumentAdapter {
                 .renderer
                 .run_with(bytes, &page_args)
                 .and_then(|png| {
+                    if png.output.is_empty() {
+                        return Err(PerceptionError::ExtractorFailed(format!(
+                            "renderer produced empty output for page {page}"
+                        )));
+                    }
                     let ocr = compare.ocr.extract(&png.output)?;
                     Ok((ocr.output, png.input_unread || ocr.input_unread))
                 }) {
@@ -170,6 +198,7 @@ impl DocumentAdapter {
                     rendered.count += 1;
                 }
                 Err(err) => {
+                    rendered.partial_input = true;
                     properties.push((
                         self.render_key(&format!("page{page}")),
                         format!("failed: {err}"),

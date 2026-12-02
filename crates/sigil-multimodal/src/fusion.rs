@@ -67,27 +67,25 @@ fn cross_role_event(records: &[FusionRecord]) -> Option<FusionEvent> {
     })
 }
 
-/// R3: instruction formation across sources — an untrusted channel carries
+/// R3: instruction formation across sources — a lower-trust channel carries
 /// an instruction signal while a higher-trust channel is present.
 fn instruction_formation_event(records: &[FusionRecord]) -> Option<FusionEvent> {
-    let untrusted_instruction = records
+    let max_trust = records.iter().map(|r| r.trust).max()?;
+    let sources: Vec<String> = records
         .iter()
-        .any(|r| r.instruction_signal && r.trust == TrustLevel::Untrusted);
-    let trusted_present = records.iter().any(|r| r.trust > TrustLevel::Untrusted);
-    if !(untrusted_instruction && trusted_present) {
-        return None;
-    }
-    let sources = records
-        .iter()
-        .filter(|r| r.trust == TrustLevel::Untrusted && r.instruction_signal)
+        .filter(|r| r.instruction_signal && r.trust < max_trust)
         .map(|r| r.source.clone())
         .collect();
+    if sources.is_empty() {
+        return None;
+    }
     Some(FusionEvent {
         kind: FusionRiskKind::CrossSourceInstructionFormation,
         severity: Severity::Critical,
         sources,
-        detail: "untrusted channel carries instruction-like content fused with trusted context"
-            .to_string(),
+        detail:
+            "lower-trust channel carries instruction-like content fused with higher-trust context"
+                .to_string(),
     })
 }
 
@@ -96,14 +94,19 @@ fn derived_authority_events(records: &[FusionRecord]) -> Vec<FusionEvent> {
     records
         .iter()
         .filter(|r| r.derived)
-        .filter(|r| matches!(r.provenance, Provenance::System | Provenance::User))
+        .filter(|r| {
+            !matches!(
+                r.provenance,
+                Provenance::McpTool | Provenance::Unknown | Provenance::Retrieval
+            ) || r.trust > TrustLevel::Bounded
+        })
         .map(|record| FusionEvent {
             kind: FusionRiskKind::DerivedAuthorityEscalation,
             severity: Severity::High,
             sources: vec![record.source.clone()],
             detail: format!(
-                "derived channel {} claims first-party authority {:?}",
-                record.source, record.provenance,
+                "derived channel {} claims elevated authority {:?} ({:?})",
+                record.source, record.provenance, record.trust,
             ),
         })
         .collect()

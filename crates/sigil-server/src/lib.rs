@@ -50,7 +50,10 @@ impl SigilSidecar {
     pub fn new(config: SidecarConfig) -> sigil_core::Result<Self> {
         let policy = config.policy.clone();
         let vocab = config.vocab.clone();
-        let core = Sigil::new(vocab.clone(), policy.clone())?;
+        let mut core = Sigil::new(vocab.clone(), policy.clone())?;
+        if core.policy().scan.terminal_escapes.enabled {
+            core = core.with_terminal_scanner(std::sync::Arc::new(sigil_vt::VtScanner::new()));
+        }
         let mcp_session = McpSession::new(McpGate::new(policy.clone(), config.mcp, vocab.clone())?);
         let probe = ProbeEngine::new(
             BaselineProfile::from_samples(&config.baseline_samples),

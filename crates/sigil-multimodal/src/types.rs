@@ -42,6 +42,10 @@ pub struct ModalInput {
     /// wire: a retrieval-provenance input without it is capped at observe.
     #[serde(skip)]
     pub retrieval: Option<BoundRetrieval>,
+    /// True when upstream extraction truncated or partially decoded the channel
+    /// (caps authority at `Observe` under RIC-R-8). Never read from the wire.
+    #[serde(skip)]
+    pub truncated: bool,
 }
 
 /// A retrieved chunk's assessment, bound to the text it was made for.
@@ -73,6 +77,7 @@ impl ModalInput {
                 chunk_digest: chunk.receipt.canonical_digest.clone(),
                 assessment,
             }),
+            truncated: false,
         }
     }
 }
@@ -182,6 +187,14 @@ pub struct MultimodalAssessment {
     pub vision: Option<ModalityAssessment>,
     pub audio: Option<ModalityAssessment>,
     pub code: Option<ModalityAssessment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<ModalityAssessment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<ModalityAssessment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_outputs: Vec<SigilOutput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel_outputs: Vec<SigilOutput>,
     pub cross_modal: CrossModalAssessment,
     pub fusion: FusionAssessment,
     pub authority_ceiling: AuthorityCeiling,

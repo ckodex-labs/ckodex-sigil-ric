@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::signing::{
     ReceiptSignature, SignatureVerifyError, receipt_message, verify_receipt_signature,
+    verify_receipt_signature_inline, verify_receipt_signature_inline_returning_key_id,
+    verify_receipt_signature_returning_key_id,
 };
 use crate::types::RepresentationReceipt;
 
@@ -222,6 +224,66 @@ pub fn verify_receipt<'r>(
     let message = signing_message(receipt)?;
     verify_receipt_signature(&message, signature, verification_key)?;
     Ok(signature)
+}
+
+/// Verify a receipt's signature using a single read/parse of `verification_key`
+/// and return the deterministic `key_id` of the exact verified key instance.
+///
+/// # Errors
+/// `Unsigned`, a version error from [`signing_message`], or the signature
+/// failure.
+pub fn verify_receipt_returning_key_id(
+    receipt: &RepresentationReceipt,
+    verification_key: &str,
+) -> Result<String, ReceiptVerifyError> {
+    let signature = receipt
+        .signature
+        .as_ref()
+        .ok_or(ReceiptVerifyError::Unsigned)?;
+    let message = signing_message(receipt)?;
+    Ok(verify_receipt_signature_returning_key_id(
+        &message,
+        signature,
+        verification_key,
+    )?)
+}
+
+/// Verify a receipt's signature using an inline verification key (never probes
+/// the filesystem).
+///
+/// # Errors
+/// `Unsigned`, a version error from [`signing_message`], or the signature
+/// failure.
+pub fn verify_receipt_inline<'r>(
+    receipt: &'r RepresentationReceipt,
+    verification_key: &str,
+) -> Result<&'r ReceiptSignature, ReceiptVerifyError> {
+    let signature = receipt
+        .signature
+        .as_ref()
+        .ok_or(ReceiptVerifyError::Unsigned)?;
+    let message = signing_message(receipt)?;
+    verify_receipt_signature_inline(&message, signature, verification_key)?;
+    Ok(signature)
+}
+
+/// Verify a receipt's signature using a single parse of an inline
+/// verification key (never probing the filesystem) and return the
+/// deterministic `key_id` of that verified key.
+pub fn verify_receipt_inline_returning_key_id(
+    receipt: &RepresentationReceipt,
+    verification_key: &str,
+) -> Result<String, ReceiptVerifyError> {
+    let signature = receipt
+        .signature
+        .as_ref()
+        .ok_or(ReceiptVerifyError::Unsigned)?;
+    let message = signing_message(receipt)?;
+    Ok(verify_receipt_signature_inline_returning_key_id(
+        &message,
+        signature,
+        verification_key,
+    )?)
 }
 
 pub(crate) fn legacy_receipt_version() -> u32 {

@@ -126,10 +126,6 @@ impl std::str::FromStr for Capability {
 impl Capability {
     /// Returns true if this capability is covered by or attenuated from the parent capability.
     pub fn is_covered_by(&self, parent: &Capability) -> bool {
-        if self == parent {
-            return true;
-        }
-
         match (self, parent) {
             (Capability::Read { path: child_p }, Capability::Read { path: parent_p }) => {
                 matches_path(child_p, parent_p)
@@ -156,7 +152,7 @@ impl Capability {
 }
 
 fn matches_path(child: &str, pattern: &str) -> bool {
-    if child.contains('\0') {
+    if child.contains('\0') || child.contains('\\') || child.chars().any(char::is_control) {
         return false;
     }
     let child_path = std::path::Path::new(child);
@@ -165,59 +161,144 @@ fn matches_path(child: &str, pattern: &str) -> bool {
             return false;
         }
     }
-    if pattern == "*" {
+    if pattern == "*" || child == pattern {
         return true;
     }
     if let Some(prefix) = pattern.strip_suffix('*') {
+        if prefix.is_empty() {
+            return true;
+        }
         if prefix.ends_with('/') {
             return child.starts_with(prefix);
         }
-        child.starts_with(prefix)
+        child == prefix || child.starts_with(&format!("{prefix}/"))
     } else {
-        child == pattern
+        false
     }
 }
 
 fn matches_execute(child: &str, pattern: &str) -> bool {
-    if pattern == "*" {
-        return true;
-    }
-    if child.contains(';')
-        || child.contains('&')
-        || child.contains('|')
-        || child.contains('`')
-        || child.contains("$(")
-    {
+    if child.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                ';' | '&' | '|' | '`' | '>' | '<' | '$' | '(' | ')' | '{' | '}' | '\\'
+            )
+    }) {
         return false;
     }
-    if let Some(prefix) = pattern.strip_suffix('*') {
-        child.starts_with(prefix)
-    } else {
-        child == pattern
+    if pattern == "*" || child == pattern {
+        return true;
     }
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        if prefix.ends_with(' ') {
+            child.starts_with(prefix)
+        } else {
+            child == prefix
+                || child
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with(' '))
+        }
+    } else {
+        false
+    }
+}
+
+fn is_valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && !host.contains("..")
+        && !host.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '/' | '?' | '#' | '@' | '\\' | ':')
+        })
+}
+
+fn is_valid_port(port_str: &str) -> Option<u16> {
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port: u16 = port_str.parse().ok()?;
+    (port >= 1).then_some(port)
+}
+
+fn parse_network_target(target: &str) -> Option<(&str, Option<u16>)> {
+    if let Some(after_open) = target.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        let inner = &after_open[..close];
+        inner.parse::<std::net::Ipv6Addr>().ok()?;
+        let host = &target[..=close + 1];
+        let rest = &after_open[close + 1..];
+        if rest.is_empty() {
+            return Some((host, None));
+        }
+        let port = is_valid_port(rest.strip_prefix(':')?)?;
+        return Some((host, Some(port)));
+    }
+    if let Some((host, port_str)) = target.split_once(':') {
+        if !is_valid_host(host) {
+            return None;
+        }
+        let port = is_valid_port(port_str)?;
+        return Some((host, Some(port)));
+    }
+    is_valid_host(target).then_some((target, None))
+}
+
+fn network_host_matches(child_host: &str, pattern_host: &str) -> bool {
+    if child_host.starts_with('[') && pattern_host.starts_with('[') {
+        let c_ip = child_host[1..child_host.len() - 1].parse::<std::net::Ipv6Addr>();
+        let p_ip = pattern_host[1..pattern_host.len() - 1].parse::<std::net::Ipv6Addr>();
+        return matches!((c_ip, p_ip), (Ok(a), Ok(b)) if a == b);
+    }
+    child_host == pattern_host
+}
+
+fn port_covered(child_port: Option<u16>, pattern_port: Option<u16>) -> bool {
+    child_port == pattern_port
 }
 
 fn matches_network(child: &str, pattern: &str) -> bool {
     if pattern == "*" {
-        return true;
+        if let Some(suffix) = child.strip_prefix("*.") {
+            return parse_network_target(suffix).is_some_and(|(h, _)| !h.starts_with('['));
+        }
+        return parse_network_target(child).is_some();
     }
-    if let Some(suffix) = pattern.strip_prefix("*.") {
-        return child.ends_with(&format!(".{suffix}")) || child == suffix;
+    if let Some(pat_suffix) = pattern.strip_prefix("*.") {
+        let Some((p_host, p_port)) = parse_network_target(pat_suffix) else {
+            return false;
+        };
+        if p_host.starts_with('[') {
+            return false;
+        }
+        let c_raw = child.strip_prefix("*.").unwrap_or(child);
+        let Some((c_host, c_port)) = parse_network_target(c_raw) else {
+            return false;
+        };
+        return !c_host.starts_with('[')
+            && (c_host == p_host || c_host.ends_with(&format!(".{p_host}")))
+            && port_covered(c_port, p_port);
     }
-    if let Some(prefix) = pattern.strip_suffix('*') {
-        return child.starts_with(prefix);
-    }
-    child == pattern
+    let (Some((c_host, c_port)), Some((p_host, p_port))) =
+        (parse_network_target(child), parse_network_target(pattern))
+    else {
+        return false;
+    };
+    network_host_matches(c_host, p_host) && port_covered(c_port, p_port)
 }
 
 fn matches_generic(child: &str, pattern: &str) -> bool {
-    if pattern == "*" {
+    if child.chars().any(char::is_control) {
+        return false;
+    }
+    if pattern == "*" || child == pattern {
         return true;
     }
     if let Some(prefix) = pattern.strip_suffix('*') {
         return child.starts_with(prefix);
     }
-    child == pattern
+    false
 }
 
 fn escape_field(s: &str) -> String {
@@ -415,13 +496,20 @@ impl RevocationRegistry {
             if self.revoked_lease_ids.contains(parent) {
                 return true;
             }
+            let mut visited = BTreeSet::new();
+            visited.insert(lease.lease_id.as_str());
             let mut curr = parent.as_str();
-            while let Some(ancestor) = self.parent_map.get(curr) {
+            while visited.insert(curr) {
+                let Some(ancestor) = self.parent_map.get(curr) else {
+                    return false;
+                };
                 if self.revoked_lease_ids.contains(ancestor) {
                     return true;
                 }
                 curr = ancestor.as_str();
             }
+            // Cycle detected in revocation lineage: fail closed.
+            return true;
         }
         false
     }

@@ -410,6 +410,71 @@ fn sec_audit_high_03_lineshift_large_count_no_underflow() {
     let _ = scan(b"\x1b[48T");
 }
 
+#[test]
+fn valid_utf8_punctuation_emoji_and_cyrillic_do_not_trigger_c1_but_utf8_c1_does() {
+    assert_eq!(scan("‘hello’ “world” 😀 Привет ќ".as_bytes()), Vec::new());
+
+    // Multi-line normal scrolling of benign UTF-8 across >48 rows must also avoid
+    // false-positive window_degraded markers.
+    let mut multiline = String::new();
+    for i in 0..60 {
+        multiline.push_str(&format!("строка {i} 😀\r\n"));
+    }
+    assert_eq!(scan(multiline.as_bytes()), Vec::new());
+
+    let c1_csi = scan("\u{009B}31mred".as_bytes());
+    assert_eq!(c1_csi.len(), 1);
+    assert!(matches!(
+        &c1_csi[0].kind,
+        TerminalSequenceKind::Csi { command } if command == "sgr"
+    ));
+
+    // UTF-8 C1 ST inside OSC does not misread Cyrillic 'ќ' (D1 9C), and still terminates on U+009C.
+    let c1_osc = scan("\u{009D}2;title \u{045C}\u{009C}rest".as_bytes());
+    assert_eq!(c1_osc.len(), 1);
+    assert_eq!(osc_command(&c1_osc, 0), "change_window_title");
+}
+
+#[test]
+fn sgr_conceal_handles_leading_zero_and_skips_256_color_index_8() {
+    let conceal = scan(b"\x1b[08mhidden\x1b[0m");
+    assert!(matches!(
+        &conceal[0].kind,
+        TerminalSequenceKind::Csi { command } if command == "sgr_conceal"
+    ));
+
+    let fg_256 = scan(b"\x1b[38;5;8mtext");
+    assert!(matches!(
+        &fg_256[0].kind,
+        TerminalSequenceKind::Csi { command } if command == "sgr"
+    ));
+
+    let bg_colon = scan(b"\x1b[48:5:8mtext");
+    assert!(matches!(
+        &bg_colon[0].kind,
+        TerminalSequenceKind::Csi { command } if command == "sgr"
+    ));
+}
+
+#[test]
+fn window_overflow_emits_window_degraded_marker() {
+    // Emit >128 distinct single-line overwrites so MAX_FINDINGS triggers.
+    let mut payload = Vec::new();
+    for row in 0..135usize {
+        payload.extend_from_slice(format!("line{row:03}\rnew_{row:03}\r\n").as_bytes());
+    }
+    let seqs = scan(&payload);
+    assert!(
+        seqs.iter().any(|s| matches!(
+            &s.kind,
+            TerminalSequenceKind::Pattern { name } if name == "window_degraded"
+        )),
+        "expected window_degraded marker when MAX_FINDINGS cap is reached, got len={} tail={:?}",
+        seqs.len(),
+        seqs.last()
+    );
+}
+
 /// Quarantine + mode-gate tests — `tests/quarantine.rs`.
 mod quarantine;
 

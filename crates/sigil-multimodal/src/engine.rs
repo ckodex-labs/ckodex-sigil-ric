@@ -5,7 +5,7 @@ use crate::verdict::*;
 use sigil_core::engine::Sigil;
 use sigil_core::policy::Policy;
 use sigil_core::signing::ReceiptSigner;
-use sigil_core::types::{InputAssessment, Provenance, Severity, SigilOutput, TextSegment};
+use sigil_core::types::{InputAssessment, Provenance, Severity, SigilOutput, TextSegment, Verdict};
 use sigil_core::{TrustLevel, Vocab};
 
 #[derive(Clone, Debug)]
@@ -24,15 +24,27 @@ pub(crate) struct FusionRecord {
 
 impl MultimodalEngine {
     pub fn new(policy: Policy, vocab: Vocab) -> sigil_core::Result<Self> {
-        Ok(Self {
-            sigil: Sigil::new(vocab, policy)?,
-        })
+        let mut sigil = Sigil::new(vocab, policy)?;
+        if sigil.policy().scan.terminal_escapes.enabled {
+            sigil = sigil.with_terminal_scanner(std::sync::Arc::new(sigil_vt::VtScanner::new()));
+        }
+        Ok(Self { sigil })
     }
 
     /// Attach a receipt signer so every per-channel `SigilOutput` carries a
     /// signed receipt (docs/RIC-SPEC.md §5).
     pub fn with_receipt_signer(mut self, signer: std::sync::Arc<dyn ReceiptSigner>) -> Self {
         self.sigil = self.sigil.with_receipt_signer(signer);
+        self
+    }
+
+    /// Attach a terminal-escape sequence scanner (defaults to [`sigil_vt::VtScanner`]
+    /// when `policy.scan.terminal_escapes.enabled` is true).
+    pub fn with_terminal_scanner(
+        mut self,
+        scanner: std::sync::Arc<dyn sigil_core::terminal::TerminalSequenceScanner + Send + Sync>,
+    ) -> Self {
+        self.sigil = self.sigil.with_terminal_scanner(scanner);
         self
     }
 
@@ -51,51 +63,59 @@ impl MultimodalEngine {
         idx: usize,
         input: &ModalInput,
     ) -> sigil_core::Result<()> {
-        let output = self.sigil.process_text_segments_bound(
+        let mut output = self.sigil.process_text_segments_bound(
             &[TextSegment {
                 text: &input.content,
                 provenance: input.provenance,
             }],
             input.consumed.clone(),
         )?;
+        let max_trust = input_trust(input);
+        for ann in &mut output.annotations {
+            ann.trust_level = ann.trust_level.min(max_trust);
+        }
         let mut assessment = output.assessment.clone();
         if input.channel == Some(crate::perception::ChannelKind::Facts) {
             // SIGIL's own measurements are admitted and receipted, but judged
             // by the facts rules alone: lexing a spectral report as language
-            // flagged every benign recording (RIC-MM-001 F1).
-            assessment.max_severity = sigil_core::types::Severity::None;
+            // flagged every benign recording (RIC-MM-001 F1). Never downgrade
+            // an explicit kernel Deny.
+            if !matches!(assessment.verdict, Verdict::Deny { .. }) {
+                assessment.max_severity = Severity::None;
+                assessment.verdict = Verdict::Allow;
+            }
         }
+        acc.channel_outputs.push(output.clone());
         acc.retrieval_caps
             .extend(retrieval_cap(input, &output.receipt.canonical_digest));
+        let mut effective_output = output.clone();
+        effective_output.assessment = assessment.clone();
         if input.modality == Modality::Text {
-            acc.text = Some(output.clone());
+            acc.record_text(effective_output.clone());
         }
         let mut findings = modality_findings(input, &assessment);
         if input.channel == Some(crate::perception::ChannelKind::Divergence) {
             findings.push(divergence_finding(&output));
         }
-        let verdict = compose_modality_verdict(assessment.max_severity, &findings);
-        let modality_assessment = ModalityAssessment {
-            modality: input.modality,
-            sigil_output: Some(output.clone()),
-            findings,
-            verdict,
-            cross_modal_taint: assessment.max_severity,
-        };
-
-        acc.fusion_records.push(FusionRecord {
-            source: input
-                .source_id
-                .clone()
-                .unwrap_or_else(|| format!("{:?}[{}]", input.modality, idx)),
-            provenance: input.provenance,
-            trust: input_trust(input),
-            derived: input.derived_from.is_some(),
-            instruction_signal: has_instruction_signal(&output),
-        });
-        acc.modality_severities.push(assessment.max_severity);
-        acc.place(input.modality, modality_assessment);
-        acc.correlate(input.modality, assessment.max_severity);
+        let effective_severity = findings
+            .iter()
+            .map(|f| f.severity)
+            .fold(assessment.max_severity, Severity::max);
+        let verdict =
+            compose_modality_verdict(&assessment.verdict, assessment.max_severity, &findings);
+        acc.record_channel(
+            idx,
+            input,
+            ModalityAssessment {
+                modality: input.modality,
+                sigil_output: Some(output.clone()),
+                findings,
+                verdict,
+                cross_modal_taint: effective_severity,
+            },
+            &effective_output,
+            effective_severity,
+        );
         Ok(())
     }
 }
@@ -103,38 +123,111 @@ impl MultimodalEngine {
 /// The modality-specific findings for one admitted input. Text has none: it
 /// is judged by the kernel alone.
 fn modality_findings(input: &ModalInput, assessment: &InputAssessment) -> Vec<MultimodalFinding> {
-    match input.modality {
+    let mut findings = match input.modality {
         Modality::Text => Vec::new(),
         Modality::Vision => detect_vision(&input.content, assessment),
         Modality::Audio => detect_audio(&input.content, assessment),
         Modality::Video => detect_video(&input.content, assessment),
         Modality::Code => detect_code(&input.content, assessment),
         Modality::Document => detect_document(&input.content, assessment),
+    };
+    if input.channel == Some(crate::perception::ChannelKind::Facts)
+        && input.modality != Modality::Audio
+    {
+        findings.extend(detect_spectral_facts(&input.content, assessment));
     }
+    findings
 }
 
 /// What `analyze` gathers across inputs before it concludes.
-#[derive(Default)]
 struct Accumulator {
     text: Option<SigilOutput>,
+    text_outputs: Vec<SigilOutput>,
+    channel_outputs: Vec<SigilOutput>,
+    text_modality_verdict: Verdict,
     vision: Option<ModalityAssessment>,
     audio: Option<ModalityAssessment>,
     code: Option<ModalityAssessment>,
+    video: Option<ModalityAssessment>,
+    document: Option<ModalityAssessment>,
     correlations: Vec<CrossModalCorrelation>,
     modality_severities: Vec<Severity>,
     fusion_records: Vec<FusionRecord>,
     retrieval_caps: Vec<AuthorityCeiling>,
 }
 
+impl Default for Accumulator {
+    fn default() -> Self {
+        Self {
+            text: None,
+            text_outputs: Vec::new(),
+            channel_outputs: Vec::new(),
+            text_modality_verdict: Verdict::Allow,
+            vision: None,
+            audio: None,
+            code: None,
+            video: None,
+            document: None,
+            correlations: Vec::new(),
+            modality_severities: Vec::new(),
+            fusion_records: Vec::new(),
+            retrieval_caps: Vec::new(),
+        }
+    }
+}
+
 impl Accumulator {
-    /// Folds a modality's assessment into its slot. Video, document and text
-    /// are represented through the cross-modal set and the text channel.
+    fn record_channel(
+        &mut self,
+        idx: usize,
+        input: &ModalInput,
+        assessment: ModalityAssessment,
+        output: &SigilOutput,
+        effective_severity: Severity,
+    ) {
+        self.fusion_records.push(FusionRecord {
+            source: input
+                .source_id
+                .clone()
+                .unwrap_or_else(|| format!("{:?}[{}]", input.modality, idx)),
+            provenance: input.provenance,
+            trust: input_trust(input),
+            derived: input.derived_from.is_some(),
+            instruction_signal: has_instruction_signal(output),
+        });
+        self.modality_severities.push(effective_severity);
+        self.place(input.modality, assessment);
+        self.correlate(input.modality, effective_severity);
+    }
+
+    fn record_text(&mut self, output: SigilOutput) {
+        let should_replace = self.text.as_ref().is_none_or(|cur| {
+            (
+                verdict_rank(&output.assessment.verdict),
+                output.assessment.max_severity,
+            ) > (
+                verdict_rank(&cur.assessment.verdict),
+                cur.assessment.max_severity,
+            )
+        });
+        if should_replace {
+            self.text = Some(output.clone());
+        }
+        self.text_outputs.push(output);
+    }
+
+    /// Folds a modality's assessment into its slot.
     fn place(&mut self, modality: Modality, assessment: ModalityAssessment) {
         match modality {
             Modality::Vision => merge_modality(&mut self.vision, assessment),
             Modality::Audio => merge_modality(&mut self.audio, assessment),
             Modality::Code => merge_modality(&mut self.code, assessment),
-            Modality::Text | Modality::Video | Modality::Document => {}
+            Modality::Video => merge_modality(&mut self.video, assessment),
+            Modality::Document => merge_modality(&mut self.document, assessment),
+            Modality::Text => {
+                self.text_modality_verdict =
+                    max_verdict(self.text_modality_verdict.clone(), assessment.verdict);
+            }
         }
     }
 
@@ -170,14 +263,22 @@ impl Accumulator {
             .max(fusion.max_severity);
         let cross_modal_verdict = compose_cross_modal_verdict(cross_max, &self.correlations);
         let final_verdict = fold_verdicts(
-            self.text.as_ref(),
-            self.vision.as_ref(),
-            self.audio.as_ref(),
-            self.code.as_ref(),
+            &self.text_outputs,
+            &self.text_modality_verdict,
+            &[
+                self.vision.as_ref(),
+                self.audio.as_ref(),
+                self.code.as_ref(),
+                self.video.as_ref(),
+                self.document.as_ref(),
+            ],
             &cross_modal_verdict,
         );
         let mut ceiling = authority_ceiling(&final_verdict, &fusion);
-        if inputs.iter().any(interpreter_unresolved) {
+        if inputs
+            .iter()
+            .any(|input| input.truncated || interpreter_unresolved(input))
+        {
             ceiling = ceiling.min(AuthorityCeiling::Observe);
         }
         for cap in self.retrieval_caps {
@@ -189,6 +290,10 @@ impl Accumulator {
             vision: self.vision,
             audio: self.audio,
             code: self.code,
+            video: self.video,
+            document: self.document,
+            text_outputs: self.text_outputs,
+            channel_outputs: self.channel_outputs,
             cross_modal: CrossModalAssessment {
                 correlations: self.correlations,
                 max_severity: cross_max,

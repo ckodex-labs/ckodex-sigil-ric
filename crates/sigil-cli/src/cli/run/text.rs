@@ -61,7 +61,7 @@ pub(super) fn tokenize_batch(ctx: &Context, command: &BatchTextCommand) -> Resul
 pub(super) fn decode(ctx: &Context, command: &TokenIdsCommand) -> Result<()> {
     let printer = ctx.printer;
     let ids = read_token_ids(command)?;
-    let text = ctx.vocab.decode(&ids);
+    let text = ctx.vocab.try_decode(&ids)?;
     let result = DecodeResult { ids, text };
     printer.emit(&result, |r| human_reports::render_decode(r, printer.color))
 }

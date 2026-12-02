@@ -189,6 +189,16 @@ fn binding_findings(chunk: &RetrievedChunk) -> Vec<RetrievalFinding> {
         return vec![RetrievalFinding::UnboundEmbedding];
     };
     let mut findings = Vec::new();
+    let incomplete_binding = binding.model.name.trim().is_empty()
+        || binding.model.weights_digest.trim().is_empty()
+        || binding.model.tokenizer_digest.trim().is_empty()
+        || binding.model.dimensions == 0
+        || binding.input.consumed_digest.trim().is_empty()
+        || (chunk.receipt.token_count > 0 && binding.input.consumed_units == 0)
+        || !binding.score.is_finite();
+    if incomplete_binding {
+        findings.push(RetrievalFinding::UnboundEmbedding);
+    }
     if binding.input.admitted_digest != chunk.receipt.canonical_digest {
         findings.push(RetrievalFinding::EmbeddedSiblingRepresentation);
     }

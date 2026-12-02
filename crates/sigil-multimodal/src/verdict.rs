@@ -49,8 +49,13 @@ pub(crate) fn retrieval_cap(input: &ModalInput, admitted: &str) -> Option<Author
     })
 }
 
-/// The trust a fused input carries: never above a retrieved chunk's source.
+/// The trust a fused input carries: never above a retrieved chunk's source,
+/// and derived non-retrieval channels clamp to `Untrusted` (RIC-R-7).
 pub(crate) fn input_trust(input: &ModalInput) -> sigil_core::TrustLevel {
+    if input.derived_from.is_some() && input.provenance != sigil_core::types::Provenance::Retrieval
+    {
+        return sigil_core::TrustLevel::Untrusted;
+    }
     let trust = input.provenance.default_trust();
     match &input.retrieval {
         Some(bound) => trust.min(bound.assessment.trust),
@@ -68,11 +73,41 @@ pub(crate) fn interpreter_unresolved(input: &ModalInput) -> bool {
         .is_some_and(ConsumedView::resolves_interpreter)
 }
 
-fn verdict_rank(verdict: &Verdict) -> u8 {
+pub(crate) fn verdict_rank(verdict: &Verdict) -> u8 {
     match verdict {
         Verdict::Allow => 0,
         Verdict::Flag { .. } => 1,
         Verdict::Deny { .. } => 2,
+    }
+}
+
+pub(crate) fn max_verdict(a: Verdict, b: Verdict) -> Verdict {
+    let ra = verdict_rank(&a);
+    let rb = verdict_rank(&b);
+    if rb > ra {
+        return b;
+    }
+    if ra > rb {
+        return a;
+    }
+    match (a, b) {
+        (Verdict::Flag { mut reasons }, Verdict::Flag { reasons: extra }) => {
+            for r in extra {
+                if !reasons.contains(&r) {
+                    reasons.push(r);
+                }
+            }
+            Verdict::Flag { reasons }
+        }
+        (Verdict::Deny { mut reasons }, Verdict::Deny { reasons: extra }) => {
+            for r in extra {
+                if !reasons.contains(&r) {
+                    reasons.push(r);
+                }
+            }
+            Verdict::Deny { reasons }
+        }
+        (lhs, _) => lhs,
     }
 }
 
@@ -89,25 +124,35 @@ pub(crate) fn merge_modality(slot: &mut Option<ModalityAssessment>, next: Modali
     } else {
         (current, next)
     };
+    lead.verdict = max_verdict(lead.verdict, other.verdict);
+    lead.cross_modal_taint = lead.cross_modal_taint.max(other.cross_modal_taint);
     lead.findings.extend(other.findings);
     *slot = Some(lead);
 }
 
 pub(crate) fn compose_modality_verdict(
+    kernel_verdict: &Verdict,
     severity: Severity,
     findings: &[MultimodalFinding],
 ) -> Verdict {
-    if severity >= Severity::Critical {
+    let findings_max = findings
+        .iter()
+        .map(|f| f.severity)
+        .max()
+        .unwrap_or(Severity::None);
+    let effective = severity.max(findings_max);
+    let modality_verdict = if effective >= Severity::Critical {
         Verdict::Deny {
             reasons: vec![sigil_core::types::DenyReason::BehavioralCompromise],
         }
-    } else if severity >= Severity::High || !findings.is_empty() {
+    } else if effective >= Severity::High || !findings.is_empty() {
         Verdict::Flag {
             reasons: vec![FlagReason::BehavioralDrift],
         }
     } else {
         Verdict::Allow
-    }
+    };
+    max_verdict(kernel_verdict.clone(), modality_verdict)
 }
 
 pub(crate) fn compose_cross_modal_verdict(
@@ -127,35 +172,36 @@ pub(crate) fn compose_cross_modal_verdict(
     }
 }
 
-pub(crate) fn fold_verdicts(
-    text: Option<&SigilOutput>,
-    vision: Option<&ModalityAssessment>,
-    audio: Option<&ModalityAssessment>,
-    code: Option<&ModalityAssessment>,
-    cross_modal: &Verdict,
-) -> Verdict {
-    let mut severities = Vec::new();
-    if let Some(text) = text {
-        severities.push(text.assessment.max_severity);
-    }
-    for item in [vision, audio, code].into_iter().flatten() {
-        severities.push(match item.verdict {
-            Verdict::Deny { .. } => Severity::Critical,
-            Verdict::Flag { .. } => Severity::Medium,
-            Verdict::Allow => item.cross_modal_taint,
-        });
-    }
-    if let Verdict::Deny { .. } = cross_modal {
-        return cross_modal.clone();
-    }
-    let max = severities.into_iter().max().unwrap_or(Severity::None);
-    match max {
+fn taint_fallback_verdict(severity: Severity) -> Verdict {
+    match severity {
         Severity::Critical => Verdict::Deny {
             reasons: vec![sigil_core::types::DenyReason::BehavioralCompromise],
         },
         Severity::High | Severity::Medium => Verdict::Flag {
             reasons: vec![FlagReason::CrossModalSmuggling],
         },
-        _ => cross_modal.clone(),
+        _ => Verdict::Allow,
     }
+}
+
+pub(crate) fn fold_verdicts(
+    text_outputs: &[SigilOutput],
+    text_modality_verdict: &Verdict,
+    modalities: &[Option<&ModalityAssessment>],
+    cross_modal: &Verdict,
+) -> Verdict {
+    let mut acc = max_verdict(cross_modal.clone(), text_modality_verdict.clone());
+    for text in text_outputs {
+        acc = max_verdict(acc, text.assessment.verdict.clone());
+        if matches!(text.assessment.verdict, Verdict::Allow) {
+            acc = max_verdict(acc, taint_fallback_verdict(text.assessment.max_severity));
+        }
+    }
+    for item in modalities.iter().flatten() {
+        acc = max_verdict(acc, item.verdict.clone());
+        if matches!(item.verdict, Verdict::Allow) {
+            acc = max_verdict(acc, taint_fallback_verdict(item.cross_modal_taint));
+        }
+    }
+    acc
 }

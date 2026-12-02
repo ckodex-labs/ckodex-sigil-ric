@@ -25,8 +25,9 @@ pub mod vocab;
 pub use attestation::{DsseEnvelope, attest_receipt, attest_representation, verify_attestation};
 pub use delegation::{
     AgentEnvelope, AuthorityCeiling, Capability, CapabilityLease, DelegationError,
-    DelegationRequest, RevocationRegistry, RootLeaseParams, create_root_lease, delegate,
-    is_attenuated, validate_chain, validate_envelope, validate_lease,
+    DelegationRequest, RevocationRegistry, RootLeaseParams, canonical_digest_for_payload,
+    create_root_lease, delegate, is_attenuated, payload_matches_receipt, validate_chain,
+    validate_chain_with_keys, validate_envelope, validate_envelope_in_chain, validate_lease,
 };
 pub use engine::Sigil;
 pub use error::{Result, SigilError};

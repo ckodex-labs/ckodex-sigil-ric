@@ -80,11 +80,7 @@ fn run(bytes: &[u8]) -> (Vec<TerminalSequence>, VirtualWindow) {
                 ));
                 i + 1
             }
-            C1_CSI => csi_span(bytes, i + 1, i, &mut win, &mut out),
-            C1_OSC => osc_end(bytes, i + 1, i, &mut out),
-            C1_DCS | C1_SOS | C1_PM | C1_APC => {
-                st_end(bytes, i + 1, i, &mut out, TerminalSequenceKind::Dcs)
-            }
+            b if b >= 0x80 => high_byte_dispatch(bytes, i, b, &mut win, &mut out),
             b => {
                 feed_plain(b, i, &mut win);
                 i + 1
@@ -100,6 +96,39 @@ fn run(bytes: &[u8]) -> (Vec<TerminalSequence>, VirtualWindow) {
         ));
     }
     (out, win)
+}
+
+fn high_byte_dispatch(
+    bytes: &[u8],
+    i: usize,
+    b: u8,
+    win: &mut VirtualWindow,
+    out: &mut Vec<TerminalSequence>,
+) -> usize {
+    match decode_utf8_at(&bytes[i..]) {
+        Some(('\u{009B}', len)) => csi_span(bytes, i + len, i, win, out),
+        Some(('\u{009D}', len)) => osc_end(bytes, i + len, i, out),
+        Some(('\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}', len)) => {
+            st_end(bytes, i + len, i, out, TerminalSequenceKind::Dcs)
+        }
+        Some((_, len)) => {
+            for (offset, &byte) in bytes[i..i + len].iter().enumerate() {
+                feed_plain(byte, i + offset, win);
+            }
+            i + len
+        }
+        None => match b {
+            C1_CSI => csi_span(bytes, i + 1, i, win, out),
+            C1_OSC => osc_end(bytes, i + 1, i, out),
+            C1_DCS | C1_SOS | C1_PM | C1_APC => {
+                st_end(bytes, i + 1, i, out, TerminalSequenceKind::Dcs)
+            }
+            _ => {
+                feed_plain(b, i, win);
+                i + 1
+            }
+        },
+    }
 }
 
 /// Conformance-lane access to the window's post-scan grid state.
@@ -320,27 +349,60 @@ fn csi_end(bytes: &[u8], mut i: usize, mut emit: impl FnMut(usize)) -> usize {
     i
 }
 
+pub(crate) fn decode_utf8_at(bytes: &[u8]) -> Option<(char, usize)> {
+    let b0 = *bytes.first()?;
+    if b0 < 0x80 {
+        return None;
+    }
+    let width = if b0 & 0xE0 == 0xC0 {
+        2
+    } else if b0 & 0xF0 == 0xE0 {
+        3
+    } else if b0 & 0xF8 == 0xF0 {
+        4
+    } else {
+        return None;
+    };
+    let slice = bytes.get(..width)?;
+    let ch = std::str::from_utf8(slice).ok()?.chars().next()?;
+    Some((ch, width))
+}
+
+/// Scans until ST (`ESC \`, raw invalid-UTF-8 `0x9C`, or UTF-8 `U+009C`),
+/// plus `BEL` when `stop_on_bel` is true. Returns `(payload_end, seq_end)`.
+pub(crate) fn find_terminator(bytes: &[u8], mut i: usize, stop_on_bel: bool) -> (usize, usize) {
+    while i < bytes.len() {
+        if stop_on_bel && bytes[i] == BEL {
+            return (i, i + 1);
+        }
+        if bytes[i] == ESC && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+            return (i, (i + 2).min(bytes.len()));
+        }
+        if let Some((ch, len)) = decode_utf8_at(&bytes[i..]) {
+            if ch == '\u{009C}' {
+                return (i, (i + len).min(bytes.len()));
+            }
+            i += len;
+            continue;
+        }
+        if bytes[i] == C1_ST {
+            return (i, i + 1);
+        }
+        i += 1;
+    }
+    (bytes.len(), bytes.len())
+}
+
 /// Consume an ST-terminated sequence (OSC/DCS/SOS/PM/APC). Returns the
 /// exclusive end; emits via `out`.
 fn st_end(
     bytes: &[u8],
-    mut i: usize,
+    i: usize,
     start: usize,
     out: &mut Vec<TerminalSequence>,
     kind: TerminalSequenceKind,
 ) -> usize {
-    while i < bytes.len() && bytes[i] != C1_ST {
-        if bytes[i] == ESC && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
-            break;
-        }
-        i += 1;
-    }
-    let end = if i < bytes.len() {
-        if bytes[i] == ESC { i + 2 } else { i + 1 }
-    } else {
-        i
-    };
-    let end = end.min(bytes.len());
+    let (_, end) = find_terminator(bytes, i, false);
     out.push(seq(start, end, kind, "ST-terminated".into()));
     end
 }
@@ -355,18 +417,22 @@ pub(crate) fn digits(field: &[u8]) -> Option<u16> {
     })
 }
 
+fn csi_introducer_len(seq_bytes: &[u8]) -> usize {
+    if seq_bytes.starts_with(&[ESC, b'[']) || seq_bytes.starts_with(&[0xC2, 0x9B]) {
+        2
+    } else {
+        1
+    }
+}
+
 /// Decode a CSI sequence's operation from params + final byte. Table
 /// authored from ECMA-48/xterm — the upstream C API exposes no CSI
 /// taxonomy (`osc::Parser` covers OSC only). `seq_bytes` is the full
 /// span including introducer and final byte.
 fn csi_command(seq_bytes: &[u8]) -> &'static str {
-    // Strip the introducer (ESC [ = 2 bytes, C1 CSI = 1) and split
-    // params+intermediates from the final byte.
-    let skip = if seq_bytes.first() == Some(&ESC) {
-        2
-    } else {
-        1
-    };
+    // Strip the introducer (ESC [ or UTF-8 C2 9B = 2 bytes, raw C1 CSI = 1)
+    // and split params+intermediates from the final byte.
+    let skip = csi_introducer_len(seq_bytes);
     let body = seq_bytes.get(skip..).unwrap_or(&[]);
     let Some((&final_b, params)) = body.split_last() else {
         return "csi_unknown";
@@ -401,9 +467,29 @@ fn csi_command(seq_bytes: &[u8]) -> &'static str {
     }
 }
 
-/// SGR param 8 = conceal (renders following text invisible).
+/// SGR param 8 / 08 = conceal (renders following text invisible).
+/// Skips extended color arguments (`38;5;N`, `38;2;R;G;B`, etc.) and
+/// colon-subparameterized groups (`38:5:8`).
 fn sgr_conceals(params: &[u8]) -> bool {
-    params.split(|&b| b == b';').any(|p| p == b"8")
+    let parts: Vec<&[u8]> = params.split(|&b| b == b';').collect();
+    let mut i = 0;
+    while i < parts.len() {
+        let p = parts[i];
+        if p.contains(&b':') {
+            i += 1;
+            continue;
+        }
+        match digits(p) {
+            Some(8) => return true,
+            Some(38 | 48 | 58) => match parts.get(i + 1).and_then(|next| digits(next)) {
+                Some(5) => i += 3,
+                Some(2) => i += 5,
+                _ => i += 1,
+            },
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 /// `h`/`l` mode ops worth naming. Modeled: `4` insert mode, `?7`
@@ -428,7 +514,7 @@ fn mode_command(params: &[u8]) -> &'static str {
 /// Raw CSI parameter bytes (between introducer and final byte) —
 /// `?`-private markers and intermediates included.
 fn csi_params(seq: &[u8]) -> &[u8] {
-    let skip = if seq.first() == Some(&ESC) { 2 } else { 1 };
+    let skip = csi_introducer_len(seq);
     let body = seq.get(skip..).unwrap_or(&[]);
     &body[..body.len().saturating_sub(1)]
 }

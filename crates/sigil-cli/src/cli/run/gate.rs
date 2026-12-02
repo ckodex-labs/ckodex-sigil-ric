@@ -4,7 +4,6 @@ use crate::cli::helpers::*;
 use crate::cli::types::*;
 use crate::cli::{human_reports, vlm};
 use anyhow::Result;
-use sigil_core::Vocab;
 use sigil_core::types::{Provenance, TextSegment};
 use sigil_mcp::{EvidenceSink, McpEvidenceRecord, McpGate, McpScanConfig, McpSession};
 use sigil_multimodal::{ModalInput, Modality};
@@ -17,7 +16,10 @@ use std::sync::{Arc, Mutex};
 
 pub(super) fn mcp(ctx: Context, command: McpCommand) -> Result<()> {
     let printer = ctx.printer;
-    let gate = McpGate::new(ctx.policy, McpScanConfig::default(), ctx.vocab)?;
+    let mut gate = McpGate::new(ctx.policy, McpScanConfig::default(), ctx.vocab)?;
+    if let Some(signer) = ctx.receipt_signer.as_ref() {
+        gate = gate.with_receipt_signer(Arc::clone(signer));
+    }
     let mut session = match &ctx.evidence_sink {
         Some(sink) => {
             let sink: Arc<Mutex<dyn EvidenceSink<McpEvidenceRecord> + Send>> = sink.clone();
@@ -44,16 +46,19 @@ pub(super) fn mcp(ctx: Context, command: McpCommand) -> Result<()> {
 pub(super) fn probe(ctx: &Context, command: &ProbeCommand) -> Result<()> {
     let printer = ctx.printer;
     let samples: Vec<ProbeSample> = load_json_array(command.samples.as_ref())?;
-    let canaries: Vec<CanaryCase> =
-        load_json_array(command.canaries.as_ref()).unwrap_or_else(|_| Vec::new());
-    let fingerprints: Vec<FingerprintProbe> =
-        load_json_array(command.fingerprints.as_ref()).unwrap_or_else(|_| Vec::new());
-    let boundaries: Vec<BoundaryProbe> =
-        load_json_array(command.boundaries.as_ref()).unwrap_or_else(|_| Vec::new());
-    let engine = ProbeEngine::new(
-        BaselineProfile::from_samples(&samples),
-        ProbeConfig::default(),
-    );
+    let canaries: Vec<CanaryCase> = load_json_array(command.canaries.as_ref())?;
+    let fingerprints: Vec<FingerprintProbe> = load_json_array(command.fingerprints.as_ref())?;
+    let boundaries: Vec<BoundaryProbe> = load_json_array(command.boundaries.as_ref())?;
+    let baseline = if let Some(ref baseline_path) = command.baseline {
+        let baseline_samples: Vec<ProbeSample> = load_json_array(Some(baseline_path))?;
+        BaselineProfile::from_samples(&baseline_samples)
+    } else {
+        eprintln!(
+            "warning: no --baseline provided; deriving baseline from current samples (drift score will be 0)"
+        );
+        BaselineProfile::from_samples(&samples)
+    };
+    let engine = ProbeEngine::new(baseline, ProbeConfig::default());
     let report = engine.analyze(&samples, &canaries, &fingerprints, &boundaries);
     printer.emit(&report, |r| human_reports::render_probe(r, printer.color))
 }
@@ -129,7 +134,7 @@ pub(super) fn sentinel(ctx: Context, command: &SentinelCommand) -> Result<()> {
     let model = SentinelModel::default();
     let text = read_command_text(&command.input, &command.text)?;
     let sigil_output = build_sigil(
-        Vocab::tiktoken("cl100k_base"),
+        ctx.vocab,
         ctx.policy,
         ctx.receipt_signer.as_ref(),
         ctx.evidence_sink.as_ref(),

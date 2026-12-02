@@ -146,7 +146,11 @@ fn collect_reasons(report: &ScanReport) -> Vec<FlagReason> {
             .detectors
             .iter()
             .any(|d| matches!(d, crate::types::DetectorId::TerminalEscape))
-    }) {
+    }) || report
+        .terminal
+        .as_ref()
+        .is_some_and(|t| t.max_severity > Severity::None)
+    {
         reasons.push(FlagReason::TerminalEscape);
     }
     if reasons.is_empty() && report.threat_count > 0 {

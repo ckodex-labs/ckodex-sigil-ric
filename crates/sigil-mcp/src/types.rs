@@ -171,6 +171,10 @@ pub struct McpEvidenceRecord {
     pub request_hash: String,
     pub response_hash: String,
     pub scan_result: SigilOutput,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_scan_result: Option<SigilOutput>,
     pub taint_applied: Provenance,
     pub tokens_consumed: usize,
     pub schema_valid: bool,
@@ -185,6 +189,7 @@ pub(crate) struct McpEvidenceRecordInput<'a> {
     pub(crate) request_hash: &'a str,
     pub(crate) response: &'a str,
     pub(crate) context_output: &'a SigilOutput,
+    pub(crate) full_scan_result: Option<&'a SigilOutput>,
     pub(crate) final_verdict: Verdict,
     pub(crate) schema_valid: bool,
     pub(crate) tokens_consumed: usize,
@@ -203,6 +208,8 @@ impl McpEvidenceRecord {
             request_hash: input.request_hash.to_string(),
             response_hash: stable_hash(input.response),
             scan_result: input.context_output.clone(),
+            truncated: input.full_scan_result.is_some(),
+            full_scan_result: input.full_scan_result.cloned(),
             taint_applied: Provenance::McpTool,
             tokens_consumed: input.tokens_consumed,
             schema_valid: input.schema_valid,

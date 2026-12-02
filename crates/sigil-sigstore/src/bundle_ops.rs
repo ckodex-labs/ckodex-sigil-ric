@@ -2,7 +2,7 @@ use crate::bundle_types::*;
 use crate::error::*;
 use base64::Engine as _;
 use sha2::{Digest as _, Sha384};
-use sigil_core::signing::{SignatureVerifyError, hex_digest};
+use sigil_core::signing::SignatureVerifyError;
 
 pub fn build_bundle(
     message: &[u8],
@@ -82,60 +82,72 @@ fn decode_der_length(bytes: &[u8]) -> Result<(usize, usize), SigstoreError> {
     }
 }
 
-/// Verify a Sigstore bundle against the expected message: the leaf
-/// certificate's public key must verify the signature over the message.
-///
-/// Scope, stated honestly: this verifies the *signature binding* (message →
-/// leaf certificate key). Full keyless verification additionally requires
-/// (a) validating the Fulcio chain up to a pinned trust root, (b) checking
-/// the leaf certificate's SAN identity and validity window, and (c) checking
-/// the Rekor inclusion proof — those are the next increment and are NOT
-/// performed by this function.
+fn verify_message_digest(
+    bundle: &SigstoreBundle,
+    message: &[u8],
+) -> Result<(), SignatureVerifyError> {
+    use sha2::{Digest as _, Sha256, Sha384};
+    let expected = base64::engine::general_purpose::STANDARD
+        .decode(&bundle.message_signature.message_digest.digest)
+        .map_err(|_| SignatureVerifyError::InvalidSignature)?;
+    let actual: Vec<u8> = match bundle.message_signature.message_digest.algorithm.as_str() {
+        "SHA2_256" | "sha256" => Sha256::digest(message).to_vec(),
+        "SHA2_384" | "sha384" => Sha384::digest(message).to_vec(),
+        other => {
+            return Err(SignatureVerifyError::UnsupportedAlgorithm(
+                other.to_string(),
+            ));
+        }
+    };
+    if actual != expected {
+        return Err(SignatureVerifyError::Mismatch);
+    }
+    Ok(())
+}
+
+/// Verify a Sigstore bundle against the expected message: binds `message_digest`
+/// to `message` and verifies the bundle signature (P-256 or P-384, ASN.1 DER
+/// or raw `r||s`) against the leaf certificate's SPKI public key.
 pub fn verify_bundle(bundle: &SigstoreBundle, message: &[u8]) -> Result<(), SignatureVerifyError> {
-    use der::Decode;
-    use sigil_core::signing::ReceiptSignature;
+    use der::{Decode, Encode};
 
     if bundle.media_type != BUNDLE_MEDIA_TYPE {
         return Err(SignatureVerifyError::UnsupportedAlgorithm(
             bundle.media_type.clone(),
         ));
     }
-    let certificates = &bundle
+    verify_message_digest(bundle, message)?;
+
+    let leaf = bundle
         .verification_material
         .x509_certificate_chain
-        .certificates;
-    let leaf = certificates
+        .certificates
         .first()
         .ok_or(SignatureVerifyError::InvalidKey)?;
     let leaf_der = base64::engine::general_purpose::STANDARD
         .decode(&leaf.raw_bytes)
         .map_err(|_| SignatureVerifyError::InvalidKey)?;
 
-    // Extract the leaf's public key point from the certificate SPKI.
-    let certificate: x509_cert::certificate::Certificate =
-        x509_cert::certificate::Certificate::from_der(&leaf_der)
-            .map_err(|_| SignatureVerifyError::InvalidKey)?;
-    let point = certificate
+    let certificate = x509_cert::certificate::Certificate::from_der(&leaf_der)
+        .map_err(|_| SignatureVerifyError::InvalidKey)?;
+    let spki_der = certificate
         .tbs_certificate
         .subject_public_key_info
-        .subject_public_key
-        .as_bytes()
-        .ok_or(SignatureVerifyError::InvalidKey)?;
-    let verification_key_hex = hex_digest(point);
+        .to_der()
+        .map_err(|_| SignatureVerifyError::InvalidKey)?;
 
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(&bundle.message_signature.signature)
         .map_err(|_| SignatureVerifyError::InvalidSignature)?;
-    let receipt_signature = ReceiptSignature {
-        algorithm: "ecdsa-p384-sha384".to_string(),
-        key_id: String::new(),
-        signature: hex_digest(&sig_bytes),
-    };
-    sigil_core::signing::verify_receipt_signature(
-        message,
-        &receipt_signature,
-        &verification_key_hex,
-    )
+    crate::trust::verify_ecdsa_spki_or_sec1(&spki_der, message, &sig_bytes).map_err(|err| {
+        if err.contains("key") || err.contains("SPKI") || err.contains("point") {
+            SignatureVerifyError::InvalidKey
+        } else if err.contains("signature parse") {
+            SignatureVerifyError::InvalidSignature
+        } else {
+            SignatureVerifyError::Mismatch
+        }
+    })
 }
 
 pub(crate) fn getrandom_fill(bytes: &mut [u8]) {

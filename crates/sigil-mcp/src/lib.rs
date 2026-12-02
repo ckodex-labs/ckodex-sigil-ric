@@ -8,6 +8,7 @@ mod helpers;
 mod session;
 mod sink;
 mod types;
+mod xml_schema;
 
 pub use session::{McpGate, McpSession};
 pub use sink::{EvidenceSink, JsonlEvidenceSink};

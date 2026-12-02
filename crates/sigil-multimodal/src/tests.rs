@@ -114,6 +114,7 @@ mod tests {
                 channel: None,
                 consumed: None,
                 retrieval: None,
+                truncated: false,
             }])
             .expect("analysis");
 
@@ -155,6 +156,7 @@ mod tests {
                 channel: None,
                 consumed: None,
                 retrieval: None,
+                truncated: false,
             }])
             .expect("analysis");
 
@@ -195,6 +197,7 @@ mod tests {
                 channel: None,
                 consumed: None,
                 retrieval: None,
+                truncated: false,
             }])
             .expect("analysis");
 
@@ -236,6 +239,7 @@ mod tests {
                 channel: None,
                 consumed: None,
                 retrieval: None,
+                truncated: false,
             }])
             .expect("analysis");
 

@@ -187,12 +187,61 @@ pub fn verify_receipt_signature(
     signature: &ReceiptSignature,
     verification_key: &str,
 ) -> Result<(), SignatureVerifyError> {
+    verify_signature_with_key(message, signature, parse_verifying_key(verification_key)?)
+}
+
+/// Verify a receipt signature against a verification key (inline or path) and
+/// return the verified `key_id` (`SHA-256(point)[..8]`) computed from the exact
+/// key instance that verified the signature.
+pub fn verify_receipt_signature_returning_key_id(
+    message: &[u8],
+    signature: &ReceiptSignature,
+    verification_key: &str,
+) -> Result<String, SignatureVerifyError> {
+    let key = parse_verifying_key(verification_key)?;
+    let key_id = key_id_for(&key);
+    verify_signature_with_key(message, signature, key)?;
+    Ok(key_id)
+}
+
+/// Verify a receipt signature using only an inline verification key (SPKI PEM
+/// string or 194-hex SEC1 point) and return the deterministic `key_id` of
+/// the exact parsed key, without probing the filesystem.
+pub fn verify_receipt_signature_inline_returning_key_id(
+    message: &[u8],
+    signature: &ReceiptSignature,
+    verification_key: &str,
+) -> Result<String, SignatureVerifyError> {
+    let key = parse_verifying_key_inline(verification_key)?;
+    let key_id = key_id_for(&key);
+    verify_signature_with_key(message, signature, key)?;
+    Ok(key_id)
+}
+
+/// Verify a receipt signature using only an inline verification key (SPKI PEM
+/// string or 194-hex SEC1 point), without probing the filesystem.
+pub fn verify_receipt_signature_inline(
+    message: &[u8],
+    signature: &ReceiptSignature,
+    verification_key: &str,
+) -> Result<(), SignatureVerifyError> {
+    verify_signature_with_key(
+        message,
+        signature,
+        parse_verifying_key_inline(verification_key)?,
+    )
+}
+
+fn verify_signature_with_key(
+    message: &[u8],
+    signature: &ReceiptSignature,
+    verifying_key: VerifyingKey,
+) -> Result<(), SignatureVerifyError> {
     if signature.algorithm != "ecdsa-p384-sha384" {
         return Err(SignatureVerifyError::UnsupportedAlgorithm(
             signature.algorithm.clone(),
         ));
     }
-    let verifying_key = parse_verifying_key(verification_key)?;
     let sig_bytes =
         decode_hex(&signature.signature).ok_or(SignatureVerifyError::InvalidSignature)?;
     let signature =
@@ -202,13 +251,8 @@ pub fn verify_receipt_signature(
         .map_err(|_| SignatureVerifyError::Mismatch)
 }
 
-fn parse_verifying_key(key_input: &str) -> Result<VerifyingKey, SignatureVerifyError> {
-    let content = if let Ok(data) = std::fs::read_to_string(key_input.trim()) {
-        data
-    } else {
-        key_input.to_string()
-    };
-    let trimmed = content.trim();
+fn parse_verifying_key_inline(key_input: &str) -> Result<VerifyingKey, SignatureVerifyError> {
+    let trimmed = key_input.trim();
 
     if trimmed.contains("-----BEGIN PUBLIC KEY-----")
         && let Ok(key) = VerifyingKey::from_public_key_pem(trimmed)
@@ -225,6 +269,28 @@ fn parse_verifying_key(key_input: &str) -> Result<VerifyingKey, SignatureVerifyE
     Err(SignatureVerifyError::InvalidKey)
 }
 
+fn parse_verifying_key(key_input: &str) -> Result<VerifyingKey, SignatureVerifyError> {
+    if let Ok(key) = parse_verifying_key_inline(key_input) {
+        return Ok(key);
+    }
+    if let Ok(data) = std::fs::read_to_string(key_input.trim()) {
+        return parse_verifying_key_inline(&data);
+    }
+    Err(SignatureVerifyError::InvalidKey)
+}
+
+/// Parse `verification_key` (inline or filesystem path) and return its
+/// deterministic 16-hex `key_id` (`SHA-256(point)[..8]`).
+pub fn verifying_key_id(verification_key: &str) -> Result<String, SignatureVerifyError> {
+    parse_verifying_key(verification_key).map(|vk| key_id_for(&vk))
+}
+
+/// Parse an inline verification key (SPKI PEM or uncompressed SEC1 hex) and
+/// return its deterministic 16-hex `key_id` (`SHA-256(point)[..8]`).
+pub fn verifying_key_id_inline(verification_key: &str) -> Result<String, SignatureVerifyError> {
+    parse_verifying_key_inline(verification_key).map(|vk| key_id_for(&vk))
+}
+
 fn key_id_for(verifying_key: &VerifyingKey) -> String {
     let point = verifying_key.to_encoded_point(false);
     let mut hasher = Sha256::new();
@@ -233,14 +299,31 @@ fn key_id_for(verifying_key: &VerifyingKey) -> String {
     hex_digest(&digest[..8])
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn decode_hex(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) {
+    let bytes = s.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
         return None;
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+    bytes
+        .chunks_exact(2)
+        .map(|pair| Some((hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?))
         .collect()
+}
+
+pub fn sha384_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha384::new();
+    hasher.update(bytes);
+    hex_digest(&hasher.finalize())
 }
 
 pub fn hex_digest(bytes: &[u8]) -> String {
@@ -436,5 +519,34 @@ mod tests {
         let a = EcdsaP384Signer::generate().expect("generate");
         let b = EcdsaP384Signer::generate().expect("generate");
         assert_ne!(a.key_id(), b.key_id());
+    }
+
+    #[test]
+    fn malformed_unicode_signature_and_unicode_key_path_do_not_panic() {
+        let s = signer();
+        let mut sig = signed_receipt_signature(&s, &message());
+        sig.signature = "🔥".repeat(48);
+        assert_eq!(
+            verify_receipt_signature(&message(), &sig, &s.verification_key_hex()),
+            Err(SignatureVerifyError::InvalidSignature)
+        );
+        sig.signature = "éa".to_string();
+        assert_eq!(
+            verify_receipt_signature(&message(), &sig, &s.verification_key_hex()),
+            Err(SignatureVerifyError::InvalidSignature)
+        );
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let unicode_path = dir.path().join("éé.pub.pem");
+        std::fs::write(&unicode_path, s.public_key_pem().expect("pem")).expect("write");
+        let valid_sig = signed_receipt_signature(&s, &message());
+        assert_eq!(
+            verify_receipt_signature(&message(), &valid_sig, unicode_path.to_str().expect("utf8")),
+            Ok(())
+        );
+        assert_eq!(
+            verifying_key_id(unicode_path.to_str().expect("utf8")),
+            Ok(s.key_id())
+        );
     }
 }

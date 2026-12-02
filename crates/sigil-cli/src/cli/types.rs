@@ -348,6 +348,9 @@ pub struct McpCommand {
 
 #[derive(clap::Args, Debug)]
 pub struct ProbeCommand {
+    /// JSON file of baseline samples to establish the comparison profile.
+    #[arg(long)]
+    pub baseline: Option<PathBuf>,
     /// JSON file of probe samples to classify.
     #[arg(long)]
     pub samples: Option<PathBuf>,
@@ -381,6 +384,14 @@ pub struct AttestCommand {
     /// Unencrypted PKCS#8 PEM private key to sign the DSSE envelope.
     #[arg(long)]
     pub signing_key: PathBuf,
+    /// Inline hex-encoded SEC1 point or SPKI PEM public key that signed the
+    /// receipt, when it differs from `--signing-key`. Never probes the filesystem.
+    #[arg(long, conflicts_with = "receipt_key_file")]
+    pub receipt_key: Option<String>,
+    /// Path to a file containing the hex-encoded or PEM public key that signed
+    /// the receipt, when it differs from `--signing-key`.
+    #[arg(long, conflicts_with = "receipt_key")]
+    pub receipt_key_file: Option<PathBuf>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -401,6 +412,9 @@ pub struct KeygenCommand {
     /// Output path for the SPKI PEM public key.
     #[arg(long)]
     pub out_public: PathBuf,
+    /// Finish interrupted transaction or orphan-fence cleanup without rotating keys.
+    #[arg(long, default_value_t = false)]
+    pub recover_only: bool,
 }
 
 #[derive(clap::Args, Debug)]

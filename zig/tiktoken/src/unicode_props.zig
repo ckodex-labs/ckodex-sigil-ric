@@ -2966,7 +2966,7 @@ pub fn isOtherLetter(cp: u21) bool {
 
 pub const WhitespaceRanges = [_]Range{
     .{ .start = 0x9, .end = 0xE },
-    .{ .start = 0x1C, .end = 0x21 },
+    .{ .start = 0x20, .end = 0x21 },
     .{ .start = 0x85, .end = 0x86 },
     .{ .start = 0xA0, .end = 0xA1 },
     .{ .start = 0x1680, .end = 0x1681 },

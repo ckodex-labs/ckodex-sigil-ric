@@ -87,12 +87,16 @@ impl VirtualWindow {
         });
     }
 
-    /// Evaluate a row at an epoch boundary: flagged rows degrade,
+    /// Evaluate a row at an epoch boundary: flagged rows degrade when
+    /// erased, destructively scrolled, or holding a prior snapshot;
     /// otherwise compare the pre-erase snapshot against the content
     /// shown since (epoch semantics — every erase re-arms the check).
-    pub(super) fn eval_row(&mut self, alt: bool, row: usize) {
-        if self.rows_ref(alt)[row].nonascii {
-            self.eval_degraded(alt, row);
+    pub(super) fn eval_row(&mut self, alt: bool, row: usize, destructive: bool) {
+        let st = &self.rows_ref(alt)[row];
+        if st.nonascii {
+            if destructive || st.snap.is_some() {
+                self.eval_degraded(alt, row);
+            }
             return;
         }
         if let Some(f) = self.row_finding(alt, row) {
@@ -198,12 +202,12 @@ impl VirtualWindow {
     pub(crate) fn finish(&mut self) -> Vec<(ByteRange, &'static str, String)> {
         for alt in [false, true] {
             for r in 0..ROWS {
-                self.eval_row(alt, r);
+                self.eval_row(alt, r, false);
             }
             self.flush_events(alt);
         }
         if let Some(r) = self.overflow.take() {
-            self.push_finding((
+            self.findings.push((
                 r,
                 "window_degraded",
                 "finding cap reached — further divergence suppressed".into(),

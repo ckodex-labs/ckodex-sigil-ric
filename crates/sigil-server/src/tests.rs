@@ -51,6 +51,7 @@ fn inspect_multimodal_analyzes_text_channel() {
             channel: None,
             consumed: None,
             retrieval: None,
+            truncated: false,
         }])
         .expect("multimodal");
     assert!(assessment.text.is_some());
@@ -81,4 +82,50 @@ fn probe_health_runs_on_samples() {
 fn mcp_session_mut_exposes_session() {
     let mut sidecar = SigilSidecar::new(SidecarConfig::default()).expect("sidecar");
     let _session: &mut sigil_mcp::McpSession = sidecar.mcp_session_mut();
+}
+
+#[test]
+fn terminal_scanner_is_wired_across_sidecar_surfaces() {
+    let mut config = SidecarConfig::default();
+    config.policy.scan.terminal_escapes.enabled = true;
+    let mut sidecar = SigilSidecar::new(config).expect("sidecar");
+
+    let payload = "benign\x1b]52;c;YQ==\x07";
+    let text_out = sidecar.inspect_text(payload).expect("text");
+    assert_eq!(
+        text_out.assessment.terminal.as_ref().map(|t| &t.status),
+        Some(&sigil_core::terminal::TerminalStatus::Evaluated)
+    );
+
+    let mcp_out = sidecar
+        .inspect_mcp_response("srv", "req-1", payload, None)
+        .expect("mcp");
+    assert_eq!(
+        mcp_out
+            .context_output
+            .assessment
+            .terminal
+            .as_ref()
+            .map(|t| &t.status),
+        Some(&sigil_core::terminal::TerminalStatus::Evaluated)
+    );
+
+    let mm_out = sidecar
+        .inspect_multimodal(&[ModalInput {
+            modality: Modality::Text,
+            content: payload.to_string(),
+            provenance: Default::default(),
+            ..Default::default()
+        }])
+        .expect("mm");
+    assert_eq!(
+        mm_out
+            .text
+            .unwrap()
+            .assessment
+            .terminal
+            .as_ref()
+            .map(|t| &t.status),
+        Some(&sigil_core::terminal::TerminalStatus::Evaluated)
+    );
 }

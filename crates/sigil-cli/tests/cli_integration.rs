@@ -533,15 +533,14 @@ fn delegation_lease_and_envelope_cli_roundtrip() {
     assert_eq!(child_res["depth"], 1);
     assert_eq!(child_res["authority_ceiling"], "observe");
 
-    let verify_child = sigil(&[
+    let verify_child_standalone = sigil(&[
         "lease-verify",
         "--lease",
         child_lease_path.to_str().expect("utf8"),
         "--key",
         key_hex,
     ]);
-    let verify_child_res = ok_result(&verify_child);
-    assert_eq!(verify_child_res["valid"], true);
+    assert_eq!(fail_result(&verify_child_standalone)["valid"], false);
 
     let chain_path = dir.path().join("chain.json");
     let chain_json = serde_json::json!([root_res, child_res]);
@@ -558,6 +557,17 @@ fn delegation_lease_and_envelope_cli_roundtrip() {
     assert_eq!(verify_chain_res["valid"], true);
     assert_eq!(verify_chain_res["chain_length"], 2);
 
+    let verify_chain_hops = sigil(&[
+        "lease-verify",
+        "--chain",
+        chain_path.to_str().expect("utf8"),
+        "--hop-key",
+        key_hex,
+        "--hop-key",
+        key_hex,
+    ]);
+    assert_eq!(ok_result(&verify_chain_hops)["valid"], true);
+
     let env_path = dir.path().join("envelope.json");
     let env_create = sigil(&[
         "--signing-key",
@@ -568,7 +578,7 @@ fn delegation_lease_and_envelope_cli_roundtrip() {
         "--receipt",
         receipt_path.to_str().expect("utf8"),
         "--payload",
-        "execute bounded research task",
+        "admitted task prompt for subagent",
         "--out",
         env_path.to_str().expect("utf8"),
     ]);
@@ -576,15 +586,92 @@ fn delegation_lease_and_envelope_cli_roundtrip() {
     let env_res = ok_result(&env_create);
     assert!(env_res["envelope_id"].as_str().is_some());
 
-    let verify_env = sigil(&[
+    // Delegated-lease envelope without --chain must fail closed; with --chain must pass.
+    let verify_env_no_chain = sigil(&[
         "envelope-verify",
         "--envelope",
         env_path.to_str().expect("utf8"),
         "--key",
         key_hex,
     ]);
+    assert_eq!(fail_result(&verify_env_no_chain)["valid"], false);
+
+    let verify_env = sigil(&[
+        "envelope-verify",
+        "--envelope",
+        env_path.to_str().expect("utf8"),
+        "--chain",
+        chain_path.to_str().expect("utf8"),
+        "--key",
+        key_hex,
+        "--receipt-key",
+        key_hex,
+    ]);
     let verify_env_res = ok_result(&verify_env);
     assert_eq!(verify_env_res["valid"], true);
+
+    // Keyless verification and unadmitted payload creation must fail closed.
+    let verify_no_key = sigil(&[
+        "lease-verify",
+        "--lease",
+        child_lease_path.to_str().expect("utf8"),
+    ]);
+    assert_eq!(fail_result(&verify_no_key)["valid"], false);
+
+    // Conflicting --key and --hop-key must be rejected by CLI parser.
+    let conflicting_keys = sigil(&[
+        "lease-verify",
+        "--chain",
+        chain_path.to_str().expect("utf8"),
+        "--key",
+        key_hex,
+        "--hop-key",
+        key_hex,
+    ]);
+    assert!(!conflicting_keys.status.success());
+
+    // Standalone root envelope-verify must honor --receipt-key (reject mismatched key).
+    let wrong_pub_hex = sigil_core::EcdsaP384Signer::from_private_key_bytes(&[99u8; 48])
+        .expect("signer")
+        .verification_key_hex();
+    let root_env_path = dir.path().join("root_envelope.json");
+    let root_env_create = sigil(&[
+        "--signing-key",
+        priv_path.to_str().expect("utf8"),
+        "envelope-create",
+        "--lease",
+        root_lease_path.to_str().expect("utf8"),
+        "--receipt",
+        receipt_path.to_str().expect("utf8"),
+        "--payload",
+        "admitted task prompt for subagent",
+        "--out",
+        root_env_path.to_str().expect("utf8"),
+    ]);
+    assert!(root_env_create.status.success());
+    let wrong_rec_verify = sigil(&[
+        "envelope-verify",
+        "--envelope",
+        root_env_path.to_str().expect("utf8"),
+        "--key",
+        key_hex,
+        "--receipt-key",
+        &wrong_pub_hex,
+    ]);
+    assert_eq!(fail_result(&wrong_rec_verify)["valid"], false);
+
+    let env_mismatch = sigil(&[
+        "--signing-key",
+        priv_path.to_str().expect("utf8"),
+        "envelope-create",
+        "--lease",
+        child_lease_path.to_str().expect("utf8"),
+        "--receipt",
+        receipt_path.to_str().expect("utf8"),
+        "--payload",
+        "unadmitted rogue payload",
+    ]);
+    assert!(!env_mismatch.status.success());
 }
 
 fn fail_result(out: &Output) -> serde_json::Value {
@@ -783,7 +870,7 @@ fn test_ric_v02_envelope_tampered_payload_fails_closed() {
         "--receipt",
         receipt_path.to_str().expect("utf8"),
         "--payload",
-        "original legitimate payload",
+        "task input",
         "--out",
         env_path.to_str().expect("utf8"),
     ]);
@@ -804,5 +891,8 @@ fn test_ric_v02_envelope_tampered_payload_fails_closed() {
     let fail_res = fail_result(&verify_tampered);
     assert_eq!(fail_res["valid"], false);
     let err_msg = fail_res["error"].as_str().expect("error message");
-    assert!(err_msg.contains("signature"));
+    assert!(
+        err_msg.contains("signature") || err_msg.contains("representation"),
+        "unexpected error: {err_msg}"
+    );
 }

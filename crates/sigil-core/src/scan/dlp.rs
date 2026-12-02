@@ -127,7 +127,18 @@ fn scan_emails(map: &TextMap, severity: Severity, action: DlpAction, hits: &mut 
 }
 
 /// Operator-supplied patterns; a `.toml` entry names a pattern file.
-fn scan_custom_patterns(map: &TextMap, patterns: &[String], hits: &mut DlpHits) {
+fn scan_custom_patterns(
+    map: &TextMap,
+    patterns: &[String],
+    compiled_custom: Option<&[(String, Regex)]>,
+    hits: &mut DlpHits,
+) {
+    if let Some(compiled) = compiled_custom {
+        for (raw_pattern, re) in compiled {
+            record_custom_pattern(map, raw_pattern, re, hits);
+        }
+        return;
+    }
     for pattern in patterns {
         let regex = if pattern.ends_with(".toml") {
             load_custom_patterns(pattern)
@@ -138,21 +149,29 @@ fn scan_custom_patterns(map: &TextMap, patterns: &[String], hits: &mut DlpHits) 
         };
         for raw_pattern in regex {
             if let Ok(re) = Regex::new(&raw_pattern) {
-                let rule = DlpRule {
-                    kind: DlpKind::Custom(raw_pattern.clone()),
-                    detector: DetectorId::DlpCustom,
-                    severity: Severity::Medium,
-                    action: DlpAction::Flag,
-                    confidence: 0.75,
-                    evidence: raw_pattern,
-                };
-                scan_matches(map, &re, &rule, hits);
+                record_custom_pattern(map, &raw_pattern, &re, hits);
             }
         }
     }
 }
 
-pub(crate) fn detect_dlp(map: &TextMap, policy: &Policy) -> (Vec<DlpFinding>, Vec<ScanFinding>) {
+fn record_custom_pattern(map: &TextMap, raw_pattern: &str, re: &Regex, hits: &mut DlpHits) {
+    let rule = DlpRule {
+        kind: DlpKind::Custom(raw_pattern.to_string()),
+        detector: DetectorId::DlpCustom,
+        severity: Severity::Medium,
+        action: DlpAction::Flag,
+        confidence: 0.75,
+        evidence: raw_pattern.to_string(),
+    };
+    scan_matches(map, re, &rule, hits);
+}
+
+pub(crate) fn detect_dlp(
+    map: &TextMap,
+    policy: &Policy,
+    compiled_custom: Option<&[(String, Regex)]>,
+) -> (Vec<DlpFinding>, Vec<ScanFinding>) {
     let mut hits = DlpHits::default();
 
     if policy.scan.dlp.credit_cards {
@@ -167,7 +186,12 @@ pub(crate) fn detect_dlp(map: &TextMap, policy: &Policy) -> (Vec<DlpFinding>, Ve
     if let Some((severity, action)) = email_verdict(&policy.scan.dlp.emails) {
         scan_emails(map, severity, action, &mut hits);
     }
-    scan_custom_patterns(map, &policy.scan.dlp.custom_patterns, &mut hits);
+    scan_custom_patterns(
+        map,
+        &policy.scan.dlp.custom_patterns,
+        compiled_custom,
+        &mut hits,
+    );
 
     (hits.dlp, hits.findings)
 }

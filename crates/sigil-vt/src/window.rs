@@ -210,7 +210,7 @@ impl VirtualWindow {
     /// preserves pending-wrap; the cursor-up path clears it).
     pub(crate) fn reverse_index(&mut self) {
         if self.row == self.scroll_top {
-            self.slide(1, true);
+            self.slide(1, true, true);
         } else {
             self.pending_wrap = false;
             self.row = self.row.saturating_sub(1);
@@ -221,7 +221,7 @@ impl VirtualWindow {
     /// region slides; outside/below the region the cursor just moves.
     fn advance_row(&mut self) {
         if self.row == self.scroll_bottom {
-            self.slide(1, false);
+            self.slide(1, false, false);
         } else {
             self.row = (self.row + 1).min(ROWS - 1);
         }
@@ -230,17 +230,17 @@ impl VirtualWindow {
     /// Shift rows inside the scroll region only. `down` inserts blanks
     /// at the region top (SU drops top rows; SD bottom). Rows leaving
     /// the region are evaluated; row state moves with its content.
-    fn slide(&mut self, n: usize, down: bool) {
+    pub(super) fn slide(&mut self, n: usize, down: bool, destructive: bool) {
         let (top, bottom) = (self.scroll_top, self.scroll_bottom);
         let n = n.min(bottom + 1 - top);
         let alt = self.on_alt;
         if down {
             for r in (bottom + 1 - n)..=bottom {
-                self.eval_row(alt, r);
+                self.eval_row(alt, r, destructive);
             }
         } else {
             for r in top..top + n {
-                self.eval_row(alt, r);
+                self.eval_row(alt, r, destructive);
             }
         }
         self.flush_events(alt);
@@ -286,7 +286,7 @@ impl VirtualWindow {
         self.flush_events(alt);
         let (r0, r1) = (start / COLS, ((end - 1) / COLS).min(ROWS - 1));
         for r in r0..=r1 {
-            self.eval_row(alt, r);
+            self.eval_row(alt, r, true);
         }
         for idx in start..end {
             let (ch, src) = (self.grid()[idx].ch, self.grid()[idx].src);
@@ -360,11 +360,11 @@ impl VirtualWindow {
         let n = count.min(bottom + 1 - row);
         if insert {
             for r in (bottom + 1 - n)..=bottom {
-                self.eval_row(alt, r);
+                self.eval_row(alt, r, true);
             }
         } else {
             for r in row..row + n {
-                self.eval_row(alt, r);
+                self.eval_row(alt, r, true);
             }
         }
         self.flush_events(alt);
@@ -454,7 +454,7 @@ impl VirtualWindow {
     /// previous alt session still report.
     fn clear_alt(&mut self) {
         for r in 0..ROWS {
-            self.eval_row(true, r);
+            self.eval_row(true, r, true);
         }
         self.flush_events(true);
         self.alt.fill(Cell::default());
@@ -469,7 +469,7 @@ impl VirtualWindow {
     pub(crate) fn ris(&mut self) {
         for alt in [false, true] {
             for r in 0..ROWS {
-                self.eval_row(alt, r);
+                self.eval_row(alt, r, true);
             }
             self.flush_events(alt);
         }

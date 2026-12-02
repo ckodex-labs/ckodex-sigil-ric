@@ -14,5 +14,7 @@ pub use types::{
     DelegationRequest, RevocationRegistry, RootLeaseParams, is_attenuated,
 };
 pub use validator::{
-    create_root_lease, delegate, validate_chain, validate_envelope, validate_lease,
+    canonical_digest_for_payload, create_root_lease, delegate, payload_matches_receipt,
+    validate_chain, validate_chain_with_keys, validate_envelope, validate_envelope_in_chain,
+    validate_lease,
 };

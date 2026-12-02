@@ -8,6 +8,11 @@ use std::fs;
 
 impl DlpPolicy {
     pub(super) fn validate_custom_patterns(&self) -> Result<()> {
+        self.compile_custom_patterns().map(|_| ())
+    }
+
+    pub(crate) fn compile_custom_patterns(&self) -> Result<Vec<(String, regex::Regex)>> {
+        let mut compiled = Vec::new();
         for (index, entry) in self.custom_patterns.iter().enumerate() {
             let invalid = |why: String| {
                 SigilError::Schema(format!(
@@ -19,13 +24,14 @@ impl DlpPolicy {
             } else {
                 vec![entry.clone()]
             };
-            for pattern in &patterns {
-                regex::Regex::new(pattern).map_err(|err| {
+            for pattern in patterns {
+                let re = regex::Regex::new(&pattern).map_err(|err| {
                     invalid(format!("pattern {pattern:?} does not compile: {err}"))
                 })?;
+                compiled.push((pattern, re));
             }
         }
-        Ok(())
+        Ok(compiled)
     }
 }
 
@@ -127,5 +133,42 @@ mod tests {
     #[test]
     fn policy_without_custom_patterns_is_unaffected() {
         assert!(Policy::from_toml_str("").is_ok());
+    }
+
+    #[test]
+    fn compiled_custom_dlp_snapshot_survives_pattern_file_removal() {
+        let missing = std::env::temp_dir().join("sigil-missing-custom-dlp.toml");
+        let missing_toml = format!(
+            "[scan.dlp]\ncustom_patterns = [{:?}]\n",
+            missing.to_string_lossy()
+        );
+        let mut unvalidated = Policy::default();
+        unvalidated
+            .scan
+            .dlp
+            .custom_patterns
+            .push(missing.to_string_lossy().into_owned());
+        assert!(crate::Sigil::new(crate::Vocab::tiktoken("cl100k_base"), unvalidated).is_err());
+
+        let path =
+            std::env::temp_dir().join(format!("sigil-snapshot-dlp-{}.toml", std::process::id()));
+        std::fs::write(&path, "patterns = [\"SECRET-[0-9]{4}\"]").expect("write pattern file");
+        let policy = Policy::from_toml_str(&format!(
+            "[scan.dlp]\ncustom_patterns = [{:?}]\n",
+            path.to_string_lossy()
+        ))
+        .expect("load policy");
+        let engine =
+            crate::Sigil::new(crate::Vocab::tiktoken("cl100k_base"), policy).expect("engine");
+        std::fs::remove_file(&path).expect("remove pattern file");
+
+        let out = engine
+            .scan_text("leaked SECRET-1234 in output")
+            .expect("scan succeeds using compiled snapshot");
+        assert!(
+            !out.assessment.dlp_findings.is_empty(),
+            "expected compiled custom DLP snapshot to match after file removal"
+        );
+        let _ = missing_toml;
     }
 }

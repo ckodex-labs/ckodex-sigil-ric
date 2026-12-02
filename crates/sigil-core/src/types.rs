@@ -293,6 +293,7 @@ pub enum FlagReason {
     CrossModalSmuggling,
     PerplexityAnomaly,
     TerminalEscape,
+    BudgetExceeded,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

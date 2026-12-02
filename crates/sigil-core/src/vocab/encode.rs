@@ -9,46 +9,69 @@ use crate::vocab::{EncodedToken, MaterializationContext, SpecialTokenMode, Vocab
 use rayon::prelude::*;
 use std::sync::Arc;
 
-/// Token spans were computed in NORMALIZED cluster space but offset by the RAW
-/// base offset. Whenever normalization changed byte length, remap every token
-/// onto the raw byte ranges of the clusters it covers, so annotations always
-/// trace to raw input (INV-007 / RIC-R-2).
-fn remap_to_raw_ranges(
+fn normalized_cluster_spans(graphemes: &[TaintedGrapheme]) -> Vec<(usize, usize)> {
+    let mut cursor = 0usize;
+    let mut spans = Vec::with_capacity(graphemes.len());
+    for g in graphemes {
+        let end = cursor + g.grapheme.text.len();
+        spans.push((cursor, end));
+        cursor = end;
+    }
+    spans
+}
+
+fn update_token_from_slice(token: &mut EncodedToken, slice: &[TaintedGrapheme]) {
+    if slice.is_empty() {
+        return;
+    }
+    let first_prov = slice[0].provenance;
+    let mut range = slice[0].grapheme.byte_range;
+    let mut min_trust = slice[0].trust_level;
+    let mut prov = first_prov;
+    let mut normalized = false;
+    let mut boundary = false;
+    for g in slice {
+        range = range.union(g.grapheme.byte_range);
+        if g.trust_level < min_trust {
+            min_trust = g.trust_level;
+            prov = g.provenance;
+        }
+        normalized |= g.grapheme.normalized;
+        boundary |= g.provenance != first_prov
+            || matches!(
+                g.boundary_context,
+                BoundaryContext::Start | BoundaryContext::End | BoundaryContext::CrossBoundary
+            );
+    }
+    token.byte_range = range;
+    token.provenance = prov;
+    token.trust_level = min_trust;
+    token.normalized = normalized;
+    token.boundary = boundary;
+}
+
+/// Token spans were computed in NORMALIZED cluster space offset by `base_offset`.
+/// Sweep overlapping graphemes in O(T + G) to remap ranges onto raw input bytes
+/// (including across stripped gaps, INV-007 / RIC-R-2) and clamp provenance,
+/// trust, normalization, and boundary flags per token.
+fn attribute_and_remap_tokens(
     tokens: &mut [EncodedToken],
     graphemes: &[TaintedGrapheme],
     base_offset: usize,
 ) {
-    let normalized_len_changed = graphemes
-        .iter()
-        .any(|g| g.grapheme.text.len() != g.grapheme.byte_range.len());
-    if !normalized_len_changed {
-        return;
-    }
-    let mut cursor = 0usize;
-    let mut map: Vec<(ByteRange, ByteRange)> = Vec::with_capacity(graphemes.len());
-    for grapheme in graphemes {
-        let n_len = grapheme.grapheme.text.len();
-        map.push((
-            ByteRange::new(cursor, cursor + n_len),
-            grapheme.grapheme.byte_range,
-        ));
-        cursor += n_len;
-    }
+    let spans = normalized_cluster_spans(graphemes);
+    let mut start_idx = 0usize;
     for token in tokens {
         let rel_start = token.byte_range.start.saturating_sub(base_offset);
         let rel_end = token.byte_range.end.saturating_sub(base_offset);
-        let mut remapped: Option<ByteRange> = None;
-        for (n_range, raw) in &map {
-            if n_range.start < rel_end && rel_start < n_range.end {
-                remapped = Some(match remapped {
-                    Some(current) => current.union(*raw),
-                    None => *raw,
-                });
-            }
+        while start_idx < spans.len() && spans[start_idx].1 <= rel_start {
+            start_idx += 1;
         }
-        if let Some(range) = remapped {
-            token.byte_range = range;
+        let mut end_idx = start_idx;
+        while end_idx < spans.len() && spans[end_idx].0 < rel_end {
+            end_idx += 1;
         }
+        update_token_from_slice(token, &graphemes[start_idx..end_idx]);
     }
 }
 
@@ -228,8 +251,8 @@ impl Vocab {
             boundary,
         )?;
 
-        // Annotations must trace to raw input (INV-007 / RIC-R-2).
-        remap_to_raw_ranges(&mut tokens, graphemes, base_offset);
+        // Annotations must trace to raw input and carry per-token trust/provenance (INV-007 / RIC-R-2).
+        attribute_and_remap_tokens(&mut tokens, graphemes, base_offset);
 
         Ok(tokens)
     }

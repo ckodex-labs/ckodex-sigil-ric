@@ -51,10 +51,9 @@ pub struct VideoAdapter {
     pub stream_extract: Option<StreamExtract>,
 }
 
-/// `ffmpeg` args: audio track → mono 16 kHz WAV on stdout.
-const AUDIO_ARGS: &[&str] = &[
-    "-i", "pipe:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", "pipe:1",
-];
+/// `ffmpeg` args: audio track → native-channel/native-rate WAV on stdout so
+/// `AudioAdapter` preserves multi-channel downmix and ultrasonic content.
+const AUDIO_ARGS: &[&str] = &["-i", "pipe:0", "-vn", "-f", "wav", "pipe:1"];
 /// `ffmpeg` args: video track → PNG frames on stdout at 1 fps.
 const FRAME_ARGS: &[&str] = &[
     "-i",
@@ -299,7 +298,7 @@ fn hex_digest(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::streams::split_png_stream;
+    use super::streams::split_png_stream_bounded;
     use super::*;
     use sigil_multimodal::ArtifactRef;
 
@@ -400,14 +399,72 @@ mod tests {
         assert_eq!(adapter.modality(), sigil_multimodal::Modality::Video);
     }
 
+    fn real_png_1x1() -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(1, 1, image::Rgb([1, 2, 3]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png)
+            .expect("encode png");
+        out.into_inner()
+    }
+
     #[test]
     fn split_png_stream_frames_on_iend() {
-        const IEND: &[u8] = b"IEND\xAE\x42\x60\x82";
-        let f1 = [b"\x89PNG\r\n\x1a\none".as_slice(), IEND].concat();
-        let f2 = [b"\x89PNG\r\n\x1a\ntwo".as_slice(), IEND].concat();
-        let stream = [f1.as_slice(), f2.as_slice(), b"trailing"].concat();
-        let frames = split_png_stream(&stream);
-        assert_eq!(frames, vec![f1.as_slice(), f2.as_slice()]);
-        assert!(split_png_stream(b"no frames").is_empty());
+        let frame = real_png_1x1();
+        assert!(image::load_from_memory(&frame).is_ok());
+        let stream = [frame.as_slice(), frame.as_slice(), b"trailing"].concat();
+        let split = split_png_stream_bounded(&stream, 4);
+        assert_eq!(split.frames, vec![frame.as_slice(), frame.as_slice()]);
+        assert!(split.incomplete);
+        assert!(!split.exceeded_cap);
+        let capped = split_png_stream_bounded(&stream, 1);
+        assert_eq!(capped.frames, vec![frame.as_slice()]);
+        assert!(capped.exceeded_cap);
+        // PNG without IDAT is rejected as incomplete.
+        let mut ihdr = vec![0u8; 13];
+        ihdr[0..4].copy_from_slice(&1u32.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&1u32.to_be_bytes());
+        let ihdr_only = [
+            b"\x89PNG\r\n\x1a\n".as_slice(),
+            &13u32.to_be_bytes(),
+            b"IHDR",
+            &ihdr,
+            &[0, 0, 0, 0],
+            b"\x00\x00\x00\x00IEND\xAE\x42\x60\x82",
+        ]
+        .concat();
+        let no_idat = split_png_stream_bounded(&ihdr_only, 4);
+        assert!(no_idat.frames.is_empty() && no_idat.incomplete);
+        // Embedded IEND signature+CRC inside a tEXt chunk payload does not split the frame early.
+        let fake_iend = b"\x00\x00\x00\x00IEND\xAE\x42\x60\x82";
+        let text_chunk = [
+            &(fake_iend.len() as u32).to_be_bytes()[..],
+            b"tEXt",
+            fake_iend,
+            &[0, 0, 0, 0],
+        ]
+        .concat();
+        let split_point = 8 + 12 + 13; // right after IHDR
+        let embedded = [&frame[..split_point], &text_chunk, &frame[split_point..]].concat();
+        let split_emb = split_png_stream_bounded(&embedded, 4);
+        assert_eq!(split_emb.frames, vec![embedded.as_slice()]);
+        assert!(!split_emb.incomplete);
+        assert!(super::streams::is_decodable_png_frame(&frame));
+        let corrupt_idat = [
+            b"\x89PNG\r\n\x1a\n".as_slice(),
+            &frame[8..33], // IHDR
+            &10u32.to_be_bytes(),
+            b"IDAT",
+            b"0123456789",
+            &[0, 0, 0, 0],
+            b"\x00\x00\x00\x00IEND\xAE\x42\x60\x82",
+        ]
+        .concat();
+        assert!(!super::streams::is_decodable_png_frame(&corrupt_idat));
+    }
+
+    #[test]
+    fn audio_extract_preserves_native_channels_and_sample_rate() {
+        assert!(!AUDIO_ARGS.contains(&"-ac"));
+        assert!(!AUDIO_ARGS.contains(&"-ar"));
     }
 }

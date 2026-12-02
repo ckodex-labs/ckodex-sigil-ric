@@ -78,6 +78,25 @@ pub struct TerminalReport {
     pub scanner: String,
     /// Sequences returned by the scanner (pre-dedup, pre-cap).
     pub sequence_count: usize,
+    /// True when findings were capped at `max_sequences` (highest severities retained).
+    #[serde(default)]
+    pub truncated: bool,
+    /// Highest severity observed across all scanned sequences before capping.
+    #[serde(default = "default_none_severity")]
+    pub max_severity: Severity,
+    /// True when the VT window reported `window_degraded` or `window_unmodeled`.
+    #[serde(default)]
+    pub window_loss: bool,
+    /// Total non-`None` terminal findings across all scanned sequences before capping.
+    #[serde(default)]
+    pub threat_count: usize,
+    /// Unclamped score contribution across all scanned sequences before capping.
+    #[serde(default)]
+    pub raw_score: f32,
+}
+
+fn default_none_severity() -> Severity {
+    Severity::None
 }
 
 impl TerminalReport {
@@ -88,6 +107,11 @@ impl TerminalReport {
             },
             scanner: scanner.to_string(),
             sequence_count: 0,
+            truncated: false,
+            max_severity: Severity::None,
+            window_loss: false,
+            threat_count: 0,
+            raw_score: 0.0,
         }
     }
 
@@ -98,8 +122,72 @@ impl TerminalReport {
             },
             scanner: scanner.to_string(),
             sequence_count: 0,
+            truncated: false,
+            max_severity: Severity::None,
+            window_loss: false,
+            threat_count: 0,
+            raw_score: 0.0,
         }
     }
+}
+
+fn is_window_loss_pattern(seq: &TerminalSequence) -> bool {
+    matches!(
+        &seq.kind,
+        TerminalSequenceKind::Pattern { name }
+            if name == "window_degraded" || name == "window_unmodeled"
+    )
+}
+
+fn retain_terminal_findings(
+    mut tagged: Vec<(bool, ScanFinding)>,
+    max_sequences: usize,
+) -> Vec<ScanFinding> {
+    tagged.sort_by_key(|(_, f)| std::cmp::Reverse(f.severity));
+    if tagged.len() <= max_sequences {
+        return tagged.into_iter().map(|(_, f)| f).collect();
+    }
+    if max_sequences >= 2 {
+        let mut cut_loss: Vec<(bool, ScanFinding)> = tagged
+            .split_off(max_sequences)
+            .into_iter()
+            .filter(|(is_loss, _)| *is_loss)
+            .collect();
+        for loss in cut_loss.drain(..) {
+            if let Some(pos) = tagged[1..].iter().rposition(|(is_loss, _)| !*is_loss) {
+                tagged[1 + pos] = loss;
+            }
+        }
+        tagged.sort_by_key(|(_, f)| std::cmp::Reverse(f.severity));
+    } else {
+        tagged.truncate(max_sequences);
+    }
+    tagged.into_iter().map(|(_, f)| f).collect()
+}
+
+fn sequence_to_finding(seq: &TerminalSequence) -> Option<(bool, ScanFinding)> {
+    let (severity, what) = classify(seq)?;
+    let evidence = if seq.detail.is_empty() {
+        format!(
+            "terminal {what} at bytes {}..{}",
+            seq.byte_range.start, seq.byte_range.end
+        )
+    } else {
+        format!(
+            "terminal {what} at bytes {}..{} ({})",
+            seq.byte_range.start, seq.byte_range.end, seq.detail
+        )
+    };
+    Some((
+        is_window_loss_pattern(seq),
+        ScanFinding {
+            byte_range: seq.byte_range,
+            severity,
+            detectors: vec![DetectorId::TerminalEscape],
+            confidence: 1.0,
+            evidence,
+        },
+    ))
 }
 
 /// Map extracted sequences to findings. Severity assignment is kernel
@@ -110,31 +198,34 @@ pub fn detect_terminal_escapes(
     scanner_name: &str,
     max_sequences: usize,
 ) -> (Vec<ScanFinding>, TerminalReport) {
-    let mut findings = Vec::new();
-    for seq in sequences.iter().take(max_sequences) {
-        if let Some((severity, what)) = classify(seq) {
-            findings.push(ScanFinding {
-                byte_range: seq.byte_range,
-                severity,
-                detectors: vec![DetectorId::TerminalEscape],
-                confidence: 1.0,
-                evidence: format!(
-                    "terminal {what} at bytes {}..{}{}",
-                    seq.byte_range.start,
-                    seq.byte_range.end,
-                    if seq.detail.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({})", seq.detail)
-                    }
-                ),
-            });
-        }
-    }
+    let has_window_loss = sequences.iter().any(is_window_loss_pattern);
+    let tagged: Vec<(bool, ScanFinding)> =
+        sequences.iter().filter_map(sequence_to_finding).collect();
+    let max_severity = tagged
+        .iter()
+        .map(|(_, f)| f.severity)
+        .max()
+        .unwrap_or(Severity::None);
+    let threat_count = tagged
+        .iter()
+        .filter(|(_, f)| f.severity != Severity::None)
+        .count();
+    let raw_score: f32 = tagged
+        .iter()
+        .map(|(_, f)| crate::scan::finding_score(f))
+        .sum();
+    let truncated =
+        tagged.len() > max_sequences || sequences.len() > max_sequences || has_window_loss;
+    let findings = retain_terminal_findings(tagged, max_sequences);
     let report = TerminalReport {
         status: TerminalStatus::Evaluated,
         scanner: scanner_name.to_string(),
         sequence_count: sequences.len(),
+        truncated,
+        max_severity,
+        window_loss: has_window_loss,
+        threat_count,
+        raw_score,
     };
     (findings, report)
 }

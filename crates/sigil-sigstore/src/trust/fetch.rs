@@ -37,21 +37,40 @@ pub fn fetch_trust_bundle(fulcio_url: &str) -> Result<Vec<Vec<u8>>, SigstoreErro
     let mut der_certs = Vec::new();
     for chain in &parsed.chains {
         for pem in &chain.certificates {
-            // Strip PEM framing and decode base64.
-            for line in pem.lines() {
-                let line = line.trim();
-                if line.starts_with("-----") || line.is_empty() {
-                    continue;
-                }
-                let decoded = base64::engine::general_purpose::STANDARD
-                    .decode(line)
-                    .map_err(|e| SigstoreError::Fulcio(format!("cert base64: {e}")))?;
-                der_certs.push(decoded);
-            }
+            der_certs.extend(decode_pem_certificates(pem)?);
         }
     }
     if der_certs.is_empty() {
         return Err(SigstoreError::Fulcio("empty trust bundle".to_string()));
     }
     Ok(der_certs)
+}
+
+/// Decode one or more multi-line PEM-encoded certificates into DER byte vectors.
+pub(crate) fn decode_pem_certificates(pem: &str) -> Result<Vec<Vec<u8>>, SigstoreError> {
+    let mut certs = Vec::new();
+    let mut b64 = String::new();
+    let mut in_block = false;
+    for raw_line in pem.lines() {
+        let line = raw_line.trim();
+        if line == "-----BEGIN CERTIFICATE-----" {
+            in_block = true;
+            b64.clear();
+        } else if line == "-----END CERTIFICATE-----" {
+            if in_block && !b64.is_empty() {
+                let decoded = base64::engine::general_purpose::STANDARD
+                    .decode(&b64)
+                    .map_err(|e| SigstoreError::Fulcio(format!("cert base64: {e}")))?;
+                certs.push(decoded);
+            }
+            in_block = false;
+            b64.clear();
+        } else if in_block && !line.is_empty() {
+            b64.push_str(line);
+        }
+    }
+    if in_block {
+        return Err(SigstoreError::Fulcio("unterminated PEM certificate".into()));
+    }
+    Ok(certs)
 }

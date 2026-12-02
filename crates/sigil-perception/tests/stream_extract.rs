@@ -8,8 +8,8 @@ use sigil_perception::video::{PerceptionAdapter, StreamExtract, VideoAdapter};
 
 /// 16 kHz mono WAV, 100 silent samples (base64).
 const WAV_B64: &str = "UklGRuwAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YcgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
-/// Two fake PNG frames, each `FAKEPNG` + IEND (base64).
-const PNG_B64: &str = "RkFLRVBOR0lFTkSuQmCCRkFLRVBOR0lFTkSuQmCC";
+/// Two decodable 1x1 RGB PNG frames (`IHDR` + `IDAT` + `IEND`, base64).
+const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCCiVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
 
 fn temp_binary(name: &str, body: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("sigil-video-{name}-{}", std::process::id()));
@@ -131,6 +131,88 @@ fn stream_extract_failures_degrade_to_properties() {
             .channels
             .iter()
             .any(|c| c.channel_kind == ChannelKind::Metadata)
+    );
+    let _ = std::fs::remove_file(ffmpeg);
+    let _ = std::fs::remove_file(ocr);
+}
+
+#[test]
+fn empty_or_trailing_png_stream_marks_frames_truncated() {
+    let ffmpeg = temp_binary(
+        "ffmpeg-empty-frames",
+        &format!(
+            "#!/bin/sh\ncat >/dev/null\ncase \"$*\" in\n  *wav*) echo '{WAV_B64}' | base64 -d ;;\n  *image2pipe*) printf 'partial-png-bytes' ;;\n  *srt*) ;;\nesac\n"
+        ),
+    );
+    let ocr = temp_binary("ocr-empty-frames", "#!/bin/sh\ncat >/dev/null\n");
+    let extract =
+        StreamExtract::pin(ffmpeg.clone(), Some((ocr.clone(), Vec::new())), None).expect("pin");
+    let adapter = VideoAdapter {
+        stream_extract: Some(extract),
+    };
+    let bytes = fixture();
+    let report = adapter.perceive(&artifact(&bytes)).expect("perceive");
+    assert!(
+        report
+            .properties
+            .iter()
+            .any(|(k, _)| k.ends_with("stream.frames.incomplete"))
+    );
+    assert!(
+        report
+            .channels
+            .iter()
+            .any(|c| c.truncated && c.extractor.name.ends_with("/frames-coverage"))
+    );
+    let _ = std::fs::remove_file(ffmpeg);
+    let _ = std::fs::remove_file(ocr);
+}
+
+#[test]
+fn corrupt_idat_png_frame_fails_decode_before_ocr_and_marks_incomplete() {
+    // Real 1x1 PNG with valid IHDR CRC, corrupted deflate payload + valid IDAT CRC, and valid IEND.
+    let corrupt_b64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACElEQVR4nP///////0mOh0kAAAAASUVORK5CYII=";
+    let ffmpeg = temp_binary(
+        "ffmpeg-corrupt-frame",
+        &format!(
+            "#!/bin/sh\ncat >/dev/null\ncase \"$*\" in\n  *wav*) echo '{WAV_B64}' | base64 -d ;;\n  *image2pipe*) echo '{corrupt_b64}' | base64 -d ;;\n  *srt*) ;;\nesac\n"
+        ),
+    );
+    let ocr = temp_binary(
+        "ocr-corrupt-frame",
+        "#!/bin/sh\ncat >/dev/null\necho 'should not run'\n",
+    );
+    let extract =
+        StreamExtract::pin(ffmpeg.clone(), Some((ocr.clone(), Vec::new())), None).expect("pin");
+    let adapter = VideoAdapter {
+        stream_extract: Some(extract),
+    };
+    let bytes = fixture();
+    let report = adapter.perceive(&artifact(&bytes)).expect("perceive");
+    assert!(
+        report
+            .properties
+            .iter()
+            .any(|(k, v)| k.ends_with("stream.frames") && v == "0")
+    );
+    assert!(
+        report
+            .properties
+            .iter()
+            .any(|(k, v)| k.ends_with("stream.frame_decode[0]") && v.contains("invalid"))
+    );
+    assert!(
+        !report
+            .channels
+            .iter()
+            .any(|c| c.extractor.name.contains("frame-ocr"))
+    );
+    assert!(
+        report
+            .channels
+            .iter()
+            .any(|c| c.truncated && c.extractor.name.ends_with("/frames-coverage"))
     );
     let _ = std::fs::remove_file(ffmpeg);
     let _ = std::fs::remove_file(ocr);

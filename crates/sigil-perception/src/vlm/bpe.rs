@@ -7,7 +7,11 @@
 //! declaration is refused at load, so a tokenizer whose semantics this code
 //! does not implement can never produce IDs.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+
+/// Maximum single pre-tokenized piece accepted by [`ByteLevelBpe`].
+pub const MAX_BPE_PIECE_BYTES: usize = 65_536;
 
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
@@ -277,45 +281,158 @@ impl ByteLevelBpe {
         Ok(())
     }
 
-    fn best_pair(&self, symbols: &[String]) -> Option<(u32, usize)> {
-        symbols
-            .windows(2)
-            .enumerate()
-            .filter_map(|(i, pair)| {
-                self.ranks
-                    .get(&pair_key(&pair[0], &pair[1]))
-                    .map(|r| (*r, i))
-            })
-            .min()
+    fn merge_piece(&self, piece: &str, ids: &mut Vec<u32>) -> Result<(), TokenizerError> {
+        if piece.is_empty() {
+            return Ok(());
+        }
+        if piece.len() > MAX_BPE_PIECE_BYTES {
+            return Err(unsupported("piece exceeds maximum byte length"));
+        }
+        let mut nodes = build_bpe_nodes(piece, &self.byte_chars);
+        let mut heap = init_bpe_heap(&self.ranks, &nodes);
+        while let Some(Reverse((_, left, right, l_ver, r_ver))) = heap.pop() {
+            if is_stale_pair(&nodes, left, right, l_ver, r_ver) {
+                continue;
+            }
+            apply_bpe_merge(&self.ranks, &mut nodes, &mut heap, left, right);
+        }
+        collect_node_ids(&self.vocab, &nodes, ids)
+    }
+}
+
+struct BpeNode {
+    sym: String,
+    prev: Option<usize>,
+    next: Option<usize>,
+    version: u32,
+    alive: bool,
+}
+
+type MergeHeap = BinaryHeap<Reverse<(u32, usize, usize, u32, u32)>>;
+
+fn build_bpe_nodes(piece: &str, byte_chars: &[char; 256]) -> Vec<BpeNode> {
+    let bytes = piece.as_bytes();
+    (0..bytes.len())
+        .map(|i| BpeNode {
+            sym: byte_chars[usize::from(bytes[i])].to_string(),
+            prev: i.checked_sub(1),
+            next: (i + 1 < bytes.len()).then_some(i + 1),
+            version: 0,
+            alive: true,
+        })
+        .collect()
+}
+
+fn push_bpe_pair(
+    ranks: &HashMap<String, u32>,
+    nodes: &[BpeNode],
+    heap: &mut MergeHeap,
+    left: usize,
+    right: usize,
+) {
+    if let Some(&rank) = ranks.get(&pair_key(&nodes[left].sym, &nodes[right].sym)) {
+        heap.push(Reverse((
+            rank,
+            left,
+            right,
+            nodes[left].version,
+            nodes[right].version,
+        )));
+    }
+}
+
+fn init_bpe_heap(ranks: &HashMap<String, u32>, nodes: &[BpeNode]) -> MergeHeap {
+    let mut heap = MergeHeap::with_capacity(nodes.len());
+    for i in 0..nodes.len().saturating_sub(1) {
+        push_bpe_pair(ranks, nodes, &mut heap, i, i + 1);
+    }
+    heap
+}
+
+fn is_stale_pair(nodes: &[BpeNode], left: usize, right: usize, l_ver: u32, r_ver: u32) -> bool {
+    !nodes[left].alive
+        || !nodes[right].alive
+        || nodes[left].next != Some(right)
+        || nodes[left].version != l_ver
+        || nodes[right].version != r_ver
+}
+
+fn apply_bpe_merge(
+    ranks: &HashMap<String, u32>,
+    nodes: &mut [BpeNode],
+    heap: &mut MergeHeap,
+    left: usize,
+    right: usize,
+) {
+    let rhs = std::mem::take(&mut nodes[right].sym);
+    nodes[left].sym.push_str(&rhs);
+    nodes[left].version = nodes[left].version.saturating_add(1);
+    nodes[right].alive = false;
+    let after = nodes[right].next;
+    nodes[left].next = after;
+    if let Some(after_idx) = after {
+        nodes[after_idx].prev = Some(left);
+    }
+    if let Some(prev_idx) = nodes[left].prev {
+        push_bpe_pair(ranks, nodes, heap, prev_idx, left);
+    }
+    if let Some(after_idx) = after {
+        push_bpe_pair(ranks, nodes, heap, left, after_idx);
+    }
+}
+
+fn collect_node_ids(
+    vocab: &HashMap<String, u32>,
+    nodes: &[BpeNode],
+    ids: &mut Vec<u32>,
+) -> Result<(), TokenizerError> {
+    let mut cur = Some(0usize);
+    while let Some(idx) = cur {
+        let symbol = &nodes[idx].sym;
+        let id = vocab
+            .get(symbol)
+            .ok_or_else(|| TokenizerError::UnknownSymbol(symbol.clone()))?;
+        ids.push(*id);
+        cur = nodes[idx].next;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_bpe() -> ByteLevelBpe {
+        let json = serde_json::json!({
+            "normalizer": { "type": "NFC" },
+            "pre_tokenizer": {
+                "type": "Sequence",
+                "pretokenizers": [
+                    { "type": "Split", "behavior": "Isolated", "invert": false, "pattern": { "Regex": "\\S+" } },
+                    { "type": "ByteLevel", "add_prefix_space": false, "use_regex": false }
+                ]
+            },
+            "added_tokens": [],
+            "model": {
+                "type": "BPE",
+                "byte_fallback": false,
+                "vocab": { "a": 1, "aa": 2, "aaaa": 3 },
+                "merges": [["a", "a"], ["aa", "aa"]]
+            }
+        });
+        ByteLevelBpe::from_tokenizer_json(json.to_string().as_bytes()).expect("bpe")
     }
 
-    fn merge_piece(&self, piece: &str, ids: &mut Vec<u32>) -> Result<(), TokenizerError> {
-        let mut symbols: Vec<String> = piece
-            .bytes()
-            .map(|b| self.byte_chars[usize::from(b)].to_string())
-            .collect();
-        while let Some((_, at)) = self.best_pair(&symbols) {
-            let (left, right) = (symbols[at].clone(), symbols[at + 1].clone());
-            let mut merged = Vec::with_capacity(symbols.len());
-            let mut i = 0;
-            while i < symbols.len() {
-                if i + 1 < symbols.len() && symbols[i] == left && symbols[i + 1] == right {
-                    merged.push(format!("{left}{right}"));
-                    i += 2;
-                } else {
-                    merged.push(std::mem::take(&mut symbols[i]));
-                    i += 1;
-                }
-            }
-            symbols = merged;
-        }
-        for symbol in symbols {
-            let id = self
-                .vocab
-                .get(&symbol)
-                .ok_or(TokenizerError::UnknownSymbol(symbol.clone()))?;
-            ids.push(*id);
-        }
-        Ok(())
+    #[test]
+    fn bpe_heap_merges_repetitive_piece_and_rejects_oversize() {
+        let bpe = test_bpe();
+        let ids = bpe.encode(&"a".repeat(8_192)).expect("8 KiB encode");
+        assert_eq!(ids, vec![3; 2_048]);
+
+        let mut oversize = Vec::new();
+        let err = bpe
+            .merge_piece(&"a".repeat(MAX_BPE_PIECE_BYTES + 1), &mut oversize)
+            .expect_err("oversize piece must fail");
+        assert!(matches!(err, TokenizerError::Unsupported(_)));
     }
 }

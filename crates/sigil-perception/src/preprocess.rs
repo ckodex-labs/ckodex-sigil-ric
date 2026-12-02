@@ -7,6 +7,7 @@
 
 mod resample;
 
+pub(crate) use resample::MAX_RESAMPLE_PIXELS;
 pub use resample::{PassOrder, Rgb8, pillow13_pass_order, resize_bicubic, resize_nearest};
 
 use serde::{Deserialize, Serialize};
@@ -130,6 +131,9 @@ impl PreprocessorProfile {
     /// profiles and for inputs the rule rejects.
     #[must_use]
     pub fn output_size(&self, width: u64, height: u64) -> Option<(u64, u64)> {
+        if width == 0 || height == 0 {
+            return None;
+        }
         match &self.spec {
             ProfileSpec::Image {
                 resize:
@@ -138,7 +142,11 @@ impl PreprocessorProfile {
                         height: h,
                     },
                 ..
-            } => Some((*w, *h)),
+            } => (*w > 0
+                && *h > 0
+                && w.checked_mul(*h)
+                    .is_some_and(|px| px <= resample::MAX_RESAMPLE_PIXELS as u64))
+            .then_some((*w, *h)),
             ProfileSpec::Image {
                 resize:
                     ResizeRule::SmartResize {
@@ -161,8 +169,15 @@ impl PreprocessorProfile {
         let ProfileSpec::Image { kernel, .. } = &self.spec else {
             return None;
         };
+        let expected = image.width.checked_mul(image.height)?.checked_mul(3)?;
+        if image.width == 0 || image.height == 0 || expected != image.data.len() {
+            return None;
+        }
         let (w, h) = self.output_size(image.width as u64, image.height as u64)?;
         let (w, h) = (usize::try_from(w).ok()?, usize::try_from(h).ok()?);
+        if !resample::has_valid_dims(image, w, h) {
+            return None;
+        }
         let (image, parity) = match kernel {
             ImageKernel::PillowBicubic => {
                 let order = pillow13_pass_order(image.width, image.height, w, h);
@@ -197,8 +212,12 @@ impl PreprocessorProfile {
         else {
             return None;
         };
-        let grid = (view_height / p.patch_size) * (view_width / p.patch_size);
-        Some(grid / (p.merge_size * p.merge_size))
+        if p.patch_size == 0 || p.merge_size == 0 {
+            return None;
+        }
+        let grid = (view_height / p.patch_size).checked_mul(view_width / p.patch_size)?;
+        let merge_sq = p.merge_size.checked_mul(p.merge_size)?;
+        Some(grid / merge_sq)
     }
 }
 
@@ -213,8 +232,11 @@ pub fn smart_resize(
     max_pixels: u64,
 ) -> Option<(u64, u64)> {
     const MAX_ASPECT: f64 = 200.0;
+    if factor == 0 || height == 0 || width == 0 || max_pixels == 0 || min_pixels > max_pixels {
+        return None;
+    }
     let (h, w, f) = (height as f64, width as f64, factor as f64);
-    if height == 0 || width == 0 || h.max(w) / h.min(w) > MAX_ASPECT {
+    if h.max(w) / h.min(w) > MAX_ASPECT {
         return None;
     }
     let mut h_bar = (h / f).round_ties_even() * f;
@@ -227,6 +249,9 @@ pub fn smart_resize(
         let beta = (min_pixels as f64 / (h * w)).sqrt();
         h_bar = (h * beta / f).ceil() * f;
         w_bar = (w * beta / f).ceil() * f;
+    }
+    if !h_bar.is_finite() || !w_bar.is_finite() || h_bar <= 0.0 || w_bar <= 0.0 {
+        return None;
     }
     Some((h_bar as u64, w_bar as u64))
 }

@@ -13,6 +13,7 @@ sigil-mcp = { path = "../sigil-mcp" }
 sigil-probe = { path = "../sigil-probe" }
 sigil-multimodal = { path = "../sigil-multimodal" }
 sigil-s = { path = "../sigil-s" }
+sigil-vt = { path = "../sigil-vt" }
 
 [lints]
 workspace = true

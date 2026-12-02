@@ -272,65 +272,200 @@ pub const Tokenizer = struct {
         const piece = text[start..end];
         if (piece.len == 0) return;
 
-        var segments = std.array_list.Managed(TokenSegment).init(temp_allocator);
-        defer segments.deinit();
-        try segments.ensureTotalCapacity(piece.len);
-        for (0..piece.len) |idx| {
-            segments.appendAssumeCapacity(.{ .start = idx, .end = idx + 1 });
+        const piece_base = std.math.add(usize, base_offset, start) catch return error.InvalidInput;
+
+        if (self.rankForBytes(piece)) |direct_id| {
+            const span_end = std.math.add(usize, piece_base, piece.len) catch return error.InvalidInput;
+            try out.append(.{
+                .token_id = direct_id,
+                .start = piece_base,
+                .end = span_end,
+            });
+            return;
         }
 
-        while (segments.items.len > 1) {
-            var best_index: ?usize = null;
-            var best_rank: u32 = std.math.maxInt(u32);
+        if (piece.len == 1) {
+            const token_id = try self.tokenIdForBytes(piece);
+            const span_end = std.math.add(usize, piece_base, 1) catch return error.InvalidInput;
+            try out.append(.{
+                .token_id = token_id,
+                .start = piece_base,
+                .end = span_end,
+            });
+            return;
+        }
 
-            var i: usize = 0;
-            while (i + 1 < segments.items.len) : (i += 1) {
-                const merged = piece[segments.items[i].start..segments.items[i + 1].end];
-                if (self.rankForBytes(merged)) |rank| {
-                    if (rank < best_rank) {
-                        best_rank = rank;
-                        best_index = i;
-                    }
+        const NONE: usize = std.math.maxInt(usize);
+        const Node = struct {
+            start: usize,
+            end: usize,
+            prev: usize,
+            next: usize,
+            alive: bool,
+        };
+        const MergeCand = struct {
+            rank: u32,
+            left: usize,
+            right: usize,
+            left_end: usize,
+            right_end: usize,
+        };
+        const HeapOps = struct {
+            fn less(a: MergeCand, b: MergeCand) bool {
+                return a.rank < b.rank or (a.rank == b.rank and a.left < b.left);
+            }
+
+            fn push(heap: *std.array_list.Managed(MergeCand), cand: MergeCand) !void {
+                try heap.append(cand);
+                var idx = heap.items.len - 1;
+                while (idx > 0) {
+                    const parent = (idx - 1) / 2;
+                    if (!less(heap.items[idx], heap.items[parent])) break;
+                    const tmp = heap.items[parent];
+                    heap.items[parent] = heap.items[idx];
+                    heap.items[idx] = tmp;
+                    idx = parent;
                 }
             }
 
-            const merge_index = best_index orelse break;
-            segments.items[merge_index].end = segments.items[merge_index + 1].end;
-            _ = segments.orderedRemove(merge_index + 1);
+            fn pop(heap: *std.array_list.Managed(MergeCand)) ?MergeCand {
+                if (heap.items.len == 0) return null;
+                const top = heap.items[0];
+                const last = heap.pop().?;
+                if (heap.items.len > 0) {
+                    heap.items[0] = last;
+                    var idx: usize = 0;
+                    const len = heap.items.len;
+                    while (true) {
+                        const l = idx * 2 + 1;
+                        if (l >= len) break;
+                        const r = l + 1;
+                        const best = if (r < len and less(heap.items[r], heap.items[l])) r else l;
+                        if (!less(heap.items[best], heap.items[idx])) break;
+                        const tmp = heap.items[idx];
+                        heap.items[idx] = heap.items[best];
+                        heap.items[best] = tmp;
+                        idx = best;
+                    }
+                }
+                return top;
+            }
+        };
+
+        const nodes = try temp_allocator.alloc(Node, piece.len);
+        defer temp_allocator.free(nodes);
+        for (0..piece.len) |idx| {
+            nodes[idx] = .{
+                .start = idx,
+                .end = idx + 1,
+                .prev = if (idx == 0) NONE else idx - 1,
+                .next = if (idx + 1 < piece.len) idx + 1 else NONE,
+                .alive = true,
+            };
         }
 
-        for (segments.items) |segment| {
-            const token_bytes = piece[segment.start..segment.end];
+        var heap = std.array_list.Managed(MergeCand).init(temp_allocator);
+        defer heap.deinit();
+        try heap.ensureTotalCapacity(piece.len);
+
+        var i: usize = 0;
+        while (i + 1 < piece.len) : (i += 1) {
+            if (self.rankForBytes(piece[nodes[i].start..nodes[i + 1].end])) |rank| {
+                try HeapOps.push(&heap, .{
+                    .rank = rank,
+                    .left = i,
+                    .right = i + 1,
+                    .left_end = nodes[i].end,
+                    .right_end = nodes[i + 1].end,
+                });
+            }
+        }
+
+        while (HeapOps.pop(&heap)) |cand| {
+            if (!nodes[cand.left].alive or !nodes[cand.right].alive) continue;
+            if (nodes[cand.left].next != cand.right) continue;
+            if (nodes[cand.left].end != cand.left_end or nodes[cand.right].end != cand.right_end) continue;
+
+            const after = nodes[cand.right].next;
+            nodes[cand.left].end = nodes[cand.right].end;
+            nodes[cand.left].next = after;
+            nodes[cand.right].alive = false;
+            if (after != NONE) {
+                nodes[after].prev = cand.left;
+            }
+
+            const prev_idx = nodes[cand.left].prev;
+            if (prev_idx != NONE) {
+                if (self.rankForBytes(piece[nodes[prev_idx].start..nodes[cand.left].end])) |rank| {
+                    try HeapOps.push(&heap, .{
+                        .rank = rank,
+                        .left = prev_idx,
+                        .right = cand.left,
+                        .left_end = nodes[prev_idx].end,
+                        .right_end = nodes[cand.left].end,
+                    });
+                }
+            }
+            if (after != NONE) {
+                if (self.rankForBytes(piece[nodes[cand.left].start..nodes[after].end])) |rank| {
+                    try HeapOps.push(&heap, .{
+                        .rank = rank,
+                        .left = cand.left,
+                        .right = after,
+                        .left_end = nodes[cand.left].end,
+                        .right_end = nodes[after].end,
+                    });
+                }
+            }
+        }
+
+        var cur: usize = 0;
+        while (cur != NONE) : (cur = nodes[cur].next) {
+            const node = nodes[cur];
+            const token_bytes = piece[node.start..node.end];
             const token_id = try self.tokenIdForBytes(token_bytes);
+            const span_start = std.math.add(usize, piece_base, node.start) catch return error.InvalidInput;
+            const span_end = std.math.add(usize, piece_base, node.end) catch return error.InvalidInput;
             try out.append(.{
                 .token_id = token_id,
-                .start = base_offset + start + segment.start,
-                .end = base_offset + start + segment.end,
+                .start = span_start,
+                .end = span_end,
             });
         }
     }
 
-    fn consumeWhitespace(text: []const u8, start: usize) !usize {
+    const WhitespaceScan = struct {
+        end: usize,
+        prev_end: usize,
+        last_nl_end: ?usize,
+    };
+
+    fn scanWhitespace(text: []const u8, start: usize) !WhitespaceScan {
         var idx = start;
+        var prev_end = start;
+        var last_nl_end: ?usize = null;
         while (idx < text.len) {
             const decoded = try decodeCodepoint(text, idx);
             if (!isWhitespace(decoded.cp)) break;
+            prev_end = idx;
             idx += decoded.len;
+            if (decoded.cp == '\r' or decoded.cp == '\n') {
+                last_nl_end = idx;
+            }
         }
-        return idx;
+        return .{
+            .end = idx,
+            .prev_end = prev_end,
+            .last_nl_end = last_nl_end,
+        };
     }
 
-    fn consumeWhitespaceWithoutSpace(text: []const u8, start: usize) !usize {
-        const decoded = try decodeCodepoint(text, start);
-        return start + decoded.len;
-    }
-
-    fn consumeAsciiContract(text: []const u8, start: usize) ?usize {
+    fn consumeContractionExact(text: []const u8, start: usize) ?usize {
         if (start >= text.len or text[start] != '\'') return null;
         const rest = text[start + 1 ..];
         const matches = [_][]const u8{ "s", "t", "m", "d", "ll", "ve", "re" };
         inline for (matches) |suffix| {
-            if (rest.len >= suffix.len and std.ascii.eqlIgnoreCase(rest[0..suffix.len], suffix)) {
+            if (rest.len >= suffix.len and std.mem.eql(u8, rest[0..suffix.len], suffix)) {
                 return start + 1 + suffix.len;
             }
         }
@@ -377,141 +512,167 @@ pub const Tokenizer = struct {
     ) !void {
         var idx: usize = 0;
         while (idx < text.len) {
-            if (self.family == .gpt2_like) {
-                if (consumeAsciiContract(text, idx)) |end| {
-                    try self.appendPiece(out, temp_allocator, text, base_offset, idx, end);
-                    idx = end;
-                    continue;
-                }
-            }
-
-            switch (self.family) {
-                .gpt2_like => {
-                    const next = try self.gpt2Chunk(text, idx);
-                    try self.appendPiece(out, temp_allocator, text, base_offset, idx, next);
-                    idx = next;
-                },
-                .cl100k_like => {
-                    const next = try self.cl100kChunk(text, idx);
-                    try self.appendPiece(out, temp_allocator, text, base_offset, idx, next);
-                    idx = next;
-                },
-                .o200k_like => {
-                    const next = try self.o200kChunk(text, idx);
-                    try self.appendPiece(out, temp_allocator, text, base_offset, idx, next);
-                    idx = next;
-                },
-            }
+            const next = switch (self.family) {
+                .gpt2_like => try self.gpt2Chunk(text, idx),
+                .cl100k_like => try self.cl100kChunk(text, idx),
+                .o200k_like => try self.o200kChunk(text, idx),
+            };
+            std.debug.assert(next > idx);
+            try self.appendPiece(out, temp_allocator, text, base_offset, idx, next);
+            idx = next;
         }
     }
 
-    fn whitespaceBranch(self: *Tokenizer, text: []const u8, start: usize) !usize {
-        _ = self;
-        return consumeWhitespace(text, start);
+    const WhitespaceNewlineMode = enum { none, after_eof, before_eof };
+
+    fn finishWhitespaceChunk(text: []const u8, start: usize, nl_mode: WhitespaceNewlineMode) !usize {
+        const ws = try scanWhitespace(text, start);
+        if (nl_mode == .before_eof) {
+            if (ws.last_nl_end) |nl_end| return nl_end;
+        }
+        if (ws.end == text.len) return ws.end;
+        if (nl_mode == .after_eof) {
+            if (ws.last_nl_end) |nl_end| return nl_end;
+        }
+        if (ws.prev_end > start) return ws.prev_end;
+        return ws.end;
     }
 
     fn gpt2Chunk(self: *Tokenizer, text: []const u8, start: usize) !usize {
         _ = self;
+        if (consumeContractionExact(text, start)) |end| return end;
+
         const decoded = try decodeCodepoint(text, start);
         const cp = decoded.cp;
         const first = decoded.len;
 
-        if (isWhitespace(cp)) {
-            if (cp == ' ' and start + first < text.len) {
-                const next = try decodeCodepoint(text, start + first);
-                if (isLetter(next.cp)) return consumeClassRun(text, start + first, isAlphaLike);
-                if (isNumber(next.cp)) return consumeClassRun(text, start + first, isNumber);
-                if (!isWhitespace(next.cp) and !isLetter(next.cp) and !isNumber(next.cp)) return consumeOtherRun(text, start + first);
-            }
-            if (cp == ' ') {
-                return start + first;
-            }
-            return consumeWhitespaceWithoutSpace(text, start);
+        if (isLetter(cp)) return consumeClassRun(text, start, isLetter);
+        if (isNumber(cp)) return consumeClassRun(text, start, isNumber);
+
+        if (cp == ' ' and start + first < text.len) {
+            const next = try decodeCodepoint(text, start + first);
+            if (isLetter(next.cp)) return consumeClassRun(text, start + first, isLetter);
+            if (isNumber(next.cp)) return consumeClassRun(text, start + first, isNumber);
+            if (!isWhitespace(next.cp)) return consumeOtherRun(text, start + first);
         }
 
-        if (isLetter(cp)) return consumeClassRun(text, start, isAlphaLike);
-        if (isNumber(cp)) return consumeClassRun(text, start, isNumber);
-        return consumeOtherRun(text, start);
+        if (!isWhitespace(cp)) return consumeOtherRun(text, start);
+
+        return finishWhitespaceChunk(text, start, .none);
     }
 
     fn cl100kChunk(self: *Tokenizer, text: []const u8, start: usize) !usize {
+        _ = self;
+        if (consumeContractionSuffix(text, start)) |end| return end;
+
         const decoded = try decodeCodepoint(text, start);
         const cp = decoded.cp;
         const first = decoded.len;
 
-        if (isWhitespace(cp)) {
-            if (cp == ' ' and start + first < text.len) {
-                const next = try decodeCodepoint(text, start + first);
-                if (isLetter(next.cp)) {
-                    const run_end = try consumeClassRun(text, start + first, isAlphaLike);
-                    return consumeContractionSuffix(text, run_end) orelse run_end;
-                }
-                if (!isWhitespace(next.cp) and !isLetter(next.cp) and !isNumber(next.cp)) {
-                    const chunk_end = try consumeOtherRun(text, start + first);
-                    return self.consumeTrailingNewlines(text, chunk_end);
-                }
-            }
-            return consumeWhitespace(text, start);
-        }
-
-        if (!isWhitespace(cp) and !isLetter(cp) and !isNumber(cp)) {
-            const chunk_end = try consumeOtherRun(text, start);
-            return self.consumeTrailingNewlines(text, chunk_end);
+        if (isLetter(cp)) return consumeClassRun(text, start, isLetter);
+        if (cp != '\r' and cp != '\n' and !isNumber(cp) and start + first < text.len) {
+            const next = try decodeCodepoint(text, start + first);
+            if (isLetter(next.cp)) return consumeClassRun(text, start + first, isLetter);
         }
 
         if (isNumber(cp)) return consumeDigitsLimited(text, start, 3);
-        if (isLetter(cp)) {
-            const run_end = try consumeClassRun(text, start, isAlphaLike);
-            return consumeContractionSuffix(text, run_end) orelse run_end;
-        }
-        return consumeWhitespace(text, start);
-    }
 
-    fn o200kChunk(self: *Tokenizer, text: []const u8, start: usize) !usize {
-        const decoded = try decodeCodepoint(text, start);
-        const cp = decoded.cp;
-        const first = decoded.len;
-
-        if (isWhitespace(cp)) {
-            if (cp == ' ' and start + first < text.len) {
-                const next = try decodeCodepoint(text, start + first);
-                if (isLetter(next.cp)) {
-                    const run_end = try self.consumeO200kLetterRun(text, start + first);
-                    return consumeContractionSuffix(text, run_end) orelse run_end;
-                }
-                if (!isWhitespace(next.cp) and !isNumber(next.cp)) {
-                    const chunk_end = try consumeOtherRun(text, start + first);
-                    return self.consumeTrailingNewlines(text, chunk_end);
-                }
+        if (cp == ' ' and start + first < text.len) {
+            const next = try decodeCodepoint(text, start + first);
+            if (!isWhitespace(next.cp) and !isLetter(next.cp) and !isNumber(next.cp)) {
+                const chunk_end = try consumeOtherRun(text, start + first);
+                return consumeTrailingNewlines(text, chunk_end);
             }
-            return consumeWhitespace(text, start);
-        }
-
-        if (isNumber(cp)) return consumeDigitsLimited(text, start, 3);
-        if (isLetter(cp)) {
-            const run_end = try self.consumeO200kLetterRun(text, start);
-            return consumeContractionSuffix(text, run_end) orelse run_end;
         }
         if (!isWhitespace(cp)) {
             const chunk_end = try consumeOtherRun(text, start);
-            return self.consumeTrailingNewlines(text, chunk_end);
+            return consumeTrailingNewlines(text, chunk_end);
         }
-        return consumeWhitespace(text, start);
+
+        return finishWhitespaceChunk(text, start, .after_eof);
     }
 
-    fn consumeO200kLetterRun(self: *Tokenizer, text: []const u8, start: usize) !usize {
-        _ = self;
-        var idx = start;
-        while (idx < text.len) {
-            const decoded = try decodeCodepoint(text, idx);
-            if (!(isLetter(decoded.cp) or isMark(decoded.cp))) break;
-            idx += decoded.len;
-        }
-        return idx;
+    fn isO200kPrefix(cp: u21) bool {
+        return cp != '\r' and cp != '\n' and !isLetter(cp) and !isNumber(cp);
     }
 
-    fn consumeTrailingNewlines(self: *Tokenizer, text: []const u8, start: usize) !usize {
+    fn isO200kUpper(cp: u21) bool {
+        return isUpper(cp) or isTitle(cp) or isModifierLetter(cp) or isOtherLetter(cp) or isMark(cp);
+    }
+
+    fn isO200kLower(cp: u21) bool {
+        return isLower(cp) or isModifierLetter(cp) or isOtherLetter(cp) or isMark(cp);
+    }
+
+    fn tryO200kWordAlt1(text: []const u8, start: usize, use_prefix: bool) !?usize {
+        var pos = start;
+        if (use_prefix) {
+            const d = try decodeCodepoint(text, pos);
+            if (!isO200kPrefix(d.cp)) return null;
+            pos += d.len;
+        }
+        var u_end = pos;
+        var last_lower_end: ?usize = null;
+        while (u_end < text.len) {
+            const d = try decodeCodepoint(text, u_end);
+            if (!isO200kUpper(d.cp)) break;
+            u_end += d.len;
+            if (isO200kLower(d.cp)) {
+                last_lower_end = u_end;
+            }
+        }
+        const l_end = try consumeClassRun(text, u_end, isO200kLower);
+        const body_end = if (l_end > u_end)
+            l_end
+        else if (last_lower_end) |le|
+            le
+        else
+            return null;
+        return consumeContractionSuffix(text, body_end) orelse body_end;
+    }
+
+    fn tryO200kWordAlt2(text: []const u8, start: usize, use_prefix: bool) !?usize {
+        var pos = start;
+        if (use_prefix) {
+            const d = try decodeCodepoint(text, pos);
+            if (!isO200kPrefix(d.cp)) return null;
+            pos += d.len;
+        }
+        const u_end = try consumeClassRun(text, pos, isO200kUpper);
+        if (u_end == pos) return null;
+        const l_end = try consumeClassRun(text, u_end, isO200kLower);
+        return consumeContractionSuffix(text, l_end) orelse l_end;
+    }
+
+    fn o200kChunk(self: *Tokenizer, text: []const u8, start: usize) !usize {
         _ = self;
+        if (try tryO200kWordAlt1(text, start, true)) |end| return end;
+        if (try tryO200kWordAlt1(text, start, false)) |end| return end;
+        if (try tryO200kWordAlt2(text, start, true)) |end| return end;
+        if (try tryO200kWordAlt2(text, start, false)) |end| return end;
+
+        const decoded = try decodeCodepoint(text, start);
+        const cp = decoded.cp;
+        const first = decoded.len;
+
+        if (isNumber(cp)) return consumeDigitsLimited(text, start, 3);
+
+        if (cp == ' ' and start + first < text.len) {
+            const next = try decodeCodepoint(text, start + first);
+            if (!isWhitespace(next.cp) and !isLetter(next.cp) and !isNumber(next.cp)) {
+                const chunk_end = try consumeOtherRun(text, start + first);
+                return consumeTrailingNewlinesOrSlash(text, chunk_end);
+            }
+        }
+        if (!isWhitespace(cp)) {
+            const chunk_end = try consumeOtherRun(text, start);
+            return consumeTrailingNewlinesOrSlash(text, chunk_end);
+        }
+
+        return finishWhitespaceChunk(text, start, .before_eof);
+    }
+
+    fn consumeTrailingNewlines(text: []const u8, start: usize) !usize {
         var idx = start;
         while (idx < text.len) {
             const decoded = try decodeCodepoint(text, idx);
@@ -521,10 +682,20 @@ pub const Tokenizer = struct {
         return idx;
     }
 
+    fn consumeTrailingNewlinesOrSlash(text: []const u8, start: usize) !usize {
+        var idx = start;
+        while (idx < text.len) {
+            const decoded = try decodeCodepoint(text, idx);
+            if (decoded.cp != '\n' and decoded.cp != '\r' and decoded.cp != '/') break;
+            idx += decoded.len;
+        }
+        return idx;
+    }
+
     fn consumeContractionSuffix(text: []const u8, start: usize) ?usize {
         if (start >= text.len or text[start] != '\'') return null;
         const rest = text[start + 1 ..];
-        const matches = [_][]const u8{ "s", "t", "m", "d", "ll", "ve", "re" };
+        const matches = [_][]const u8{ "s", "t", "re", "ve", "m", "ll", "d" };
         inline for (matches) |suffix| {
             if (rest.len >= suffix.len and std.ascii.eqlIgnoreCase(rest[0..suffix.len], suffix)) {
                 return start + 1 + suffix.len;
@@ -557,7 +728,7 @@ pub const Tokenizer = struct {
         var total: usize = 0;
         for (ids) |id| {
             const bytes = self.bytesForId(id) orelse return error.TokenNotFound;
-            total += bytes.len;
+            total = std.math.add(usize, total, bytes.len) catch return error.OutOfMemory;
         }
 
         const out = try allocator.alloc(u8, total);
@@ -575,18 +746,15 @@ pub const Tokenizer = struct {
     }
 };
 
-fn makeTokenBuffer(allocator: std.mem.Allocator, spans: []TokenSpan) !TokenBuffer {
-    const items = try allocator.dupe(TokenSpan, spans);
-    return .{ .items = items.ptr, .len = items.len };
+fn sliceFromPtr(comptime T: type, ptr: ?[*]const T, len: usize) ?[]const T {
+    if (len == 0) return &[_]T{};
+    const p = ptr orelse return null;
+    return p[0..len];
 }
 
-fn makeByteBuffer(allocator: std.mem.Allocator, bytes: []u8) !ByteBuffer {
-    const copy = try allocator.dupe(u8, bytes);
-    return .{ .items = copy.ptr, .len = copy.len };
-}
-
-pub export fn zig_tiktoken_open(name_ptr: [*]const u8, name_len: usize, out_handle: *?*Tokenizer) c_int {
-    const name = name_ptr[0..name_len];
+pub export fn zig_tiktoken_open(name_ptr: ?[*]const u8, name_len: usize, out_handle: ?*?*Tokenizer) c_int {
+    const out = out_handle orelse return code(.invalid_input);
+    const name = sliceFromPtr(u8, name_ptr, name_len) orelse return code(.invalid_input);
     const handle = std.heap.page_allocator.create(Tokenizer) catch return code(.alloc_failed);
     handle.* = Tokenizer.init(std.heap.page_allocator, name) catch |err| {
         std.heap.page_allocator.destroy(handle);
@@ -596,7 +764,7 @@ pub export fn zig_tiktoken_open(name_ptr: [*]const u8, name_len: usize, out_hand
             else => code(.invalid_input),
         };
     };
-    out_handle.* = handle;
+    out.* = handle;
     return code(.ok);
 }
 
@@ -607,9 +775,10 @@ pub export fn zig_tiktoken_close(handle: ?*Tokenizer) void {
     }
 }
 
-pub export fn zig_tiktoken_encode_ordinary(handle: ?*Tokenizer, text_ptr: [*]const u8, text_len: usize, out: *TokenBuffer) c_int {
+pub export fn zig_tiktoken_encode_ordinary(handle: ?*Tokenizer, text_ptr: ?[*]const u8, text_len: usize, out: ?*TokenBuffer) c_int {
+    const out_buf = out orelse return code(.invalid_input);
     const tokenizer = handle orelse return code(.invalid_input);
-    const text = text_ptr[0..text_len];
+    const text = sliceFromPtr(u8, text_ptr, text_len) orelse return code(.invalid_input);
     const spans = tokenizer.encodeOrdinaryAlloc(std.heap.page_allocator, text) catch |err| {
         return switch (err) {
             error.InvalidUtf8 => code(.invalid_utf8),
@@ -618,75 +787,104 @@ pub export fn zig_tiktoken_encode_ordinary(handle: ?*Tokenizer, text_ptr: [*]con
             else => code(.invalid_input),
         };
     };
-    out.items = spans.ptr;
-    out.len = spans.len;
+    if (spans.len == 0) {
+        std.heap.page_allocator.free(spans);
+        out_buf.items = null;
+        out_buf.len = 0;
+    } else {
+        out_buf.items = spans.ptr;
+        out_buf.len = spans.len;
+    }
     return code(.ok);
 }
 
-pub export fn zig_tiktoken_encode_piece(handle: ?*Tokenizer, text_ptr: [*]const u8, text_len: usize, out: *TokenBuffer) c_int {
+pub export fn zig_tiktoken_encode_piece(handle: ?*Tokenizer, text_ptr: ?[*]const u8, text_len: usize, out: ?*TokenBuffer) c_int {
+    const out_buf = out orelse return code(.invalid_input);
     const tokenizer = handle orelse return code(.invalid_input);
-    const text = text_ptr[0..text_len];
+    const text = sliceFromPtr(u8, text_ptr, text_len) orelse return code(.invalid_input);
     const spans = tokenizer.encodePieceAlloc(std.heap.page_allocator, text, 0) catch |err| {
         return switch (err) {
             error.InvalidUtf8 => code(.invalid_utf8),
             error.TokenNotFound => code(.token_not_found),
             error.OutOfMemory => code(.alloc_failed),
+            else => code(.invalid_input),
         };
     };
-    out.items = spans.ptr;
-    out.len = spans.len;
+    if (spans.len == 0) {
+        std.heap.page_allocator.free(spans);
+        out_buf.items = null;
+        out_buf.len = 0;
+    } else {
+        out_buf.items = spans.ptr;
+        out_buf.len = spans.len;
+    }
     return code(.ok);
 }
 
-pub export fn zig_tiktoken_free_tokens(handle: ?*Tokenizer, buffer: *TokenBuffer) void {
+pub export fn zig_tiktoken_free_tokens(handle: ?*Tokenizer, buffer: ?*TokenBuffer) void {
     _ = handle;
-    if (buffer.items) |items| {
-        std.heap.page_allocator.free(items[0..buffer.len]);
-        buffer.items = null;
-        buffer.len = 0;
+    const buf = buffer orelse return;
+    if (buf.items) |items| {
+        if (buf.len > 0) {
+            std.heap.page_allocator.free(items[0..buf.len]);
+        }
+        buf.items = null;
+        buf.len = 0;
     }
 }
 
-pub export fn zig_tiktoken_encode_single_token(handle: ?*Tokenizer, text_ptr: [*]const u8, text_len: usize, out_id: *u32) c_int {
+pub export fn zig_tiktoken_encode_single_token(handle: ?*Tokenizer, text_ptr: ?[*]const u8, text_len: usize, out_id: ?*u32) c_int {
+    const out = out_id orelse return code(.invalid_input);
     const tokenizer = handle orelse return code(.invalid_input);
-    const text = text_ptr[0..text_len];
+    const text = sliceFromPtr(u8, text_ptr, text_len) orelse return code(.invalid_input);
     const id = tokenizer.encodeSingleToken(text) catch |err| {
         return switch (err) {
             error.TokenNotFound => code(.token_not_found),
         };
     };
-    out_id.* = id;
+    out.* = id;
     return code(.ok);
 }
 
-pub export fn zig_tiktoken_decode_bytes(handle: ?*Tokenizer, ids_ptr: [*]const u32, ids_len: usize, out: *ByteBuffer) c_int {
+pub export fn zig_tiktoken_decode_bytes(handle: ?*Tokenizer, ids_ptr: ?[*]const u32, ids_len: usize, out: ?*ByteBuffer) c_int {
+    const out_buf = out orelse return code(.invalid_input);
     const tokenizer = handle orelse return code(.invalid_input);
-    const ids = ids_ptr[0..ids_len];
+    const ids = sliceFromPtr(u32, ids_ptr, ids_len) orelse return code(.invalid_input);
     const bytes = tokenizer.decodeBytesAlloc(std.heap.page_allocator, ids) catch |err| {
         return switch (err) {
             error.TokenNotFound => code(.token_not_found),
-            else => code(.invalid_input),
+            error.OutOfMemory => code(.alloc_failed),
         };
     };
-    out.items = bytes.ptr;
-    out.len = bytes.len;
+    if (bytes.len == 0) {
+        std.heap.page_allocator.free(bytes);
+        out_buf.items = null;
+        out_buf.len = 0;
+    } else {
+        out_buf.items = bytes.ptr;
+        out_buf.len = bytes.len;
+    }
     return code(.ok);
 }
 
-pub export fn zig_tiktoken_free_bytes(handle: ?*Tokenizer, buffer: *ByteBuffer) void {
+pub export fn zig_tiktoken_free_bytes(handle: ?*Tokenizer, buffer: ?*ByteBuffer) void {
     _ = handle;
-    if (buffer.items) |items| {
-        std.heap.page_allocator.free(items[0..buffer.len]);
-        buffer.items = null;
-        buffer.len = 0;
+    const buf = buffer orelse return;
+    if (buf.items) |items| {
+        if (buf.len > 0) {
+            std.heap.page_allocator.free(items[0..buf.len]);
+        }
+        buf.items = null;
+        buf.len = 0;
     }
 }
 
-pub export fn zig_tiktoken_special_token_id(handle: ?*Tokenizer, name_ptr: [*]const u8, name_len: usize, out_id: *u32) c_int {
+pub export fn zig_tiktoken_special_token_id(handle: ?*Tokenizer, name_ptr: ?[*]const u8, name_len: usize, out_id: ?*u32) c_int {
+    const out = out_id orelse return code(.invalid_input);
     const tokenizer = handle orelse return code(.invalid_input);
-    const name = name_ptr[0..name_len];
+    const name = sliceFromPtr(u8, name_ptr, name_len) orelse return code(.invalid_input);
     if (tokenizer.specialIdForName(name)) |id| {
-        out_id.* = id;
+        out.* = id;
         return code(.ok);
     }
     return code(.token_not_found);
@@ -698,4 +896,50 @@ test "basic gpt2 tokenization" {
     const spans = try tokenizer.encodeOrdinaryAlloc(std.testing.allocator, "hello world");
     defer std.testing.allocator.free(spans);
     try std.testing.expect(spans.len > 0);
+}
+
+test "c abi null pointers and empty slices do not trap" {
+    var handle: ?*Tokenizer = null;
+    try std.testing.expectEqual(code(.invalid_input), zig_tiktoken_open(null, 4, &handle));
+    try std.testing.expectEqual(code(.invalid_input), zig_tiktoken_open(null, 0, null));
+    try std.testing.expectEqual(code(.unknown_encoding), zig_tiktoken_open(null, 0, &handle));
+    try std.testing.expectEqual(code(.ok), zig_tiktoken_open("cl100k_base", 11, &handle));
+    defer zig_tiktoken_close(handle);
+
+    var tok_buf = TokenBuffer{ .items = null, .len = 0 };
+    try std.testing.expectEqual(code(.ok), zig_tiktoken_encode_ordinary(handle, null, 0, &tok_buf));
+    try std.testing.expectEqual(@as(usize, 0), tok_buf.len);
+    zig_tiktoken_free_tokens(handle, &tok_buf);
+    try std.testing.expectEqual(code(.invalid_input), zig_tiktoken_encode_ordinary(handle, null, 5, &tok_buf));
+    try std.testing.expectEqual(code(.invalid_input), zig_tiktoken_encode_ordinary(handle, null, 0, null));
+
+    try std.testing.expectEqual(code(.ok), zig_tiktoken_encode_piece(handle, null, 0, &tok_buf));
+    zig_tiktoken_free_tokens(handle, &tok_buf);
+    try std.testing.expectEqual(code(.invalid_input), zig_tiktoken_encode_piece(handle, null, 1, &tok_buf));
+
+    var id: u32 = 0;
+    try std.testing.expectEqual(code(.token_not_found), zig_tiktoken_encode_single_token(handle, null, 0, &id));
+    try std.testing.expectEqual(code(.invalid_input), zig_tiktoken_encode_single_token(handle, null, 2, &id));
+    try std.testing.expectEqual(code(.token_not_found), zig_tiktoken_special_token_id(handle, null, 0, &id));
+    try std.testing.expectEqual(code(.invalid_input), zig_tiktoken_special_token_id(handle, null, 2, &id));
+
+    var byte_buf = ByteBuffer{ .items = null, .len = 0 };
+    try std.testing.expectEqual(code(.ok), zig_tiktoken_decode_bytes(handle, null, 0, &byte_buf));
+    zig_tiktoken_free_bytes(handle, &byte_buf);
+    try std.testing.expectEqual(code(.invalid_input), zig_tiktoken_decode_bytes(handle, null, 1, &byte_buf));
+    zig_tiktoken_free_tokens(handle, null);
+    zig_tiktoken_free_bytes(handle, null);
+}
+
+test "large single piece bpe merges in sublinear heap passes" {
+    var tokenizer = try Tokenizer.init(std.testing.allocator, "cl100k_base");
+    defer tokenizer.deinit();
+    const big = try std.testing.allocator.alloc(u8, 16_384);
+    defer std.testing.allocator.free(big);
+    @memset(big, 'a');
+    const spans = try tokenizer.encodePieceAlloc(std.testing.allocator, big, 0);
+    defer std.testing.allocator.free(spans);
+    try std.testing.expect(spans.len > 0);
+    const total_decoded = spans[spans.len - 1].end;
+    try std.testing.expectEqual(big.len, total_decoded);
 }

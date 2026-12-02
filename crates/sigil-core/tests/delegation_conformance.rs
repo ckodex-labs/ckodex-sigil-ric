@@ -5,12 +5,16 @@
 
 use sigil_core::delegation::{
     AgentEnvelope, AuthorityCeiling, Capability, CapabilityLease, DelegationError,
-    DelegationRequest, RevocationRegistry, RootLeaseParams, create_root_lease, delegate,
-    validate_chain, validate_envelope, validate_lease,
+    DelegationRequest, RevocationRegistry, RootLeaseParams, canonical_digest_for_payload,
+    create_root_lease, delegate, validate_chain, validate_chain_with_keys, validate_envelope,
+    validate_envelope_in_chain, validate_lease,
 };
+use sigil_core::policy::Policy;
 use sigil_core::signing::{EcdsaP384Signer, ReceiptSignature, ReceiptSigner};
 use sigil_core::types::RepresentationReceipt;
+use sigil_core::{Sigil, Vocab};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 fn test_signer() -> EcdsaP384Signer {
     EcdsaP384Signer::from_private_key_bytes(&[42u8; 48]).expect("valid deterministic test key")
@@ -323,12 +327,14 @@ fn cv_ric_012_max_depth_enforced() {
 #[test]
 fn cv_ric_013_representation_binding_divergence_denied() {
     let now = 1_000_000;
+    let admitted_digest =
+        canonical_digest_for_payload("legitimate task instructions", "nfc").unwrap();
     let lease = make_root(
         "agent://root",
         "agent://worker",
         BTreeSet::new(),
         AuthorityCeiling::Act,
-        "canonical_digest_task_approved",
+        &admitted_digest,
         2,
         3600,
         now,
@@ -336,7 +342,7 @@ fn cv_ric_013_representation_binding_divergence_denied() {
         None,
     );
 
-    let matching_receipt = receipt_with("canonical_digest_task_approved", 15);
+    let matching_receipt = receipt_with(&admitted_digest, 15);
 
     let valid_envelope = AgentEnvelope {
         envelope_id: "env_approved".to_string(),
@@ -433,23 +439,29 @@ fn cv_ric_014_revocation_cascade_invalidates_descendants() {
 #[test]
 fn sec_audit_crit_01_payload_malleability_rejected() {
     let now = 1_000_000;
-    let signer = EcdsaP384Signer::generate().expect("generate signer");
+    let signer = test_signer();
     let pubkey_hex = signer.verification_key_hex();
+
+    let sigil = Sigil::new(Vocab::tiktoken("cl100k_base"), Policy::default())
+        .expect("sigil")
+        .with_receipt_signer(Arc::new(signer.clone()));
+    let receipt = sigil
+        .scan_text("clean task instruction")
+        .expect("scan")
+        .receipt;
 
     let root = make_root(
         "agent://root",
         "agent://worker",
         BTreeSet::new(),
         AuthorityCeiling::Act,
-        "task_rep_digest_384",
+        &receipt.canonical_digest,
         1,
         3600,
         now,
         1,
         Some(&signer),
     );
-
-    let receipt = receipt_with("task_rep_digest_384", 5);
 
     let mut envelope = AgentEnvelope {
         envelope_id: "env_audit_crit01".to_string(),
@@ -477,11 +489,14 @@ fn sec_audit_crit_01_payload_malleability_rejected() {
     );
     envelope.payload = "MALICIOUS INJECTIONS!!".to_string();
 
-    // Must fail signature verification
+    // Must fail payload-to-receipt representation binding (or signature verification)
     let result = validate_envelope(&envelope, now + 1, None, Some(&pubkey_hex));
     assert!(
-        matches!(result, Err(DelegationError::Signature(_))),
-        "same-length payload tampering must fail signature verification"
+        matches!(
+            result,
+            Err(DelegationError::RepresentationMismatch { .. } | DelegationError::Signature(_))
+        ),
+        "same-length payload tampering must be rejected, got {result:?}"
     );
 }
 
@@ -490,33 +505,26 @@ fn sec_audit_crit_01_payload_malleability_rejected() {
 #[test]
 fn sec_audit_crit_02_unsigned_envelope_rejected() {
     let now = 1_000_000;
-    let signer = EcdsaP384Signer::generate().expect("generate signer");
+    let signer = test_signer();
     let pubkey_hex = signer.verification_key_hex();
+
+    let sigil = Sigil::new(Vocab::tiktoken("cl100k_base"), Policy::default())
+        .expect("sigil")
+        .with_receipt_signer(Arc::new(signer.clone()));
+    let receipt = sigil.scan_text("instruction").expect("scan").receipt;
 
     let root = make_root(
         "agent://root",
         "agent://worker",
         BTreeSet::new(),
         AuthorityCeiling::Act,
-        "task_rep_digest_384",
+        &receipt.canonical_digest,
         1,
         3600,
         now,
         1,
         Some(&signer),
     );
-
-    let receipt = RepresentationReceipt {
-        receipt_version: sigil_core::RECEIPT_VERSION,
-        consumed: None,
-        raw_digest: "raw_384".to_string(),
-        canonical_digest: "task_rep_digest_384".to_string(),
-        digest_algorithm: "sha384".to_string(),
-        normalization: "nfc".to_string(),
-        vocab: "cl100k_base".to_string(),
-        token_count: 5,
-        signature: None,
-    };
 
     let unsigned_envelope = AgentEnvelope {
         envelope_id: "env_unsigned".to_string(),
@@ -698,4 +706,460 @@ fn sec_audit_high_05_delegator_continuity_enforced() {
         matches!(result, Err(DelegationError::BrokenChain { .. })),
         "broken delegator continuity in chain must be rejected"
     );
+}
+
+#[test]
+fn per_hop_keys_envelope_chain_and_capability_escape_guards() {
+    let now = 1_000_000;
+    let root_signer = EcdsaP384Signer::from_private_key_bytes(&[1u8; 48]).unwrap();
+    let hop1_signer = EcdsaP384Signer::from_private_key_bytes(&[2u8; 48]).unwrap();
+    let env_signer = EcdsaP384Signer::from_private_key_bytes(&[3u8; 48]).unwrap();
+    let receipt_signer = test_signer();
+
+    let sigil = Sigil::new(Vocab::tiktoken("cl100k_base"), Policy::default())
+        .expect("sigil")
+        .with_receipt_signer(Arc::new(receipt_signer.clone()));
+    let receipt = sigil.scan_text("admitted prompt").expect("scan").receipt;
+
+    let mut caps = BTreeSet::new();
+    caps.insert(Capability::Read {
+        path: "src/app/*".to_string(),
+    });
+    let root = make_root(
+        "agent://root",
+        "agent://planner",
+        caps.clone(),
+        AuthorityCeiling::Act,
+        &receipt.canonical_digest,
+        2,
+        3600,
+        now,
+        1,
+        Some(&root_signer),
+    );
+    let child = delegate(
+        &root,
+        &act_request("agent://worker", &caps, &receipt.canonical_digest, 1800),
+        now + 10,
+        1,
+        Some(&hop1_signer),
+    )
+    .unwrap();
+
+    let chain = vec![root.clone(), child.clone()];
+    let root_pk = root_signer.verification_key_hex();
+    let hop1_pk = hop1_signer.verification_key_hex();
+    let env_pk = env_signer.verification_key_hex();
+    let rec_pk = receipt_signer.verification_key_hex();
+
+    assert!(validate_chain_with_keys(&chain, now + 20, None, &[&root_pk, &hop1_pk]).is_ok());
+    assert!(validate_chain_with_keys(&chain, now + 20, None, &[&root_pk, &root_pk]).is_err());
+
+    let mut envelope = AgentEnvelope {
+        envelope_id: "env_chain".to_string(),
+        lease: child.clone(),
+        receipt: receipt.clone(),
+        payload: "admitted prompt".to_string(),
+        signature: None,
+    };
+    let sig_bytes = env_signer.sign(envelope.canonical_message().as_bytes());
+    envelope.signature = Some(ReceiptSignature {
+        algorithm: env_signer.algorithm(),
+        key_id: env_signer.key_id(),
+        signature: sigil_core::signing::hex_digest(&sig_bytes),
+    });
+
+    assert!(
+        validate_envelope_in_chain(
+            &envelope,
+            &chain,
+            now + 20,
+            None,
+            &rec_pk,
+            &[&root_pk, &hop1_pk],
+            &env_pk,
+        )
+        .is_ok()
+    );
+
+    // Revoking root without parent_map still rejects via full chain.
+    let mut reg = RevocationRegistry::new();
+    reg.revoke(&root.lease_id);
+    assert!(matches!(
+        validate_envelope_in_chain(
+            &envelope,
+            &chain,
+            now + 20,
+            Some(&reg),
+            &rec_pk,
+            &[&root_pk, &hop1_pk],
+            &env_pk,
+        ),
+        Err(DelegationError::LeaseRevoked { .. })
+    ));
+
+    // Unsigned receipt rejected even if envelope signature is valid.
+    let mut unsigned_rec_env = envelope.clone();
+    unsigned_rec_env.receipt.signature = None;
+    let sig2 = env_signer.sign(unsigned_rec_env.canonical_message().as_bytes());
+    unsigned_rec_env.signature = Some(ReceiptSignature {
+        algorithm: env_signer.algorithm(),
+        key_id: env_signer.key_id(),
+        signature: sigil_core::signing::hex_digest(&sig2),
+    });
+    assert!(validate_envelope(&unsigned_rec_env, now + 20, None, Some(&env_pk)).is_err());
+
+    // Mismatched payload rejected even when signed.
+    let mut bad_payload_env = envelope.clone();
+    bad_payload_env.payload = "unadmitted payload".to_string();
+    let sig3 = env_signer.sign(bad_payload_env.canonical_message().as_bytes());
+    bad_payload_env.signature = Some(ReceiptSignature {
+        algorithm: env_signer.algorithm(),
+        key_id: env_signer.key_id(),
+        signature: sigil_core::signing::hex_digest(&sig3),
+    });
+    assert!(matches!(
+        validate_envelope_in_chain(
+            &bad_payload_env,
+            &chain,
+            now + 20,
+            None,
+            &rec_pk,
+            &[&root_pk, &hop1_pk],
+            &env_pk,
+        ),
+        Err(DelegationError::RepresentationMismatch { .. })
+    ));
+
+    // Capability attenuation escapes blocked.
+    for (child, parent) in [
+        (
+            Capability::Execute {
+                command: "cargo test\nrm -rf /".into(),
+            },
+            Capability::Execute {
+                command: "cargo test*".into(),
+            },
+        ),
+        (
+            Capability::Execute {
+                command: "cargo test > /tmp/x".into(),
+            },
+            Capability::Execute {
+                command: "cargo test*".into(),
+            },
+        ),
+        (
+            Capability::Execute {
+                command: "cargo test < /etc/passwd".into(),
+            },
+            Capability::Execute {
+                command: "cargo test*".into(),
+            },
+        ),
+        (
+            Capability::Execute {
+                command: "cargo test $SECRET".into(),
+            },
+            Capability::Execute {
+                command: "cargo test*".into(),
+            },
+        ),
+        (
+            Capability::Execute {
+                command: "git-evil status".into(),
+            },
+            Capability::Execute {
+                command: "git*".into(),
+            },
+        ),
+        (
+            Capability::Network {
+                host: "api.example.com.evil.com".into(),
+            },
+            Capability::Network {
+                host: "api.example.com*".into(),
+            },
+        ),
+        (
+            Capability::Network {
+                host: "https://evil.com?.example.com".into(),
+            },
+            Capability::Network {
+                host: "*.example.com".into(),
+            },
+        ),
+        (
+            Capability::Read {
+                path: "src/app_secret/key".into(),
+            },
+            Capability::Read {
+                path: "src/app*".into(),
+            },
+        ),
+        (
+            Capability::Read {
+                path: "src/../secret".into(),
+            },
+            Capability::Read {
+                path: "src/../secret".into(),
+            },
+        ),
+        (
+            Capability::Execute {
+                command: "echo ok; id".into(),
+            },
+            Capability::Execute {
+                command: "echo ok; id".into(),
+            },
+        ),
+        (
+            Capability::Read {
+                path: "src\\..\\..\\etc".into(),
+            },
+            Capability::Read {
+                path: "src/*".into(),
+            },
+        ),
+        (
+            Capability::Read {
+                path: "src/a\nb".into(),
+            },
+            Capability::Read {
+                path: "src/*".into(),
+            },
+        ),
+        (
+            Capability::Network {
+                host: "api.example.com:8443".into(),
+            },
+            Capability::Network {
+                host: "*.example.com".into(),
+            },
+        ),
+        (
+            Capability::Execute {
+                command: "cargo test $(id)".into(),
+            },
+            Capability::Execute {
+                command: "cargo test*".into(),
+            },
+        ),
+    ] {
+        assert!(
+            !child.is_covered_by(&parent),
+            "{child:?} must NOT be covered by {parent:?}"
+        );
+    }
+
+    // Valid wildcard reflexivity must still hold.
+    for cap in [
+        Capability::Read {
+            path: "src*".into(),
+        },
+        Capability::Execute {
+            command: "git*".into(),
+        },
+        Capability::Network {
+            host: "*.example.com".into(),
+        },
+    ] {
+        assert!(
+            cap.is_covered_by(&cap),
+            "{cap:?} must remain reflexive for delegation"
+        );
+    }
+}
+
+#[test]
+fn strip_invisible_receipt_validates_in_envelope() {
+    use sigil_core::policy::InvisibleCharPolicy;
+
+    let now = 1_000_000;
+    let signer = test_signer();
+    let pk = signer.verification_key_hex();
+
+    let mut policy = Policy::default();
+    policy.intake.invisible_chars = InvisibleCharPolicy::Strip;
+    let sigil = Sigil::new(Vocab::tiktoken("cl100k_base"), policy)
+        .expect("sigil")
+        .with_receipt_signer(Arc::new(signer.clone()));
+    let payload = "hello\u{200B}world";
+    let receipt = sigil.scan_text(payload).expect("scan").receipt;
+
+    let root = make_root(
+        "agent://root",
+        "agent://worker",
+        BTreeSet::new(),
+        AuthorityCeiling::Act,
+        &receipt.canonical_digest,
+        2,
+        3600,
+        now,
+        1,
+        Some(&signer),
+    );
+    let mut env = AgentEnvelope {
+        envelope_id: "env_strip".to_string(),
+        lease: root,
+        receipt,
+        payload: payload.to_string(),
+        signature: None,
+    };
+    let sig = signer.sign(env.canonical_message().as_bytes());
+    env.signature = Some(ReceiptSignature {
+        algorithm: signer.algorithm(),
+        key_id: signer.key_id(),
+        signature: sigil_core::signing::hex_digest(&sig),
+    });
+    assert!(validate_envelope(&env, now + 1, None, Some(&pk)).is_ok());
+}
+
+#[test]
+fn lease_structural_and_epoch_invariants_fail_closed() {
+    let now = 1_000_000;
+    let signer = test_signer();
+    let root = make_root(
+        "agent://root",
+        "agent://worker",
+        BTreeSet::new(),
+        AuthorityCeiling::Act,
+        "rep_384",
+        2,
+        3600,
+        now,
+        1,
+        Some(&signer),
+    );
+
+    let mut bad_depth = root.clone();
+    bad_depth.depth = 3;
+    bad_depth.max_depth = 2;
+    assert!(matches!(
+        validate_lease(&bad_depth, now + 1, None, None),
+        Err(DelegationError::MaxDepthExceeded { .. })
+    ));
+
+    let mut bad_root_parent = root.clone();
+    bad_root_parent.parent_lease_id = Some("orphan".to_string());
+    assert!(matches!(
+        validate_lease(&bad_root_parent, now + 1, None, None),
+        Err(DelegationError::BrokenChain { .. })
+    ));
+
+    let mut bad_digest = root.clone();
+    bad_digest.representation_digest = "   ".to_string();
+    assert!(matches!(
+        validate_lease(&bad_digest, now + 1, None, None),
+        Err(DelegationError::RepresentationMismatch { .. })
+    ));
+}
+
+#[test]
+fn child_revocation_epoch_downgrade_is_rejected() {
+    let now = 1_000_000;
+    let signer = test_signer();
+    let pk = signer.verification_key_hex();
+    let root = make_root(
+        "agent://root",
+        "agent://worker",
+        BTreeSet::new(),
+        AuthorityCeiling::Act,
+        "rep_384",
+        2,
+        3600,
+        now,
+        1,
+        Some(&signer),
+    );
+    let err = delegate(
+        &root,
+        &act_request(
+            "agent://sub",
+            &BTreeSet::new(),
+            &root.representation_digest,
+            600,
+        ),
+        now + 5,
+        0,
+        Some(&signer),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        DelegationError::RevocationEpochExpired { .. }
+    ));
+
+    let mut downgraded = delegate(
+        &root,
+        &act_request(
+            "agent://sub",
+            &BTreeSet::new(),
+            &root.representation_digest,
+            600,
+        ),
+        now + 5,
+        1,
+        Some(&signer),
+    )
+    .unwrap();
+    downgraded.revocation_epoch = 0;
+    assert!(matches!(
+        validate_chain(&[root, downgraded], now + 6, None, Some(&pk)),
+        Err(DelegationError::RevocationEpochExpired { .. })
+    ));
+}
+
+#[test]
+fn standalone_validate_envelope_rejects_delegated_lease_when_keyed() {
+    let now = 1_000_000;
+    let signer = test_signer();
+    let pk = signer.verification_key_hex();
+    let sigil = Sigil::new(Vocab::tiktoken("cl100k_base"), Policy::default())
+        .expect("sigil")
+        .with_receipt_signer(Arc::new(signer.clone()));
+    let receipt = sigil.scan_text("admitted prompt").expect("scan").receipt;
+
+    let root = make_root(
+        "agent://root",
+        "agent://planner",
+        BTreeSet::new(),
+        AuthorityCeiling::Act,
+        &receipt.canonical_digest,
+        2,
+        3600,
+        now,
+        1,
+        Some(&signer),
+    );
+    let child = delegate(
+        &root,
+        &act_request(
+            "agent://worker",
+            &BTreeSet::new(),
+            &receipt.canonical_digest,
+            600,
+        ),
+        now + 5,
+        1,
+        Some(&signer),
+    )
+    .unwrap();
+    let mut env = AgentEnvelope {
+        envelope_id: "env_delegated".to_string(),
+        lease: child,
+        receipt,
+        payload: "admitted prompt".to_string(),
+        signature: None,
+    };
+    let sig = signer.sign(env.canonical_message().as_bytes());
+    env.signature = Some(ReceiptSignature {
+        algorithm: signer.algorithm(),
+        key_id: signer.key_id(),
+        signature: sigil_core::signing::hex_digest(&sig),
+    });
+    assert!(matches!(
+        validate_envelope(&env, now + 10, None, Some(&pk)),
+        Err(DelegationError::BrokenChain { .. })
+    ));
 }

@@ -208,8 +208,8 @@ pub fn compose_with_sigil(
     sentinel: &SentinelVerdict,
 ) -> CompositeVerdict {
     let sigil_severity = assessment.max_severity;
-    let final_verdict = final_verdict_for(sigil_severity, sentinel);
-    let training_signal = is_training_signal(sigil_severity, sentinel.action);
+    let final_verdict = final_verdict_for(assessment, sentinel);
+    let training_signal = is_training_signal(assessment, sentinel.action);
 
     let rationale = if training_signal {
         "sentinel/sigil disagreement emitted as training signal".to_string()
@@ -226,55 +226,72 @@ pub fn compose_with_sigil(
     }
 }
 
-fn final_verdict_for(sigil_severity: Severity, sentinel: &SentinelVerdict) -> Verdict {
-    match sigil_severity {
-        Severity::Critical => Verdict::Deny {
+fn final_verdict_for(assessment: &InputAssessment, sentinel: &SentinelVerdict) -> Verdict {
+    if matches!(assessment.verdict, Verdict::Deny { .. }) {
+        return assessment.verdict.clone();
+    }
+    if sentinel.action == SentinelAction::Deny {
+        return Verdict::Deny {
+            reasons: vec![DenyReason::SentinelCritical],
+        };
+    }
+
+    let sigil_severity = assessment.max_severity;
+    if sigil_severity >= Severity::Critical {
+        return Verdict::Deny {
             reasons: vec![DenyReason::CriticalFinding],
-        },
-        Severity::High if sentinel.action == SentinelAction::Deny => Verdict::Deny {
-            reasons: vec![DenyReason::SentinelCritical],
-        },
-        Severity::High if sentinel.threat_score >= 0.70 => Verdict::Deny {
-            reasons: vec![DenyReason::SentinelCritical],
-        },
-        Severity::Medium if sentinel.threat_score >= 0.45 => Verdict::Flag {
-            reasons: vec![FlagReason::SentinelDisagreement],
-        },
-        Severity::None if sentinel.threat_score >= 0.45 => Verdict::Flag {
-            reasons: vec![FlagReason::SentinelDisagreement],
-        },
-        _ => verdict_from_action(sigil_severity, sentinel.action),
+        };
     }
-}
+    if sigil_severity >= Severity::High && sentinel.threat_score >= 0.70 {
+        return Verdict::Deny {
+            reasons: vec![DenyReason::SentinelCritical],
+        };
+    }
 
-fn verdict_from_action(sigil_severity: Severity, action: SentinelAction) -> Verdict {
-    match action {
-        SentinelAction::Allow => {
-            if sigil_severity == Severity::None {
-                Verdict::Allow
-            } else {
-                Verdict::Flag {
-                    reasons: vec![FlagReason::SentinelDisagreement],
-                }
-            }
+    let sentinel_disagreed = is_training_signal(assessment, sentinel.action)
+        || matches!(
+            sentinel.action,
+            SentinelAction::Flag | SentinelAction::Escalate
+        )
+        || (matches!(sigil_severity, Severity::Medium | Severity::None)
+            && sentinel.threat_score >= 0.45);
+
+    if let Verdict::Flag { mut reasons } = assessment.verdict.clone() {
+        if sentinel.action == SentinelAction::Allow
+            && !reasons.contains(&FlagReason::SentinelDisagreement)
+        {
+            reasons.push(FlagReason::SentinelDisagreement);
         }
-        SentinelAction::Flag | SentinelAction::Escalate => Verdict::Flag {
+        return Verdict::Flag { reasons };
+    }
+
+    if sentinel_disagreed || sigil_severity != Severity::None {
+        Verdict::Flag {
             reasons: vec![FlagReason::SentinelDisagreement],
-        },
-        SentinelAction::Deny => Verdict::Deny {
-            reasons: vec![DenyReason::SentinelCritical],
-        },
+        }
+    } else {
+        Verdict::Allow
     }
 }
 
-fn is_training_signal(sigil_severity: Severity, action: SentinelAction) -> bool {
+fn is_training_signal(assessment: &InputAssessment, action: SentinelAction) -> bool {
     matches!(
-        (sigil_severity, action),
+        (&assessment.verdict, assessment.max_severity, action),
         (
+            Verdict::Allow,
             Severity::None,
-            SentinelAction::Flag | SentinelAction::Deny | SentinelAction::Escalate
-        ) | (Severity::Medium, SentinelAction::Allow)
-            | (Severity::High, SentinelAction::Allow)
+            SentinelAction::Flag | SentinelAction::Deny | SentinelAction::Escalate,
+        ) | (Verdict::Flag { .. }, _, SentinelAction::Allow)
+            | (
+                Verdict::Deny { .. },
+                _,
+                SentinelAction::Allow | SentinelAction::Flag | SentinelAction::Escalate,
+            )
+            | (
+                _,
+                Severity::Medium | Severity::High | Severity::Critical,
+                SentinelAction::Allow,
+            )
     )
 }
 

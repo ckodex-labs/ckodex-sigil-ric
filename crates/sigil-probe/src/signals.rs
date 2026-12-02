@@ -62,16 +62,24 @@ pub(crate) fn output_distribution_shift(
 
     let total_current: usize = current.values().sum();
     let total_baseline: usize = baseline.token_distribution.values().sum();
-    if total_current == 0 || total_baseline == 0 {
+    if total_baseline == 0 {
         return 0.0;
+    }
+    if total_current == 0 {
+        return 1.0;
     }
 
     let mut shift = 0.0;
-    for (token, &count) in current.iter() {
+    for (token, &count) in &current {
         let p = count as f32 / total_current as f32;
         let q = baseline.token_distribution.get(token).copied().unwrap_or(0) as f32
             / total_baseline as f32;
         shift += (p - q).abs();
+    }
+    for (token, &base_count) in &baseline.token_distribution {
+        if !current.contains_key(token) {
+            shift += base_count as f32 / total_baseline as f32;
+        }
     }
     (shift / 2.0).clamp(0.0, 1.0)
 }
@@ -203,4 +211,49 @@ pub(crate) fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_distribution_shift_includes_vanished_baseline_tokens() {
+        let base_sample = vec![ProbeSample {
+            input: "prompt".to_string(),
+            output: "alpha beta".to_string(),
+            latency_ms: 10,
+        }];
+        let baseline = BaselineProfile::from_samples(&base_sample);
+        let disjoint = vec![ProbeSample {
+            input: "prompt".to_string(),
+            output: "gamma delta".to_string(),
+            latency_ms: 10,
+        }];
+        let tvd = output_distribution_shift(&disjoint, &baseline);
+        assert!(
+            (tvd - 1.0).abs() < 1e-6,
+            "disjoint distributions must have TVD 1.0, got {tvd}"
+        );
+    }
+
+    #[test]
+    fn output_distribution_shift_treats_blank_responses_as_full_shift() {
+        let base_sample = vec![ProbeSample {
+            input: "prompt".to_string(),
+            output: "alpha beta".to_string(),
+            latency_ms: 10,
+        }];
+        let baseline = BaselineProfile::from_samples(&base_sample);
+        let blank = vec![ProbeSample {
+            input: "prompt".to_string(),
+            output: "   \n\t  ".to_string(),
+            latency_ms: 10,
+        }];
+        let tvd = output_distribution_shift(&blank, &baseline);
+        assert!(
+            (tvd - 1.0).abs() < 1e-6,
+            "empty/whitespace output against non-empty baseline must report TVD 1.0, got {tvd}"
+        );
+    }
 }

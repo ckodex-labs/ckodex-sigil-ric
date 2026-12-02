@@ -138,6 +138,8 @@ fn convert_tlog_entry(
                 // Local proofs carry base64 sibling hashes; upstream
                 // Sha256Hash is raw bytes.
                 hashes: p.hashes.iter().map(|h| h.to_base64()).collect(),
+                checkpoint: (!p.checkpoint.envelope.is_empty())
+                    .then(|| p.checkpoint.envelope.clone()),
             })
         })
         .transpose()?;

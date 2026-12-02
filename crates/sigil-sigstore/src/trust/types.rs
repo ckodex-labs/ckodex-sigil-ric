@@ -1,18 +1,32 @@
 use serde::{Deserialize, Serialize};
+/// A trusted Fulcio certificate authority chain with its TUF `validFor` window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FulcioAuthority {
+    pub root_der: Vec<u8>,
+    pub intermediates_der: Vec<Vec<u8>>,
+    pub valid_from: Option<i64>,
+    pub valid_until: Option<i64>,
+}
+
 pub struct TrustRoot {
-    /// DER-encoded Fulcio root CA certificate.
+    /// Primary DER-encoded Fulcio root CA certificate (kept for compatibility).
     pub fulcio_root_der: Vec<u8>,
+    /// All trusted DER-encoded Fulcio root CA certificates.
+    pub fulcio_roots_der: Vec<Vec<u8>>,
     /// DER-encoded Fulcio intermediate CA certificate(s).
     pub fulcio_intermediates_der: Vec<Vec<u8>>,
-    /// Rekor's P-256 public key (raw uncompressed point, 65 bytes).
+    /// Trusted Fulcio CA chains with their TUF `validFor` windows.
+    pub fulcio_authorities: Vec<FulcioAuthority>,
+    /// Primary Rekor public key (SPKI DER or raw SEC1 point).
     pub rekor_public_key: Vec<u8>,
-    /// Rekor log ID (SHA-256 of the DER-encoded Rekor public key, hex).
+    /// Primary Rekor log ID (SHA-256 of the DER-encoded Rekor public key, hex).
     pub rekor_log_id: String,
+    /// All active Rekor `(log_id_hex, public_key_bytes)` pairs in the trust root.
+    pub rekor_keys: Vec<(String, Vec<u8>)>,
     /// CT log keys trusted for embedded-SCT verification, as
     /// `(log_id, spki_der)` pairs distributed by the trust root
     /// (`TrustedRoot::ctfe_keys_with_ids`). `log_id` is SHA-256 of the
-    /// DER-encoded SubjectPublicKeyInfo. Empty means CT is not provisioned
-    /// for this root — the embedded production root always carries keys.
+    /// DER-encoded SubjectPublicKeyInfo. Must be non-empty for verification.
     pub ctfe_keys: Vec<(Vec<u8>, Vec<u8>)>,
 }
 /// A Rekor transparency-log entry (v1 shape).
@@ -39,6 +53,9 @@ pub struct InclusionProof {
     pub tree_size: u64,
     /// Base64-encoded sibling hashes (audit path, leaf → root).
     pub hashes: Vec<String>,
+    /// Optional signed note checkpoint envelope from Rekor / upstream bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<String>,
 }
 /// Errors from chain-of-trust validation.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

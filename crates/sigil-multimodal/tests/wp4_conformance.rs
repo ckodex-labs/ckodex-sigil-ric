@@ -40,6 +40,7 @@ fn channel(
         channel: Some(kind),
         consumed: parity.map(|parity| view(parity, Some("ocr-identity"))),
         retrieval: None,
+        truncated: false,
     }
 }
 

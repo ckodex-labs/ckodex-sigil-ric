@@ -45,8 +45,11 @@ pub struct LeaseVerifyCommand {
     #[arg(long, conflicts_with = "lease")]
     pub chain: Option<PathBuf>,
     /// Verification public key as hex uncompressed SEC1 point or PEM file path.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "hop_keys")]
     pub key: Option<String>,
+    /// Per-hop verification public keys from root to leaf (repeatable, for --chain).
+    #[arg(long = "hop-key", requires = "chain", conflicts_with = "lease")]
+    pub hop_keys: Vec<String>,
     /// Unix timestamp to evaluate lease validity against, defaults to current time.
     #[arg(long)]
     pub now: Option<u64>,
@@ -82,6 +85,15 @@ pub struct EnvelopeVerifyCommand {
     /// Verification public key as hex uncompressed SEC1 point or PEM file path.
     #[arg(long)]
     pub key: Option<String>,
+    /// Path to full delegation chain JSON array from root to envelope lease.
+    #[arg(long)]
+    pub chain: Option<PathBuf>,
+    /// Verification key for the bound representation receipt (defaults to --key).
+    #[arg(long)]
+    pub receipt_key: Option<String>,
+    /// Per-hop verification public keys from root to leaf (repeatable for --chain, or single root key for standalone verification).
+    #[arg(long = "hop-key")]
+    pub hop_keys: Vec<String>,
     /// Unix timestamp to evaluate lease validity against, defaults to current time.
     #[arg(long)]
     pub now: Option<u64>,

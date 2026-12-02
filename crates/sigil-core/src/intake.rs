@@ -64,19 +64,45 @@ pub fn intake_bytes_segment(
     match std::str::from_utf8(bytes) {
         Ok(text) => intake_text_segment(text, base_offset, policy),
         Err(_) if matches!(policy.sigil.mode, crate::policy::Mode::Monitor) => {
-            let lossy = String::from_utf8_lossy(bytes);
-            let text = lossy.into_owned();
-            Ok(vec![Grapheme {
-                text,
-                byte_range: ByteRange::new(base_offset, base_offset + bytes.len()),
-                normalized: true,
-            }])
+            Ok(intake_lossy_monitor_bytes(bytes, base_offset, policy))
         }
         Err(_) => Err(SigilError::InvalidUtf8),
     }
 }
 
-fn graphemes_for_text(
+fn intake_lossy_monitor_bytes(bytes: &[u8], base_offset: usize, policy: &Policy) -> Vec<Grapheme> {
+    let mut graphemes = Vec::new();
+    let mut cursor = 0usize;
+    for chunk in bytes.utf8_chunks() {
+        let valid = chunk.valid();
+        if !valid.is_empty() {
+            graphemes.extend(graphemes_for_text(
+                valid,
+                base_offset + cursor,
+                policy.intake.normalization.clone(),
+            ));
+            cursor += valid.len();
+        }
+        let invalid = chunk.invalid();
+        if !invalid.is_empty() {
+            graphemes.push(Grapheme {
+                text: "\u{FFFD}".to_string(),
+                byte_range: ByteRange::new(
+                    base_offset + cursor,
+                    base_offset + cursor + invalid.len(),
+                ),
+                normalized: true,
+            });
+            cursor += invalid.len();
+        }
+    }
+    match policy.intake.invisible_chars {
+        crate::policy::InvisibleCharPolicy::Strip => strip_invisible_graphemes(graphemes),
+        _ => graphemes,
+    }
+}
+
+pub(crate) fn graphemes_for_text(
     text: &str,
     base_offset: usize,
     normalization: Normalization,
@@ -100,7 +126,7 @@ fn graphemes_for_text(
 
 /// Drop graphemes that consist solely of invisible characters. Byte ranges of
 /// surviving graphemes remain valid against the raw segment text.
-fn strip_invisible_graphemes(graphemes: Vec<Grapheme>) -> Vec<Grapheme> {
+pub(crate) fn strip_invisible_graphemes(graphemes: Vec<Grapheme>) -> Vec<Grapheme> {
     graphemes
         .into_iter()
         .filter(|grapheme| !grapheme.text.chars().all(is_invisible_char))
@@ -204,5 +230,20 @@ mod tests {
         assert!(is_invisible_char('\u{E0041}'));
         assert!(is_invisible_char('\u{00AD}'));
         assert!(!is_invisible_char('a'));
+    }
+
+    #[test]
+    fn monitor_lossy_utf8_normalizes_and_strips_per_grapheme() {
+        let mut pol = policy(Normalization::Nfc, InvisibleCharPolicy::Strip);
+        pol.sigil.mode = crate::policy::Mode::Monitor;
+        // invalid 0xFF, valid 'e\u{0301}' (decomposed NFC), invisible '\u{200B}', valid 'x'
+        let mut raw = vec![0xFFu8];
+        raw.extend_from_slice("e\u{0301}\u{200B}x".as_bytes());
+        let graphemes = intake_bytes_segment(&raw, 0, &pol).expect("monitor lossy");
+        let texts: Vec<&str> = graphemes.iter().map(|g| g.text.as_str()).collect();
+        assert_eq!(texts, vec!["\u{FFFD}", "\u{00E9}", "x"]);
+        assert_eq!(graphemes[0].byte_range, ByteRange::new(0, 1));
+        assert_eq!(graphemes[1].byte_range, ByteRange::new(1, 4));
+        assert_eq!(graphemes[2].byte_range, ByteRange::new(7, 8));
     }
 }

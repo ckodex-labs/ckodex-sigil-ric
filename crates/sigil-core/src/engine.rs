@@ -1,11 +1,11 @@
 use crate::{
     emit::emit_output,
-    error::Result,
+    error::{Result, SigilError},
     intake::{intake_bytes_segment, intake_text_segment},
-    merge::security_aware_merge,
+    merge::try_security_aware_merge,
     policy::Policy,
     receipt::{ConsumedView, RECEIPT_VERSION, v4_message},
-    scan::run_scan_with_engines,
+    scan::run_scan_with_compiled_dlp,
     signing::{ReceiptSignature, ReceiptSigner},
     sink::EvidenceSink,
     taint::apply_provenance,
@@ -14,6 +14,7 @@ use crate::{
     },
     vocab::Vocab,
 };
+use regex::Regex;
 use sha2::{Digest, Sha384};
 use std::sync::{Arc, Mutex};
 
@@ -21,6 +22,7 @@ use std::sync::{Arc, Mutex};
 pub struct Sigil {
     vocab: Vocab,
     policy: Policy,
+    compiled_custom_dlp: Arc<Vec<(String, Regex)>>,
     receipt_signer: Option<Arc<dyn ReceiptSigner>>,
     evidence_sink: Option<Arc<Mutex<dyn EvidenceSink<EvidenceBundle> + Send>>>,
     surprisal_scorer: Option<Arc<dyn crate::perplexity::SurprisalScorer + Send + Sync>>,
@@ -40,9 +42,11 @@ impl std::fmt::Debug for Sigil {
 
 impl Sigil {
     pub fn new(vocab: Vocab, policy: Policy) -> Result<Self> {
+        let compiled_custom_dlp = Arc::new(policy.scan.dlp.compile_custom_patterns()?);
         Ok(Self {
             vocab,
             policy,
+            compiled_custom_dlp,
             receipt_signer: None,
             evidence_sink: None,
             surprisal_scorer: None,
@@ -119,10 +123,16 @@ impl Sigil {
         let mut graphemes = Vec::new();
 
         for segment in segments {
+            let next_offset = base_offset
+                .checked_add(segment.text.len())
+                .ok_or(SigilError::InputTooLarge)?;
+            if next_offset > self.policy.intake.max_input_bytes {
+                return Err(SigilError::InputTooLarge);
+            }
             raw_hasher.update(segment.text.as_bytes());
             let intake = intake_text_segment(segment.text, base_offset, &self.policy)?;
             graphemes.extend(apply_provenance(intake, segment.provenance));
-            base_offset += segment.text.len();
+            base_offset = next_offset;
         }
 
         self.process_graphemes(graphemes, raw_hasher, consumed)
@@ -134,10 +144,16 @@ impl Sigil {
         let mut graphemes = Vec::new();
 
         for segment in segments {
+            let next_offset = base_offset
+                .checked_add(segment.bytes.len())
+                .ok_or(SigilError::InputTooLarge)?;
+            if next_offset > self.policy.intake.max_input_bytes {
+                return Err(SigilError::InputTooLarge);
+            }
             raw_hasher.update(segment.bytes);
             let intake = intake_bytes_segment(segment.bytes, base_offset, &self.policy)?;
             graphemes.extend(apply_provenance(intake, segment.provenance));
-            base_offset += segment.bytes.len();
+            base_offset = next_offset;
         }
 
         self.process_graphemes(graphemes, raw_hasher, None)
@@ -156,7 +172,7 @@ impl Sigil {
         raw_hasher: Sha384,
         consumed: Option<ConsumedView>,
     ) -> Result<SigilOutput> {
-        let mut report = run_scan_with_engines(
+        let mut report = run_scan_with_compiled_dlp(
             &self.policy,
             &mut graphemes,
             self.surprisal_scorer
@@ -165,12 +181,13 @@ impl Sigil {
             self.terminal_scanner
                 .as_deref()
                 .map(|s| s as &dyn crate::terminal::TerminalSequenceScanner),
+            Some(self.compiled_custom_dlp.as_slice()),
         );
-        let (merged, merge_findings) = security_aware_merge(
+        let (merged, merge_findings) = try_security_aware_merge(
             &self.vocab,
             &graphemes,
             self.policy.merge.suppress_cross_boundary,
-        );
+        )?;
 
         // Merge-boundary records participate in the same evidence stream as
         // scan findings so tokenization-level boundary events are auditable.
@@ -215,4 +232,66 @@ impl Sigil {
 
 fn hex_digest(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::{IntakePolicy, InvisibleCharPolicy};
+
+    #[test]
+    fn cumulative_segment_length_respects_max_input_bytes() {
+        let policy = Policy {
+            intake: IntakePolicy {
+                max_input_bytes: 8,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let engine = Sigil::new(Vocab::tiktoken("cl100k_base"), policy).expect("engine");
+        let err = engine
+            .process_text_segments(&[
+                TextSegment {
+                    text: "12345",
+                    provenance: Provenance::User,
+                },
+                TextSegment {
+                    text: "67890",
+                    provenance: Provenance::User,
+                },
+            ])
+            .expect_err("cumulative segments > max_input_bytes must fail");
+        assert!(matches!(err, SigilError::InputTooLarge));
+
+        let byte_err = engine
+            .process_bytes_segments(&[
+                ByteSegment {
+                    bytes: b"12345",
+                    provenance: Provenance::User,
+                },
+                ByteSegment {
+                    bytes: b"67890",
+                    provenance: Provenance::User,
+                },
+            ])
+            .expect_err("cumulative byte segments > max_input_bytes must fail");
+        assert!(matches!(byte_err, SigilError::InputTooLarge));
+    }
+
+    #[test]
+    fn stripped_invisible_char_preserves_raw_token_offsets() {
+        let policy = Policy {
+            intake: IntakePolicy {
+                invisible_chars: InvisibleCharPolicy::Strip,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let engine = Sigil::new(Vocab::tiktoken("cl100k_base"), policy).expect("engine");
+        // "alpha" (0..5), "\u{200B}" (5..8, stripped), " beta" (8..13)
+        let raw = "alpha\u{200B} beta";
+        let out = engine.scan_text(raw).expect("scan");
+        let last = out.annotations.last().expect("last token");
+        assert_eq!(&raw[last.byte_range.start..last.byte_range.end], " beta");
+    }
 }

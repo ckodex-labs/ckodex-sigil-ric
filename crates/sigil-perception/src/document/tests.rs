@@ -302,13 +302,21 @@ fn page_by_page_salvage_recovers_good_pages_and_skips_failures() {
     let bytes = create_minimal_pdf_with_text("salvage me");
     let doc = Document::load_mem(&bytes).expect("load pdf");
     let real_page: u32 = *doc.get_pages().keys().next().expect("a page");
-    let (text, any_ok) = extract_pdf_text_page_by_page(&doc, &[real_page, 9999]);
+    let (text, any_ok, all_ok) = extract_pdf_text_page_by_page(&doc, &[real_page, 9999]);
     assert!(any_ok);
+    assert!(!all_ok);
     assert!(text.contains("salvage me"));
 
-    // All pages failing → any_ok = false → caller marks truncated.
-    let (_text, any_ok) = extract_pdf_text_page_by_page(&doc, &[9999]);
+    // All pages failing → any_ok = false, all_ok = false.
+    let (_text, any_ok, all_ok) = extract_pdf_text_page_by_page(&doc, &[9999]);
     assert!(!any_ok);
+    assert!(!all_ok);
+
+    // Every page succeeding → any_ok = true, all_ok = true.
+    let (text, any_ok, all_ok) = extract_pdf_text_page_by_page(&doc, &[real_page]);
+    assert!(any_ok);
+    assert!(all_ok);
+    assert!(text.contains("salvage me"));
 }
 
 #[test]

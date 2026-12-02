@@ -174,6 +174,8 @@ pub fn render_multimodal(r: &MultimodalAssessment, color: bool) -> String {
         ("vision", &r.vision),
         ("audio", &r.audio),
         ("code", &r.code),
+        ("video", &r.video),
+        ("document", &r.document),
     ]
     .into_iter()
     .filter_map(|(n, m)| m.as_ref().map(|m| (n, m)))

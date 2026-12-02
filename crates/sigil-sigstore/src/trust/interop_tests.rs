@@ -39,6 +39,9 @@ fn upstream_json(
                     "rootHash": b64(&base64::engine::general_purpose::STANDARD, &root_hash_bytes),
                     "treeSize": proof.tree_size.to_string(),
                     "hashes": proof.hashes,
+                    "checkpoint": {
+                        "envelope": proof.checkpoint.clone().unwrap_or_default(),
+                    },
                 },
                 "canonicalizedBody": entry.body,
             }],
@@ -63,6 +66,24 @@ fn upstream_bundle_with_tlog_entries_verifies() {
     let json = upstream_json(&f, &bundle, &entry);
     verify_upstream_bundle(&json, message, &f.trust, IDENTITY)
         .expect("a cosign-shaped bundle must verify end-to-end");
+    crate::trust::verify_upstream_bundle_with_issuer(
+        &json,
+        message,
+        &f.trust,
+        IDENTITY,
+        Some("https://accounts.google.com"),
+    )
+    .expect("issuer-pinned upstream bundle must verify");
+    assert!(
+        crate::trust::verify_upstream_bundle_with_issuer(
+            &json,
+            message,
+            &f.trust,
+            IDENTITY,
+            Some("https://wrong.issuer"),
+        )
+        .is_err()
+    );
 }
 
 #[test]

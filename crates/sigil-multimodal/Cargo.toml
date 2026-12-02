@@ -11,6 +11,7 @@ serde_json.workspace = true
 sha2 = "0.10.9"
 thiserror.workspace = true
 sigil-core = { path = "../sigil-core" }
+sigil-vt = { path = "../sigil-vt" }
 
 [lints]
 workspace = true

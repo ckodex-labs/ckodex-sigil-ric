@@ -377,17 +377,22 @@ fn extract_pdf_text_via_lopdf(doc: &lopdf::Document) -> (String, bool, usize) {
     match doc.extract_text(&page_numbers) {
         Ok(text) => (text, false, page_count),
         Err(_) => {
-            // Try page-by-page to salvage partial text.
-            let (text, any_ok) = extract_pdf_text_page_by_page(doc, &page_numbers);
-            (text, !any_ok, page_count)
+            // Try page-by-page to salvage partial text; any failed page marks truncated.
+            let (text, _any_ok, all_ok) = extract_pdf_text_page_by_page(doc, &page_numbers);
+            (text, !all_ok, page_count)
         }
     }
 }
 
 /// Fallback: extract text page-by-page, salvaging partial results.
-fn extract_pdf_text_page_by_page(doc: &lopdf::Document, page_numbers: &[u32]) -> (String, bool) {
+/// Returns `(text, any_ok, all_ok)`.
+fn extract_pdf_text_page_by_page(
+    doc: &lopdf::Document,
+    page_numbers: &[u32],
+) -> (String, bool, bool) {
     let mut text = String::new();
     let mut any_ok = false;
+    let mut all_ok = true;
     for &page_num in page_numbers {
         match doc.extract_text(&[page_num]) {
             Ok(page_text) => {
@@ -395,10 +400,12 @@ fn extract_pdf_text_page_by_page(doc: &lopdf::Document, page_numbers: &[u32]) ->
                 text.push('\n');
                 any_ok = true;
             }
-            Err(_) => continue,
+            Err(_) => {
+                all_ok = false;
+            }
         }
     }
-    (text, any_ok)
+    (text, any_ok, all_ok)
 }
 
 /// Basic fallback: scan raw bytes for PDF string literals.

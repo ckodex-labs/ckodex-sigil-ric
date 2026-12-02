@@ -377,4 +377,127 @@ mod tests {
         let b = tokenizer_for_name("cl100k_base").expect("second");
         assert!(Arc::ptr_eq(&a, &b));
     }
+
+    #[test]
+    fn zig_and_rust_pretokenization_and_bpe_match_across_encodings() {
+        let long_piece = "a".repeat(16_384);
+        let samples: [&str; 16] = [
+            "don't DON'T I'll I'LL",
+            "HelloWorld FOOBar FOO",
+            "/path/to/file\n\n",
+            "   \n  x",
+            "  \t  ",
+            "\n  ",
+            "\r\n  ",
+            "   \x1fa",
+            "a\x1c\x1d\x1e\x1fb",
+            "123456 99",
+            "café\u{0301} 中A A中",
+            "🚀\n/foo bar",
+            "   ",
+            "",
+            "alpha 's bar\r\nbaz",
+            &long_piece,
+        ];
+
+        for encoding in ["gpt2", "cl100k_base", "o200k_base"] {
+            let vocab = crate::Vocab::tiktoken(encoding);
+            let zig = tokenizer_for_name(encoding).expect("zig tokenizer");
+            for &sample in &samples {
+                let rust_tokens: Vec<(u32, usize, usize)> = vocab
+                    .try_encode_text(sample)
+                    .expect("rust encode_text")
+                    .into_iter()
+                    .map(|t| (t.token_id, t.byte_range.start, t.byte_range.end))
+                    .collect();
+                let zig_tokens: Vec<(u32, usize, usize)> = zig
+                    .encode_ordinary(sample)
+                    .expect("zig encode_ordinary")
+                    .into_iter()
+                    .map(|s| (s.token_id, s.start, s.end))
+                    .collect();
+                assert_eq!(
+                    zig_tokens,
+                    rust_tokens,
+                    "parity mismatch for encoding={encoding} sample={:?}",
+                    &sample[..sample.len().min(64)]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn c_abi_encode_null_and_empty_slices() {
+        let tok = cl100k();
+        let mut tok_buf = ZigTokenBuffer {
+            items: null_mut(),
+            len: 0,
+        };
+        let mut out_handle = null_mut();
+        // SAFETY: passing null input pointers with len 0/1 to verify Zig C ABI bounds checks;
+        // out pointers are valid stack locals and empty buffers are freed with matching helper.
+        unsafe {
+            assert_eq!(zig_tiktoken_open(std::ptr::null(), 3, &mut out_handle), 5);
+            assert_eq!(
+                zig_tiktoken_encode_ordinary(
+                    tok.handle.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    &mut tok_buf
+                ),
+                0
+            );
+            assert_eq!(tok_buf.len, 0);
+            zig_tiktoken_free_tokens(tok.handle.as_ptr(), &mut tok_buf);
+            assert_eq!(
+                zig_tiktoken_encode_ordinary(
+                    tok.handle.as_ptr(),
+                    std::ptr::null(),
+                    1,
+                    &mut tok_buf
+                ),
+                5
+            );
+            assert_eq!(
+                zig_tiktoken_encode_piece(tok.handle.as_ptr(), std::ptr::null(), 0, &mut tok_buf),
+                0
+            );
+            zig_tiktoken_free_tokens(tok.handle.as_ptr(), &mut tok_buf);
+            assert_eq!(
+                zig_tiktoken_encode_piece(tok.handle.as_ptr(), std::ptr::null(), 1, &mut tok_buf),
+                5
+            );
+        }
+    }
+
+    #[test]
+    fn c_abi_single_token_and_decode_null_and_empty_slices() {
+        let tok = cl100k();
+        let mut byte_buf = ZigByteBuffer {
+            items: null_mut(),
+            len: 0,
+        };
+        let mut id = 0u32;
+        // SAFETY: live tokenizer handle, null input pointers with len 0/1 to verify Zig C ABI
+        // bounds checks, and valid stack out pointers.
+        unsafe {
+            assert_eq!(
+                zig_tiktoken_encode_single_token(tok.handle.as_ptr(), std::ptr::null(), 0, &mut id),
+                3
+            );
+            assert_eq!(
+                zig_tiktoken_encode_single_token(tok.handle.as_ptr(), std::ptr::null(), 1, &mut id),
+                5
+            );
+            assert_eq!(
+                zig_tiktoken_decode_bytes(tok.handle.as_ptr(), std::ptr::null(), 0, &mut byte_buf),
+                0
+            );
+            zig_tiktoken_free_bytes(tok.handle.as_ptr(), &mut byte_buf);
+            assert_eq!(
+                zig_tiktoken_decode_bytes(tok.handle.as_ptr(), std::ptr::null(), 1, &mut byte_buf),
+                5
+            );
+        }
+    }
 }

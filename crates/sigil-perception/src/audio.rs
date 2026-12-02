@@ -72,6 +72,7 @@ impl PerceptionAdapter for AudioAdapter {
             spectral_channel(artifact.bytes, &spec, adapter_id, &artifact_digest);
         channels.extend(spectral);
         if dropped_samples > 0 {
+            channels[0].truncated = true;
             properties.push((
                 format!("{adapter_id}.dropped_samples"),
                 dropped_samples.to_string(),

@@ -6,6 +6,15 @@ use anyhow::Result;
 
 pub(super) fn keygen(ctx: &Context, command: &KeygenCommand) -> Result<()> {
     let printer = ctx.printer;
+    if command.recover_only {
+        let outcome = recover_keygen_pair(&command.out_private, &command.out_public)?;
+        return printer.emit(&outcome, |o| {
+            format!(
+                "  keygen recovery checked (recovered: {})\n  private     {}\n  public      {}\n",
+                o.recovered, o.private_key_path, o.public_key_path
+            )
+        });
+    }
     let outcome = keygen_command(command)?;
     printer.emit(&outcome, |o| human_reports::render_keygen(o, printer.color))
 }

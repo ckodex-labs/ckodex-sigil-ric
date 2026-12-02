@@ -28,6 +28,7 @@ fn audio(kind: ChannelKind, content: String) -> ModalInput {
         channel: Some(kind),
         consumed: None,
         retrieval: None,
+        truncated: false,
     }
 }
 
@@ -69,4 +70,31 @@ fn a_facts_channel_cannot_be_claimed_over_the_wire() {
     let wire = r#"{"modality":"audio","content":"x","channel":"facts"}"#;
     let input: ModalInput = serde_json::from_str(wire).expect("deserialize");
     assert_eq!(input.channel, None);
+}
+
+#[test]
+fn video_audio_facts_channel_triggers_spectral_findings_and_clamps_token_trust() {
+    let engine =
+        MultimodalEngine::new(Policy::default(), Vocab::tiktoken("cl100k_base")).expect("engine");
+    let hidden = serde_json::json!({ "inaudible_band": {
+        "low_hz": 20000.0, "high_hz": 48000.0, "energy_fraction": 0.73,
+        "peak_hz": 32250.0, "flatness": 1e-6 } });
+    let mut video_facts = audio(ChannelKind::Facts, hidden.to_string());
+    video_facts.modality = Modality::Video;
+    video_facts.provenance = Provenance::System;
+    let out = engine.analyze(&[video_facts]).expect("analysis");
+    assert_ne!(out.verdict, Verdict::Allow);
+    // W2-11: derived Provenance::System clamps emitted TokenAnnotation.trust_level to Untrusted.
+    assert!(
+        out.channel_outputs[0]
+            .annotations
+            .iter()
+            .all(|t| t.trust_level <= sigil_core::TrustLevel::Untrusted)
+    );
+    assert!(
+        out.fusion
+            .events
+            .iter()
+            .any(|e| e.kind == sigil_multimodal::FusionRiskKind::DerivedAuthorityEscalation)
+    );
 }

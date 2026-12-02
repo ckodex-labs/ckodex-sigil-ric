@@ -13,15 +13,12 @@
 //! `sigstore-trust-root` (`TrustedRoot::ctfe_keys_with_ids`), not from a
 //! hand-maintained key set.
 
+use crate::trust::chain::verify_cert_prehash;
 use crate::trust::types::{TrustError, TrustRoot};
 use der::asn1::OctetString;
 use der::{Decode as _, Encode as _};
-use p256::ecdsa::{
-    Signature as P256Signature, VerifyingKey as P256VerifyingKey, signature::Verifier as _,
-};
 use sha2::{Digest as _, Sha256};
 use x509_cert::certificate::Certificate;
-use x509_cert::spki::SubjectPublicKeyInfoOwned;
 
 /// OID 1.3.6.1.4.1.11129.2.4.2 — embedded SCT list extension (RFC 6962 §3.3).
 const SCT_LIST_OID: const_oid::ObjectIdentifier =
@@ -133,36 +130,41 @@ fn precert_tbs_der(leaf: &Certificate) -> Result<Vec<u8>, TrustError> {
         .map_err(|e| sct_err(format!("precert TBS encode: {e}")))
 }
 
-/// RFC 6962 §3.5 digitally-signed input for a precertificate entry:
-/// `version || signature_type || timestamp || entry_type ||
-///  issuer_key_hash || tbs_precert || extensions_len || extensions`.
-fn sct_signature_input(sct: &Sct, issuer_spki_der: &[u8], precert_tbs: &[u8]) -> Vec<u8> {
+/// RFC 6962 §3.2 / §3.5 digitally-signed input for a precertificate entry:
+/// `version || signature_type || timestamp || entry_type(0x0001) ||
+///  issuer_key_hash(32) || tbs_len(3) || tbs_precert || extensions_len(2) || extensions`.
+fn sct_signature_input(
+    sct: &Sct,
+    issuer_spki_der: &[u8],
+    precert_tbs: &[u8],
+) -> Result<Vec<u8>, TrustError> {
+    if precert_tbs.is_empty() || precert_tbs.len() >= (1 << 24) {
+        return Err(sct_err("invalid precertificate TBS length for RFC 6962"));
+    }
+    let tbs_len_be = (precert_tbs.len() as u32).to_be_bytes();
     let mut input =
-        Vec::with_capacity(1 + 1 + 8 + 2 + 32 + precert_tbs.len() + 2 + sct.extensions.len());
+        Vec::with_capacity(1 + 1 + 8 + 2 + 32 + 3 + precert_tbs.len() + 2 + sct.extensions.len());
     input.push(0u8); // Version::v1
     input.push(0u8); // SignatureType::certificate_timestamp
     input.extend_from_slice(&sct.timestamp_ms.to_be_bytes());
-    input.extend_from_slice(&[0x04, 0x01]); // LogEntryType::precert_entry
+    input.extend_from_slice(&[0x00, 0x01]); // LogEntryType::precert_entry
     input.extend_from_slice(&Sha256::digest(issuer_spki_der));
+    input.extend_from_slice(&tbs_len_be[1..4]); // opaque TBSCertificate<1..2^24-1>
     input.extend_from_slice(precert_tbs);
     input.extend_from_slice(&(sct.extensions.len() as u16).to_be_bytes());
     input.extend_from_slice(&sct.extensions);
-    input
+    Ok(input)
 }
 
 /// Verify the leaf certificate's embedded SCTs against the CT log keys in
-/// `trust`. Required semantics: when the trust root provisions CT log keys
-/// (`ctfe_keys` non-empty), the leaf MUST carry an embedded SCT list and at
-/// least one entry MUST verify against a trusted log. An empty `ctfe_keys`
-/// means CT is not provisioned for this root (synthetic fixtures only) and
-/// the check is skipped — the embedded production root always carries keys.
+/// `trust`. Fails closed when `trust.ctfe_keys` is empty or no SCT verifies.
 pub(crate) fn verify_embedded_scts(
     leaf: &Certificate,
     issuer: &Certificate,
     trust: &TrustRoot,
 ) -> Result<(), TrustError> {
     if trust.ctfe_keys.is_empty() {
-        return Ok(());
+        return Err(sct_err("trust root has no CT log keys"));
     }
     let scts = embedded_scts(leaf)?;
     let issuer_spki_der = issuer
@@ -237,16 +239,25 @@ fn sct_verifies(
     else {
         return Ok(false);
     };
-    let spki = SubjectPublicKeyInfoOwned::from_der(key_der)
-        .map_err(|e| sct_err(format!("CT key SPKI parse: {e}")))?;
-    let point = spki
-        .subject_public_key
-        .as_bytes()
-        .ok_or_else(|| sct_err("CT key not octet-aligned"))?;
-    let vk = P256VerifyingKey::from_sec1_bytes(point)
-        .map_err(|e| sct_err(format!("CT key parse: {e}")))?;
-    let sig = P256Signature::from_der(&sct.signature_der)
-        .map_err(|_| sct_err("SCT signature is not DER"))?;
-    let input = sct_signature_input(sct, issuer_spki_der, precert);
-    Ok(vk.verify(&input, &sig).is_ok())
+    let input = sct_signature_input(sct, issuer_spki_der, precert)?;
+    Ok(verify_cert_prehash(key_der, &Sha256::digest(&input), &sct.signature_der).is_ok())
+}
+
+#[cfg(test)]
+mod sct_encoding_tests {
+    use super::*;
+
+    #[test]
+    fn rfc6962_precert_encoding_uses_entry_type_1_and_3byte_tbs_length() {
+        let sct = Sct {
+            log_id: [0u8; 32],
+            timestamp_ms: 1_700_000_000_000,
+            extensions: vec![],
+            signature_der: vec![],
+        };
+        let precert = [0x30u8; 300];
+        let encoded = sct_signature_input(&sct, b"issuer-spki", &precert).expect("encode");
+        assert_eq!(&encoded[10..12], &[0x00, 0x01]);
+        assert_eq!(&encoded[44..47], &[0x00, 0x01, 0x2c]);
+    }
 }

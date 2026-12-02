@@ -131,7 +131,7 @@ pub fn channels_to_modal_inputs(report: &PerceptionReport, modality: Modality) -
         .map(|channel| ModalInput {
             modality,
             content: channel.content.clone(),
-            provenance: channel_provenance_for(channel.channel_kind),
+            provenance: channel_provenance(channel.channel_kind),
             source_id: Some(format!(
                 "{}:{}",
                 report.source_id,
@@ -141,6 +141,7 @@ pub fn channels_to_modal_inputs(report: &PerceptionReport, modality: Modality) -
             channel: Some(channel.channel_kind),
             consumed: report.consumed.clone(),
             retrieval: None,
+            truncated: channel.truncated,
         })
         .collect();
     // An artifact with no extracted text still reaches the model as pixels
@@ -156,24 +157,10 @@ pub fn channels_to_modal_inputs(report: &PerceptionReport, modality: Modality) -
             channel: None,
             consumed: report.consumed.clone(),
             retrieval: None,
+            truncated: false,
         });
     }
     inputs
-}
-
-fn channel_provenance_for(kind: ChannelKind) -> Provenance {
-    // Deterministic kernel judgment. Truncated channels are still derived
-    // content — the kernel flags them through the scan stage, not here.
-    match kind {
-        ChannelKind::OcrText
-        | ChannelKind::Metadata
-        | ChannelKind::Caption
-        | ChannelKind::TextLayer
-        | ChannelKind::Transcript
-        | ChannelKind::Divergence
-        | ChannelKind::Structure
-        | ChannelKind::Facts => Provenance::McpTool,
-    }
 }
 
 fn channel_kind_tag(channel: &ExtractedChannel) -> String {
@@ -276,7 +263,7 @@ mod tests {
             ChannelKind::Facts,
             ChannelKind::Structure,
         ] {
-            let provenance = channel_provenance_for(kind);
+            let provenance = channel_provenance(kind);
             assert!(
                 !matches!(provenance, Provenance::System | Provenance::User),
                 "{kind:?} must not map to first-party authority"

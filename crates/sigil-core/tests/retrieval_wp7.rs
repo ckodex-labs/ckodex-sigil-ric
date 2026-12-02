@@ -309,3 +309,39 @@ fn cv_ric_040_changing_any_bound_field_fails() {
         Err(ReceiptVerifyError::UnsupportedVersion(2))
     );
 }
+
+#[test]
+fn cv_ric_039_incomplete_or_non_finite_embedding_binding_stays_at_observe() {
+    let mut empty_weights = bound_chunk(TrustLevel::Bounded, AuthorityCeiling::Act);
+    empty_weights
+        .embedding
+        .as_mut()
+        .unwrap()
+        .model
+        .weights_digest
+        .clear();
+    let res = assess_retrieval(&empty_weights, AuthorityCeiling::Act);
+    assert_eq!(res.ceiling, AuthorityCeiling::Observe);
+    assert!(res.findings.contains(&RetrievalFinding::UnboundEmbedding));
+
+    let mut zero_dims = bound_chunk(TrustLevel::Bounded, AuthorityCeiling::Act);
+    zero_dims.embedding.as_mut().unwrap().model.dimensions = 0;
+    assert_eq!(
+        assess_retrieval(&zero_dims, AuthorityCeiling::Act).ceiling,
+        AuthorityCeiling::Observe
+    );
+
+    let mut zero_units = bound_chunk(TrustLevel::Bounded, AuthorityCeiling::Act);
+    zero_units.embedding.as_mut().unwrap().input.consumed_units = 0;
+    assert_eq!(
+        assess_retrieval(&zero_units, AuthorityCeiling::Act).ceiling,
+        AuthorityCeiling::Observe
+    );
+
+    let mut nan_score = bound_chunk(TrustLevel::Bounded, AuthorityCeiling::Act);
+    nan_score.embedding.as_mut().unwrap().score = f64::NAN;
+    assert_eq!(
+        assess_retrieval(&nan_score, AuthorityCeiling::Act).ceiling,
+        AuthorityCeiling::Observe
+    );
+}

@@ -315,12 +315,13 @@ fn revocation_cascade_invalidates_descendants() {
 #[test]
 fn envelope_representation_mismatch_denied() {
     let now = 1000;
+    let legit_digest = canonical_digest_for_payload("legitimate payload", "nfc").unwrap();
     let root = test_root(
         "agent://root",
         "agent://worker",
         BTreeSet::new(),
         AuthorityCeiling::Act,
-        "admitted_digest_abc",
+        &legit_digest,
         2,
         3600,
         now,
@@ -329,7 +330,7 @@ fn envelope_representation_mismatch_denied() {
     );
 
     // Receipt with matching digest
-    let good_receipt = receipt_with_canonical_digest("admitted_digest_abc");
+    let good_receipt = receipt_with_canonical_digest(&legit_digest);
 
     let good_envelope = AgentEnvelope {
         envelope_id: "env_1".to_string(),
@@ -357,4 +358,179 @@ fn envelope_representation_mismatch_denied() {
         err,
         DelegationError::RepresentationMismatch { .. }
     ));
+}
+
+#[test]
+fn unsigned_child_in_chain_and_cyclic_revocation_fail_closed() {
+    let signer = test_signer();
+    let pubkey_hex = signer.verification_key_hex();
+    let now = 1000;
+    let mut caps = BTreeSet::new();
+    caps.insert(Capability::Read {
+        path: "src/*".to_string(),
+    });
+    let root = test_root(
+        "agent://root",
+        "agent://lead",
+        caps.clone(),
+        AuthorityCeiling::Act,
+        "rep_0",
+        3,
+        3600,
+        now,
+        1,
+        Some(&signer),
+    );
+    let unsigned_child = delegate(
+        &root,
+        &DelegationRequest {
+            delegatee: "agent://mallory".to_string(),
+            capabilities: caps,
+            authority_ceiling: AuthorityCeiling::Act,
+            representation_digest: "rep_0".to_string(),
+            validity_seconds: 600,
+        },
+        now + 1,
+        1,
+        None,
+    )
+    .expect("delegate");
+
+    let chain_err = validate_chain(
+        &[root, unsigned_child.clone()],
+        now + 5,
+        None,
+        Some(&pubkey_hex),
+    );
+    assert!(matches!(
+        chain_err,
+        Err(DelegationError::MissingSignature(_))
+    ));
+
+    let mut cyclic = RevocationRegistry::new();
+    cyclic.record_lineage("a", "b");
+    cyclic.record_lineage("b", "a");
+    let mut loop_lease = unsigned_child;
+    loop_lease.parent_lease_id = Some("a".to_string());
+    assert!(cyclic.is_revoked(&loop_lease));
+}
+
+#[test]
+fn payload_matches_receipt_requires_sha384_and_delegated_envelope_returns_broken_chain() {
+    let payload = "hello delegation";
+    let mut receipt = receipt_with_canonical_digest(
+        &canonical_digest_for_payload(payload, "nfc").expect("digest"),
+    );
+    receipt.digest_algorithm = "sha256".to_string();
+    let alg_err = payload_matches_receipt(payload, &receipt).unwrap_err();
+    assert!(matches!(
+        alg_err,
+        DelegationError::RepresentationMismatch { .. }
+    ));
+
+    receipt.digest_algorithm.clear();
+    let empty_alg_err = payload_matches_receipt(payload, &receipt).unwrap_err();
+    assert!(matches!(
+        empty_alg_err,
+        DelegationError::RepresentationMismatch { .. }
+    ));
+
+    let root_signer = test_signer();
+    let hop_signer = EcdsaP384Signer::from_private_key_bytes(&[9u8; 48]).expect("hop key");
+    let root_pk = root_signer.verification_key_hex();
+    let now = 2000;
+    let mut caps = BTreeSet::new();
+    caps.insert(Capability::Read {
+        path: "src/*".to_string(),
+    });
+    let root = test_root(
+        "agent://root",
+        "agent://lead",
+        caps.clone(),
+        AuthorityCeiling::Act,
+        &receipt.canonical_digest,
+        2,
+        3600,
+        now,
+        1,
+        Some(&root_signer),
+    );
+    let child = delegate(
+        &root,
+        &DelegationRequest {
+            delegatee: "agent://leaf".to_string(),
+            capabilities: caps,
+            authority_ceiling: AuthorityCeiling::Act,
+            representation_digest: receipt.canonical_digest.clone(),
+            validity_seconds: 600,
+        },
+        now + 1,
+        1,
+        Some(&hop_signer),
+    )
+    .expect("delegate child");
+
+    let env = AgentEnvelope {
+        envelope_id: "env_broken_chain".to_string(),
+        lease: child,
+        receipt: receipt_with_canonical_digest(&receipt.canonical_digest),
+        payload: payload.to_string(),
+        signature: None,
+    };
+    let err = validate_envelope(&env, now + 5, None, Some(&root_pk)).unwrap_err();
+    assert!(matches!(err, DelegationError::BrokenChain { .. }));
+}
+
+#[test]
+fn network_capability_supports_host_port_and_bracketed_ipv6() {
+    let wild = Capability::Network {
+        host: "*.example.com".to_string(),
+    };
+    let wild_443 = Capability::Network {
+        host: "*.example.com:443".to_string(),
+    };
+    let host_only = Capability::Network {
+        host: "api.example.com".to_string(),
+    };
+    let port_443 = Capability::Network {
+        host: "api.example.com:443".to_string(),
+    };
+    let port_80 = Capability::Network {
+        host: "api.example.com:80".to_string(),
+    };
+    let any = Capability::Network {
+        host: "*".to_string(),
+    };
+    let ipv6_host = Capability::Network {
+        host: "[2001:db8::1]".to_string(),
+    };
+    let ipv6_port = Capability::Network {
+        host: "[2001:db8::1]:443".to_string(),
+    };
+
+    assert!(port_443.is_covered_by(&wild_443));
+    assert!(port_443.is_covered_by(&port_443));
+    assert!(port_443.is_covered_by(&any));
+    assert!(!port_443.is_covered_by(&wild));
+    assert!(!port_443.is_covered_by(&host_only));
+    assert!(!port_443.is_covered_by(&port_80));
+    assert!(!host_only.is_covered_by(&port_443));
+    assert!(ipv6_host.is_covered_by(&ipv6_host));
+    assert!(ipv6_host.is_covered_by(&any));
+    assert!(ipv6_port.is_covered_by(&ipv6_port));
+    assert!(ipv6_port.is_covered_by(&any));
+    assert!(!ipv6_port.is_covered_by(&ipv6_host));
+
+    for bad in [
+        "api.example.com:0",
+        "api.example.com:99999",
+        "api.example.com/path",
+        "user@api.example.com:443",
+        "[not-an-ipv6]:443",
+    ] {
+        let cap = Capability::Network {
+            host: bad.to_string(),
+        };
+        assert!(!cap.is_covered_by(&any), "invalid target {bad} must fail");
+    }
 }

@@ -23,39 +23,54 @@ impl VideoAdapter {
             self.extract_frames(artifact, frame_ocr, id, properties, channels);
         }
         if let Some(pipe) = &extract.subtitles {
-            match pipe.run(artifact.bytes) {
-                Ok(run) if !run.output.is_empty() => {
-                    let truncated = run.input_unread;
-                    match String::from_utf8(run.output) {
-                        Ok(text) => {
-                            channels.push(ExtractedChannel {
-                                channel_kind: ChannelKind::Caption,
-                                content: text,
-                                extractor: pipe.identity(&format!("{id}/subtitles")),
-                                confidence: None,
-                                truncated,
-                            });
-                            // mp4parse has no TrackType::Subtitle — mov_text
-                            // lands in Unknown, so a caption the demuxer found
-                            // but the inventory missed is a parser-vs-demux
-                            // divergence worth surfacing.
-                            if subtitle_tracks == 0 {
-                                properties.push((
-                                    format!("{id}.stream.subtitle_beyond_inventory"),
-                                    "yes".to_string(),
-                                ));
-                            }
+            self.extract_subtitles(artifact, pipe, subtitle_tracks, id, properties, channels);
+        }
+    }
+
+    fn extract_subtitles(
+        &self,
+        artifact: &sigil_multimodal::ArtifactRef<'_>,
+        pipe: &crate::ExternalPipe,
+        subtitle_tracks: usize,
+        id: &str,
+        properties: &mut Vec<(String, String)>,
+        channels: &mut Vec<ExtractedChannel>,
+    ) {
+        match pipe.run(artifact.bytes) {
+            Ok(run) if !run.output.is_empty() => {
+                let truncated = run.input_unread;
+                match String::from_utf8(run.output) {
+                    Ok(text) => {
+                        channels.push(ExtractedChannel {
+                            channel_kind: ChannelKind::Caption,
+                            content: text,
+                            extractor: pipe.identity(&format!("{id}/subtitles")),
+                            confidence: None,
+                            truncated,
+                        });
+                        if subtitle_tracks == 0 {
+                            properties.push((
+                                format!("{id}.stream.subtitle_beyond_inventory"),
+                                "yes".to_string(),
+                            ));
                         }
-                        Err(_) => properties
-                            .push((format!("{id}.stream.subtitles"), "non-utf8".to_string())),
+                    }
+                    Err(_) => {
+                        properties.push((format!("{id}.stream.subtitles"), "non-utf8".to_string()));
+                        channels.push(truncated_meta(
+                            pipe.identity(&format!("{id}/subtitles")),
+                            "subtitles_decode = non-utf8\n".to_string(),
+                        ));
                     }
                 }
-                Ok(_) => {
-                    properties.push((format!("{id}.stream.subtitles"), "absent".to_string()));
-                }
-                Err(err) => {
-                    properties.push((format!("{id}.stream.subtitles"), format!("failed: {err}")));
-                }
+            }
+            Ok(_) => properties.push((format!("{id}.stream.subtitles"), "absent".to_string())),
+            Err(err) => {
+                properties.push((format!("{id}.stream.subtitles"), format!("failed: {err}")));
+                channels.push(truncated_meta(
+                    pipe.identity(&format!("{id}/subtitles")),
+                    format!("subtitles_extract_failed = {err}\n"),
+                ));
             }
         }
     }
@@ -69,22 +84,50 @@ impl VideoAdapter {
         properties: &mut Vec<(String, String)>,
         channels: &mut Vec<ExtractedChannel>,
     ) {
-        let wav = match pipe.run(artifact.bytes) {
-            Ok(run) if !run.output.is_empty() => {
-                if run.input_unread {
-                    properties.push((format!("{id}.stream.audio.input"), "partial".to_string()));
-                }
-                wav_patch_streamed_sizes(run.output)
-            }
-            Ok(_) => {
-                properties.push((format!("{id}.stream.audio"), "absent".to_string()));
-                return;
-            }
+        let run = match pipe.run(artifact.bytes) {
+            Ok(run) => run,
             Err(err) => {
                 properties.push((format!("{id}.stream.audio"), format!("failed: {err}")));
+                channels.push(truncated_meta(
+                    pipe.identity(&format!("{id}/audio")),
+                    format!("audio_extract_failed = {err}\n"),
+                ));
                 return;
             }
         };
+        if run.output.is_empty() {
+            properties.push((format!("{id}.stream.audio"), "absent".to_string()));
+            return;
+        }
+        let partial_input = run.input_unread;
+        if partial_input {
+            properties.push((format!("{id}.stream.audio.input"), "partial".to_string()));
+        }
+        let wav = wav_patch_streamed_sizes(run.output);
+        self.decode_audio_wav(
+            artifact,
+            pipe,
+            extract,
+            id,
+            &wav,
+            partial_input,
+            properties,
+            channels,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decode_audio_wav(
+        &self,
+        artifact: &sigil_multimodal::ArtifactRef<'_>,
+        pipe: &crate::ExternalPipe,
+        extract: &StreamExtract,
+        id: &str,
+        wav: &[u8],
+        partial_input: bool,
+        properties: &mut Vec<(String, String)>,
+        channels: &mut Vec<ExtractedChannel>,
+    ) {
         let adapter = crate::audio::AudioAdapter {
             resampler: None,
             transcript: extract.transcript.clone(),
@@ -92,19 +135,26 @@ impl VideoAdapter {
         };
         let sub = sigil_multimodal::ArtifactRef {
             source_id: format!("{}:audio", artifact.source_id),
-            bytes: &wav,
+            bytes: wav,
             media_type: Some("audio/wav".to_string()),
         };
         match adapter.perceive(&sub) {
-            Ok(report) => {
+            Ok(mut report) => {
                 properties.push((
                     format!("{id}.stream.audio.channels"),
                     report.channels.len().to_string(),
                 ));
+                if partial_input {
+                    report.channels.iter_mut().for_each(|c| c.truncated = true);
+                }
                 channels.extend(report.channels);
             }
             Err(err) => {
                 properties.push((format!("{id}.stream.audio"), format!("decode: {err}")));
+                channels.push(truncated_meta(
+                    pipe.identity(&format!("{id}/audio")),
+                    format!("audio_decode_failed = {err}\n"),
+                ));
             }
         }
     }
@@ -117,36 +167,114 @@ impl VideoAdapter {
         properties: &mut Vec<(String, String)>,
         channels: &mut Vec<ExtractedChannel>,
     ) {
-        let bytes = match frame_ocr.frames.run(artifact.bytes) {
-            Ok(run) => {
-                if run.input_unread {
-                    properties.push((format!("{id}.stream.frames.input"), "partial".to_string()));
-                }
-                run.output
-            }
+        let run = match frame_ocr.frames.run(artifact.bytes) {
+            Ok(run) => run,
             Err(err) => {
                 properties.push((format!("{id}.stream.frames"), format!("failed: {err}")));
+                channels.push(truncated_meta(
+                    frame_ocr.frames.identity(&format!("{id}/frames")),
+                    format!("frame_extract_failed = {err}\n"),
+                ));
                 return;
             }
         };
-        let frames = split_png_stream(&bytes);
-        properties.push((format!("{id}.stream.frames"), frames.len().to_string()));
-        if frames.len() > MAX_FRAMES {
+        let mut partial = run.input_unread;
+        if partial {
+            properties.push((format!("{id}.stream.frames.input"), "partial".to_string()));
+        }
+        let split = split_png_stream_bounded(&run.output, MAX_FRAMES);
+        let (valid_frames, frame_partial) =
+            self.process_split_frames(frame_ocr, id, &split.frames, properties, channels);
+        partial |= frame_partial || valid_frames == 0 || split.incomplete || split.exceeded_cap;
+        if partial {
+            properties.push((
+                format!("{id}.stream.frames.incomplete"),
+                format!("frames={valid_frames} incomplete={partial}"),
+            ));
+        }
+        properties.push((format!("{id}.stream.frames"), valid_frames.to_string()));
+        if split.exceeded_cap {
             properties.push((format!("{id}.stream.frames_capped"), MAX_FRAMES.to_string()));
         }
-        for (i, png) in frames.iter().take(MAX_FRAMES).enumerate() {
-            if let Ok(run) = frame_ocr.ocr.extract(png)
-                && !run.output.trim().is_empty()
-            {
-                channels.push(ExtractedChannel {
-                    channel_kind: ChannelKind::OcrText,
-                    content: run.output,
-                    extractor: frame_ocr.ocr.identity(&format!("{id}/frame-ocr[{i}]")),
-                    confidence: None,
-                    truncated: run.input_unread,
-                });
+        if partial {
+            channels.push(truncated_meta(
+                frame_ocr.frames.identity(&format!("{id}/frames-coverage")),
+                format!(
+                    "frames_processed = {valid_frames}\nframes_capped = {MAX_FRAMES}\nexceeded_cap = {}\n",
+                    split.exceeded_cap
+                ),
+            ));
+        }
+    }
+
+    fn process_split_frames(
+        &self,
+        frame_ocr: &FrameOcr,
+        id: &str,
+        frames: &[&[u8]],
+        properties: &mut Vec<(String, String)>,
+        channels: &mut Vec<ExtractedChannel>,
+    ) -> (usize, bool) {
+        let mut valid_frames = 0usize;
+        let mut partial = false;
+        for (i, png) in frames.iter().enumerate() {
+            if !is_decodable_png_frame(png) {
+                partial = true;
+                properties.push((
+                    format!("{id}.stream.frame_decode[{i}]"),
+                    "invalid PNG frame".to_string(),
+                ));
+                continue;
+            }
+            valid_frames += 1;
+            partial |= self.ocr_one_frame(frame_ocr, id, i, png, properties, channels);
+        }
+        (valid_frames, partial)
+    }
+
+    fn ocr_one_frame(
+        &self,
+        frame_ocr: &FrameOcr,
+        id: &str,
+        i: usize,
+        png: &[u8],
+        properties: &mut Vec<(String, String)>,
+        channels: &mut Vec<ExtractedChannel>,
+    ) -> bool {
+        match frame_ocr.ocr.extract(png) {
+            Ok(ocr_run) => {
+                if !ocr_run.output.trim().is_empty() {
+                    channels.push(ExtractedChannel {
+                        channel_kind: ChannelKind::OcrText,
+                        content: ocr_run.output,
+                        extractor: frame_ocr.ocr.identity(&format!("{id}/frame-ocr[{i}]")),
+                        confidence: None,
+                        truncated: ocr_run.input_unread,
+                    });
+                }
+                ocr_run.input_unread
+            }
+            Err(err) => {
+                properties.push((
+                    format!("{id}.stream.frame_ocr[{i}]"),
+                    format!("failed: {err}"),
+                ));
+                true
             }
         }
+    }
+}
+
+fn truncated_meta(
+    extractor: sigil_multimodal::ExtractorIdentity,
+    content: String,
+) -> ExtractedChannel {
+    ExtractedChannel {
+        channel_kind: ChannelKind::Metadata,
+        content,
+        extractor,
+        confidence: None,
+        truncated: true,
     }
 }
 
@@ -181,16 +309,108 @@ fn wav_patch_streamed_sizes(mut wav: Vec<u8>) -> Vec<u8> {
     wav
 }
 
-/// Split a concatenated PNG stream (ffmpeg `image2pipe`) into frames.
-/// Each PNG ends with a zero-length IEND chunk: `IEND` + fixed CRC.
-pub(super) fn split_png_stream(bytes: &[u8]) -> Vec<&[u8]> {
-    const IEND: [u8; 8] = [0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82];
-    let mut frames = Vec::new();
-    let mut start = 0;
-    while let Some(pos) = bytes[start..].windows(8).position(|w| w == IEND) {
-        let end = start + pos + 8;
-        frames.push(&bytes[start..end]);
-        start = end;
+pub(super) struct PngStreamSplit<'a> {
+    pub frames: Vec<&'a [u8]>,
+    pub incomplete: bool,
+    pub exceeded_cap: bool,
+}
+
+fn parse_one_png_frame(bytes: &[u8]) -> Option<usize> {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    const IEND_CRC: [u8; 4] = [0xAE, 0x42, 0x60, 0x82];
+    if !bytes.starts_with(PNG_SIG) {
+        return None;
     }
-    frames
+    let mut pos = PNG_SIG.len();
+    let (mut first, mut saw_idat, mut ended_idat) = (true, false, false);
+    while pos + 12 <= bytes.len() {
+        let raw_len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().ok()?);
+        if raw_len > 0x7FFF_FFFF {
+            return None;
+        }
+        let len = raw_len as usize;
+        let ctype = &bytes[pos + 4..pos + 8];
+        if !ctype.iter().all(u8::is_ascii_alphabetic) {
+            return None;
+        }
+        let next = pos.checked_add(12)?.checked_add(len)?;
+        if next > bytes.len() {
+            return None;
+        }
+        if first {
+            let data = &bytes[pos + 8..pos + 8 + len];
+            if ctype != b"IHDR"
+                || len != 13
+                || u32::from_be_bytes(data[0..4].try_into().ok()?) == 0
+                || u32::from_be_bytes(data[4..8].try_into().ok()?) == 0
+            {
+                return None;
+            }
+            first = false;
+        } else if ctype == b"IHDR" {
+            return None;
+        } else if ctype == b"IDAT" {
+            if ended_idat {
+                return None;
+            }
+            saw_idat = true;
+        } else {
+            ended_idat |= saw_idat;
+            if ctype == b"IEND" {
+                return (saw_idat && len == 0 && bytes[pos + 8..next] == IEND_CRC).then_some(next);
+            }
+        }
+        pos = next;
+    }
+    None
+}
+
+pub(super) fn is_decodable_png_frame(png: &[u8]) -> bool {
+    let mut limits = image::Limits::no_limits();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+
+    let mut dim_reader =
+        image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
+    dim_reader.limits(limits.clone());
+    let Ok((w, h)) = dim_reader.into_dimensions() else {
+        return false;
+    };
+    if w == 0
+        || h == 0
+        || u64::from(w) * u64::from(h) > crate::preprocess::MAX_RESAMPLE_PIXELS as u64
+    {
+        return false;
+    }
+    let mut img_reader =
+        image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
+    img_reader.limits(limits);
+    img_reader.decode().is_ok()
+}
+
+/// Split a concatenated PNG stream (ffmpeg `image2pipe`) into frames by
+/// validating PNG signature and chunk-length TLV framing up to `max_frames`.
+pub(super) fn split_png_stream_bounded(bytes: &[u8], max_frames: usize) -> PngStreamSplit<'_> {
+    let mut frames = Vec::new();
+    let mut pos = 0usize;
+    let mut incomplete = false;
+    let mut exceeded_cap = false;
+    while pos < bytes.len() {
+        if frames.len() >= max_frames {
+            exceeded_cap = true;
+            break;
+        }
+        let Some(frame_len) = parse_one_png_frame(&bytes[pos..]) else {
+            incomplete = true;
+            break;
+        };
+        frames.push(&bytes[pos..pos + frame_len]);
+        pos += frame_len;
+    }
+    PngStreamSplit {
+        frames,
+        incomplete,
+        exceeded_cap,
+    }
 }
