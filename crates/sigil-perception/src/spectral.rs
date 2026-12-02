@@ -123,6 +123,11 @@ pub struct SpectralConfig {
     pub subliminal_energy_fraction: f32,
     /// High-frequency band width (Hz from Nyquist) to scan for steganography.
     pub stego_high_band_hz: f32,
+    /// Minimum sample rate (Hz) for near-Nyquist steganography scanning.
+    /// Below 16 kHz (e.g. 8 kHz narrowband telephone audio, Nyquist 4 kHz),
+    /// `nyquist - stego_high_band_hz` falls inside normal speech formants
+    /// (2–4 kHz) rather than a near-Nyquist covert channel. Default 16 kHz.
+    pub stego_min_sample_rate_hz: u32,
     /// Fraction of total energy in the high band to flag as steganography.
     pub stego_energy_fraction: f32,
     /// Fraction of a window's energy held by a single high-band bin that
@@ -167,6 +172,7 @@ impl Default for SpectralConfig {
             subliminal_cutoff_hz: 20.0,
             subliminal_energy_fraction: 0.01,
             stego_high_band_hz: 2000.0,
+            stego_min_sample_rate_hz: 16_000,
             stego_energy_fraction: 0.05,
             stego_peak_fraction: 0.02,
             stego_hop_min_bins: 3,
@@ -256,6 +262,18 @@ fn hann_window(fft_size: usize) -> Vec<f32> {
         .collect()
 }
 
+fn high_band_start_hz(sample_rate: u32, config: &SpectralConfig) -> Option<f32> {
+    let nyquist = sample_rate as f32 / 2.0;
+    if sample_rate < config.stego_min_sample_rate_hz
+        || !config.stego_high_band_hz.is_finite()
+        || config.stego_high_band_hz <= 0.0
+        || nyquist <= config.stego_high_band_hz
+    {
+        return None;
+    }
+    Some(nyquist - config.stego_high_band_hz)
+}
+
 /// Run the windowed Hann FFT pass over `samples`, folding each window's
 /// band energies into `WindowStats`. Returns `None` when no window
 /// produced usable energy.
@@ -274,10 +292,15 @@ fn accumulate_windows(
     let mut planner = RealFftPlanner::<f32>::new();
     let r2c = planner.plan_fft_forward(fft_size);
 
-    let high_band_start_hz = (nyquist - config.stego_high_band_hz).max(0.0);
-    let high_band_start_bin = (high_band_start_hz / bin_hz).ceil() as usize;
+    let high_band_start = high_band_start_hz(sample_rate, config);
+    let high_band_start_bin = high_band_start.map(|hz| (hz / bin_hz).ceil() as usize);
 
-    let mut stats = WindowStats::empty(fft_size, bin_hz, high_band_start_hz, nyquist);
+    let mut stats = WindowStats::empty(
+        fft_size,
+        bin_hz,
+        high_band_start.unwrap_or(nyquist),
+        nyquist,
+    );
 
     let mut input: Vec<f32> = vec![0.0; fft_size];
     let mut spectrum: Vec<Complex<f32>> = r2c.make_output_vec();
@@ -327,7 +350,7 @@ fn fold_window(
     energies: &[f32],
     window_energy: f32,
     bin_hz: f32,
-    high_band_start_bin: usize,
+    high_band_start_bin: Option<usize>,
     config: &SpectralConfig,
 ) {
     stats.total_energy += window_energy;
@@ -347,9 +370,20 @@ fn fold_window(
         *sum += f64::from(*energy);
     }
 
-    let high_energy: f32 = energies[high_band_start_bin.min(energies.len())..]
-        .iter()
-        .sum();
+    if let Some(start_bin) = high_band_start_bin {
+        fold_high_band(stats, energies, window_energy, start_bin, config);
+    }
+}
+
+fn fold_high_band(
+    stats: &mut WindowStats,
+    energies: &[f32],
+    window_energy: f32,
+    start_bin: usize,
+    config: &SpectralConfig,
+) {
+    let band = &energies[start_bin.min(energies.len())..];
+    let high_energy: f32 = band.iter().sum();
     stats.high_band_energy_sum += high_energy;
     if high_energy / window_energy > config.stego_energy_fraction {
         stats.has_stego = true;
@@ -358,7 +392,6 @@ fn fold_window(
     // Narrowband-peak pass: the strongest bin inside the high band. A
     // single-bin tone above `stego_peak_fraction` is a covert-carrier
     // signature even when the aggregate band share stays low.
-    let band = &energies[high_band_start_bin.min(energies.len())..];
     if let Some((peak_offset, &peak_energy)) = band
         .iter()
         .enumerate()
@@ -366,9 +399,7 @@ fn fold_window(
         && peak_energy / window_energy > config.stego_peak_fraction
     {
         stats.narrowband_peak_energy_sum += peak_energy;
-        stats
-            .high_band_peak_bins
-            .push(high_band_start_bin + peak_offset);
+        stats.high_band_peak_bins.push(start_bin + peak_offset);
     }
 }
 

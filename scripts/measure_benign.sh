@@ -48,7 +48,7 @@ for f in "$dir"/*; do
         # shellcheck disable=SC2086 # extra is two words or none
         out=$(SIGIL_REF_MODELS=$models "$bin" --format json perceive --input "$f" --profile "$p" --analyze \
           --transcript-binary "$models/venv/bin/python" \
-          --transcript-args "scripts/reference/whisper-stdin ffmpeg" $extra 2>&1) || { refused "$f" "$p" "$out"; continue; }
+          --transcript-args "scripts/reference/whisper-stdin ffmpeg $models" $extra 2>&1) || { refused "$f" "$p" "$out"; continue; }
         row "$f" "$p" "$out"
       done ;;
   esac

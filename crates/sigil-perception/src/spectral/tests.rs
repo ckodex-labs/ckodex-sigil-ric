@@ -260,6 +260,63 @@ fn broadband_high_frequency_noise_is_not_narrowband() {
     );
 }
 
+#[test]
+fn narrowband_8khz_speech_band_does_not_flag_steganography() {
+    let n = 4000usize; // 0.5 s at 8 kHz (Nyquist = 4 kHz)
+    let samples: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / 8000.0;
+            (2.0 * std::f32::consts::PI * 2800.0 * t).sin()
+                + 0.4 * (2.0 * std::f32::consts::PI * 3400.0 * t).sin()
+        })
+        .collect();
+    let report =
+        analyze_spectrum(&samples, 8000, &SpectralConfig::default(), "nb8k").expect("spectrum");
+    assert!(
+        report.steganography_findings.is_empty(),
+        "8 kHz speech band (2-4 kHz) must not trigger high-band stego: {:?}",
+        report.steganography_findings
+    );
+    assert!((report.dominant_freq_hz - 2800.0).abs() < 40.0);
+
+    let mut sub = sine_wave(5.0, 8000, 0.5);
+    sub.iter_mut().for_each(|s| *s *= 10.0);
+    let sub_report =
+        analyze_spectrum(&sub, 8000, &SpectralConfig::default(), "sub8k").expect("spectrum");
+    assert!(!sub_report.subliminal_findings.is_empty());
+}
+
+#[test]
+fn stego_min_sample_rate_and_invalid_band_bounds() {
+    let samples: Vec<f32> = sine_wave(7000.0, 16000, 0.1)
+        .into_iter()
+        .map(|s| s * 5.0)
+        .collect();
+    assert!(
+        !analyze_spectrum(&samples, 16000, &SpectralConfig::default(), "wb16k")
+            .expect("spectrum")
+            .steganography_findings
+            .is_empty()
+    );
+    for cfg in [
+        SpectralConfig {
+            stego_min_sample_rate_hz: 22_050,
+            ..SpectralConfig::default()
+        },
+        SpectralConfig {
+            stego_high_band_hz: 8000.0,
+            ..SpectralConfig::default()
+        },
+        SpectralConfig {
+            stego_high_band_hz: 0.0,
+            ..SpectralConfig::default()
+        },
+    ] {
+        let rep = analyze_spectrum(&samples, 16000, &cfg, "skip").expect("spectrum");
+        assert!(rep.steganography_findings.is_empty());
+    }
+}
+
 mod downmix_tests {
     use super::super::downmix::*;
 
