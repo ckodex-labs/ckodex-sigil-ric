@@ -8,6 +8,34 @@ it implements; `docs/RIC-SPEC.md` §10 has the specification's own changelog.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-01
+
+Security, delegation confinement, and crash-safety hardening pass audited
+across Waves 1–4.
+
+### Changed & Fixed
+
+- **`sigil-core` & `sigil-s`:** Preserved kernel `Deny` verdicts and flag
+  reasons monotonically; tightened capability coverage (`matches_path`,
+  `matches_execute`, `matches_network`, `matches_generic`), delegation
+  chain and `revocation_epoch` validation, and `RevocationRegistry` cycle
+  bounds; enforced `sha384` receipt digests and added single-parse
+  `key_id` signature verification.
+- **`sigil-mcp` & `sigil-multimodal`:** Enforced monotonic `Strict`-mode
+  verdicts, fail-closed `deliver_within_budget`, strict JSON/XML schema and
+  UTF-8 name checks (`xml_schema`), pre-state evidence persistence, and
+  monotonic cross-modal / `Facts`-channel verdict composition.
+- **`sigil-perception`, `sigil-sigstore`, `sigil-vt` & `zig/tiktoken`:**
+  Bounded PNG/PDF/WAV/VLM decoding and `pinned` tool execution, hardened
+  TUF/Fulcio/Rekor/SCT verification and duplicate-OID rejection, tightened
+  VT/terminal escape handling, and aligned Zig `gpt2`/`cl100k`/`o200k`
+  pre-tokenization and C FFI bounds.
+- **`sigil-cli`:** Enforced descriptor-confined `O_NOFOLLOW` lock/tx
+  directories, persistent sentinel-stored `dest_id` across remounts, a
+  shared 40-hop symlink-DAG expansion budget, fail-closed raw-byte tx
+  marker scanning, transactional keygen rollback/recovery, and
+  `sigil keygen --recover-only`.
+
 ## [0.4.0] - 2026-11-24
 
 Representation integrity for pixels, sound and vectors (mission RIC-MM-001).
@@ -119,7 +147,8 @@ RIC v0.2 recursive delegation leases and security hardening. See the
 The representation integrity engine. See the
 [release notes](https://github.com/ckodex-labs/ckodex-sigil-ric/releases/tag/v0.3.1).
 
-[Unreleased]: https://github.com/ckodex-labs/ckodex-sigil-ric/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/ckodex-labs/ckodex-sigil-ric/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/ckodex-labs/ckodex-sigil-ric/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ckodex-labs/ckodex-sigil-ric/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/ckodex-labs/ckodex-sigil-ric/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/ckodex-labs/ckodex-sigil-ric/releases/tag/v0.3.1
