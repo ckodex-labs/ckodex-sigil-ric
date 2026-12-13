@@ -29,6 +29,24 @@ pub async fn buf(client: &Query) -> Result<()> {
     Ok(())
 }
 
+/// buf breaking check in crates/sigil-grpc/proto against a git ref/target.
+/// Opt-in stage once proto v1 freezes.
+pub async fn buf_breaking(client: &Query, against: &str) -> Result<()> {
+    client
+        .container()
+        .from(BUF_IMAGE)
+        .with_mounted_directory("/src", source(client))
+        .with_workdir("/src/crates/sigil-grpc/proto")
+        .with_exec(vec![
+            "breaking".to_string(),
+            "--against".to_string(),
+            against.to_string(),
+        ])
+        .sync()
+        .await?;
+    Ok(())
+}
+
 /// cargo fmt --all -- --check
 pub async fn fmt(client: &Query) -> Result<()> {
     rust(client, MSRV)
@@ -65,12 +83,14 @@ pub async fn clippy(client: &Query) -> Result<()> {
     Ok(())
 }
 
-/// Coverage gate: llvm-cov ≥80% lines, export lcov.info to ./ci-out/.
+/// Coverage gate: nextest + llvm-cov ≥80% lines in one pass, export lcov.info to ./ci-out/.
 pub async fn coverage(client: &Query) -> Result<()> {
     let ctr = with_ref_assets(client, rust(client, MSRV))
         .with_exec(sh(LLVM_COV_INSTALL))
-        .with_exec(sh("mkdir -p /out && cargo llvm-cov --workspace --lcov \
-             --output-path /out/lcov.info --fail-under-lines 80"));
+        .with_exec(sh(
+            "mkdir -p /out && cargo llvm-cov nextest --workspace --lcov \
+             --output-path /out/lcov.info --fail-under-lines 80",
+        ));
     ctr.file("/out/lcov.info")
         .export("ci-out/lcov.info")
         .await?;
@@ -172,6 +192,20 @@ pub async fn bench_nightly(client: &Query) -> Result<()> {
              --markdown-out /out/staged-rollout.md \
              --json-out /out/staged-rollout.json"));
     ctr.directory("/out").export("ci-out/nightly").await?;
+    Ok(())
+}
+
+/// Adaptive red-team, hostile-parser, hostile-VT, hostile-session, and gRPC
+/// load-resilience suite (Wave 3.4 nightly lane).
+pub async fn red_team(client: &Query) -> Result<()> {
+    rust(client, MSRV)
+        .with_exec(sh("cargo test -p sigil-core --test red_team_adaptive && \
+             cargo test -p sigil-perception --test hostile_parsers && \
+             cargo test -p sigil-vt --test hostile_vt && \
+             cargo test -p sigil-session --test hostile_session && \
+             cargo test -p sigil-grpc --test grpc_load_resilience"))
+        .sync()
+        .await?;
     Ok(())
 }
 

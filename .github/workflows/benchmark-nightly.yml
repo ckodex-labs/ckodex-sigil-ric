@@ -13,9 +13,13 @@ concurrency:
   group: benchmark-nightly
   cancel-in-progress: false
 
-# Thin runner — the trend pipeline lives in the Dagger driver
-# (ci/src/stages.rs::bench_nightly). Reproduce locally:
+# Thin runner — the trend and red-team pipelines live in the Dagger driver
+# (ci/src/stages.rs::bench_nightly, red_team). Reproduce locally:
 #   dagger run cargo run --manifest-path ci/Cargo.toml -- bench-nightly
+#   dagger run cargo run --manifest-path ci/Cargo.toml -- red-team
+
+env:
+  DAGGER_DRIVER: cargo run --release --manifest-path ci/Cargo.toml --
 
 jobs:
   stress-benchmark:
@@ -65,3 +69,32 @@ jobs:
           name: benchmark-stress-${{ github.run_id }}
           path: ci-out/nightly/
           if-no-files-found: error
+
+  red-team-nightly:
+    name: Adaptive red-team + hostile-parser suite
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (CI driver only)
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-23
+        with:
+          toolchain: stable
+
+      - name: Cache CI driver build
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ci
+
+      - name: Red-team + hostile-parser lane
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
+        with:
+          version: "0.21.12"
+          verb: run
+          cloud-token: ${{ secrets.DAGGER_CLOUD_TOKEN }}
+          args: ${{ env.DAGGER_DRIVER }} red-team

@@ -17,12 +17,14 @@ const STAGES: &[&str] = &[
     "contracts",
     "deny",
     "buf",
+    "buf-breaking",
     "test",
     "clippy",
     "coverage",
     "zig-build",
     "bench",
     "bench-nightly",
+    "red-team",
     "bindings",
     "conformance",
     "reports",
@@ -34,16 +36,17 @@ const STAGES: &[&str] = &[
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let stage = args.first().cloned().unwrap_or_else(|| "all".into());
-    let preset = args.get(1).cloned().unwrap_or_else(|| "small".into());
+    let arg = args.get(1).cloned();
 
     connect(move |client| async move {
         match stage.as_str() {
             // The full verify lane, concurrent within one engine session.
             // contracts/fmt/zig-build never touch the cargo target lock, so
-            // they overlap the compile-bound lanes; clippy→test serialize on
-            // /src/target inside one chain; coverage builds instrumented into
-            // its own target dir; reports' cargo run waits on the lock when
-            // needed. join! (not try_join!) — a failing lane must not cancel
+            // they overlap the compile-bound lanes; coverage runs nextest +
+            // llvm-cov in one pass (into target/llvm-cov-target), avoiding a
+            // redundant `cargo test --workspace` pass; clippy and reports'
+            // cargo run share /src/target via cargo's target lock.
+            // join! (not try_join!) — a failing lane must not cancel
             // siblings, so every lane's exports still land in ci-out.
             "all" => {
                 // Pre-unpack the shared registry serially: concurrent cargo
@@ -54,15 +57,11 @@ async fn main() -> Result<()> {
                     .with_exec(base::sh("cargo fetch"))
                     .sync()
                     .await?;
-                let compile = async {
-                    stages::clippy(&client).await?;
-                    stages::test(&client).await
-                };
-                let (contracts_r, fmt_r, zig_r, compile_r, coverage_r, reports_r) = tokio::join!(
+                let (contracts_r, fmt_r, zig_r, clippy_r, coverage_r, reports_r) = tokio::join!(
                     stages::contracts(&client),
                     stages::fmt(&client),
                     stages::zig_build(&client),
-                    compile,
+                    stages::clippy(&client),
                     stages::coverage(&client),
                     stages::reports(&client),
                 );
@@ -70,7 +69,7 @@ async fn main() -> Result<()> {
                     ("contracts", contracts_r),
                     ("fmt", fmt_r),
                     ("zig-build", zig_r),
-                    ("clippy+test", compile_r),
+                    ("clippy", clippy_r),
                     ("coverage", coverage_r),
                     ("reports", reports_r),
                 ]
@@ -84,6 +83,10 @@ async fn main() -> Result<()> {
             "fmt" => stages::fmt(&client).await?,
             "deny" => stages::deny(&client).await?,
             "buf" => stages::buf(&client).await?,
+            "buf-breaking" => {
+                let against = arg.unwrap_or_else(default_buf_against);
+                stages::buf_breaking(&client, &against).await?;
+            }
             "release" => stages::release(&client, &source_date_epoch()?).await?,
             "sbom" => stages::sbom(&client, &workspace_version()?).await?,
             "contracts" => stages::contracts(&client).await?,
@@ -91,8 +94,12 @@ async fn main() -> Result<()> {
             "clippy" => stages::clippy(&client).await?,
             "coverage" => stages::coverage(&client).await?,
             "zig-build" => stages::zig_build(&client).await?,
-            "bench" => stages::bench(&client, &preset).await?,
+            "bench" => {
+                let preset = arg.unwrap_or_else(|| "small".into());
+                stages::bench(&client, &preset).await?;
+            }
             "bench-nightly" => stages::bench_nightly(&client).await?,
+            "red-team" => stages::red_team(&client).await?,
             "bindings" => stages::bindings(&client).await?,
             "conformance" => stages::conformance(&client).await?,
             "reports" => stages::reports(&client).await?,
@@ -134,4 +141,19 @@ fn workspace_version() -> Result<String> {
         })
         .map(str::to_string)
         .ok_or_else(|| eyre!("no version in Cargo.toml"))
+}
+
+/// Default `--against` target for `buf-breaking` when no CLI argument is given.
+/// Uses `BUF_AGAINST` if set, otherwise the repository's `main` branch proto dir.
+fn default_buf_against() -> String {
+    if let Ok(against) = std::env::var("BUF_AGAINST") {
+        if !against.trim().is_empty() {
+            return against;
+        }
+    }
+    let repo = std::env::var("GITHUB_REPOSITORY")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "ckodex-labs/ckodex-sigil-ric".to_string());
+    format!("https://github.com/{repo}.git#branch=main,subdir=crates/sigil-grpc/proto")
 }
