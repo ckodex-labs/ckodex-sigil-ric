@@ -85,8 +85,8 @@ receipts, or alter the binary at runtime.
 | AML.M0013 Code Signing | ECDSA P-384 receipts, Sigstore keyless, attestation chain |
 | AML.M0024 AI Telemetry Logging | `--evidence-log` JSONL, `telemetry` command, `slow_rate_injection` correlation |
 | AML.M0029 Human In-the-Loop for AI Agent Actions | `Flag` = admit-with-evidence posture: flagged content gets human review rather than a silent block |
-| AML.M0030 Restrict AI Agent Tool Invocation on Untrusted Data | `sigil-mcp` inspects tool responses only via `McpSession::inspect_response`; pre-invocation tool-call argument validation and tool-definition pinning are planned in Wave 3, not yet implemented |
-| AML.M0033 Input/Output Validation for AI Agent Components | `sigil-mcp` inspects tool outputs via `McpSession::inspect_response` + derived-channel rescanning; pre-invocation tool-call argument validation and tool-definition pinning are planned in Wave 3, not yet implemented |
+| AML.M0030 Restrict AI Agent Tool Invocation on Untrusted Data | `sigil-mcp` gate — `McpSession::register_tool` pins canonical tool definitions (denying poisoned descriptions and rug-pull drift), `McpSession::inspect_tool_call` inspects tool-call arguments and monotonic `TaintLabel`s before invocation, and `McpSession::inspect_response` inspects tool outputs (`crates/sigil-mcp/tests/tool_governance.rs`) |
+| AML.M0033 Input/Output Validation for AI Agent Components | `sigil-mcp` `McpSession::inspect_tool_call` (JSON schema + string-leaf scan before invocation) and `McpSession::inspect_response` + derived-channel rescanning (`crates/sigil-mcp/tests/tool_governance.rs`, `crates/sigil-mcp/tests/gate.rs`) |
 
 Emitted per-scan in JSON as `mitigations` (union over fired detectors)
 alongside `techniques`.
