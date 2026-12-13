@@ -66,6 +66,11 @@ pub fn envelope_create_command(
         receipt,
         payload,
         signature: None,
+        signing_version: 1,
+        envelope_nonce: None,
+        audience: None,
+        not_before: None,
+        expires_at: None,
     };
     if let Some(signer) = signer {
         sign_envelope(&mut envelope, signer);
