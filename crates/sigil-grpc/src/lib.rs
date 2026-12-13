@@ -4,9 +4,11 @@
 //! types and back, and maps domain errors to gRPC status codes. Validation,
 //! signing and verification live in `sigil-session`.
 //!
-//! The service is a signing endpoint with no caller authentication yet, so
-//! the server refuses to listen on anything but a loopback address.
+//! The service validates callers via [`ListenPolicy::MutualTls`] and
+//! [`PeerAuthzPolicy`] when bound beyond loopback, and refuses non-loopback
+//! plaintext binds by default.
 
+pub mod authz;
 pub mod convert;
 pub mod server;
 pub mod service;
@@ -17,9 +19,13 @@ pub mod proto {
     tonic::include_proto!("sigil.session.v1");
 }
 
+pub use authz::{
+    AuthzError, PeerAuthzPolicy, PeerIdentity, PeerPermissions, RpcOperation,
+    peer_identity_from_request,
+};
 pub use server::{
     DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION, DEFAULT_MAX_CONCURRENT_STREAMS,
-    DEFAULT_REQUEST_TIMEOUT, MAX_MESSAGE_BYTES, ServeError, ServerConfig, ensure_loopback, serve,
-    serve_with_config, serve_with_shutdown,
+    DEFAULT_REQUEST_TIMEOUT, ListenPolicy, MAX_MESSAGE_BYTES, MtlsConfig, ServeError, ServerConfig,
+    ensure_loopback, serve, serve_with_config, serve_with_shutdown, validate_listen_policy,
 };
 pub use service::{Clock, DEFAULT_IDEMPOTENCY_CAPACITY, SessionEvidence};

@@ -1,0 +1,339 @@
+{
+  "issued_at_unix": 1700000000,
+  "predicate_type": "https://sigil.dev/session/receipt/v2",
+  "schema_version": 2,
+  "signing_domain": "sigil-session-receipt-v2",
+  "signing_key_seed_byte": 7,
+  "vectors": [
+    {
+      "artifact_utf8": "golden session artifact v2",
+      "dsse_envelope": {
+        "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYXJ0aWZhY3RfZGlnZXN0IjoiMDc0Nzc5NjIzMmY2MDRjYTdkNWY3OGM3OGM5YzQ0MTgyZmZkYjNlZTZkYmQ4MTIwMjg1NDk1NmZkZTIzZmI2MmJhNWEwMjcyZmVmYWE4YzE1YWEwYTUyMThhNmQ3NTY4IiwiYXR0ZW1wdCI6eyJhcnRpZmFjdF9yb2xlIjoib3JpZ2luYWwiLCJhdHRlbXB0X2lkIjoiYXR0ZW1wdC0xIiwiZWZmZWN0aXZlX2lucHV0X2RpZ2VzdCI6ImUxNjlhZWRhMDkxMDM4ODEyNTg5ODMzYTVjOTMzOGQ5NTZlNWM0MDMxOWZhZTk5OTc2ZWM2Y2I3ZWVhOWY2YzY5MDgzZDMwMDc2YWJmNDcwZjAyNDk1N2MyMjNhOTk3MSIsImV2aWRlbmNlX2NsYWltcyI6W3sia2luZCI6ImdhdGV3YXlfb2JzZXJ2ZWQiLCJyZXN1bHRfZGlnZXN0IjpudWxsLCJ0aWVyIjoiYWZmaXJtaW5nIiwidmVyaWZpZXJfaWQiOiJnYXRld2F5LW5vZGUtMSJ9XSwibW9kZWxfaWQiOiJnb2xkZW4tbW9kZWxAMSIsInBhcmVudCI6bnVsbCwicmVwcmVzZW50YXRpb25fcmVjZWlwdF9kaWdlc3QiOm51bGwsInJ1bnRpbWVfaWQiOiJnb2xkZW4tcnVudGltZUAxIiwic2Vzc2lvbl9pZCI6InNlc3Npb24tZ29sZGVuLTEiLCJ0ZW5hbnRfaWQiOiJ0ZW5hbnQtYWxwaGEiLCJ0ZXJtaW5hbF9zdGF0dXMiOiJjb21wbGV0ZWQiLCJ0dXJuX2lkIjoidHVybi0xIn0sImNhbGxlcl9pZGVudGl0eSI6InNwaWZmZTovL3NpZ2lsLmxvY2FsL2dvbGRlbi1nYXRld2F5IiwiZGlnZXN0X2FsZ29yaXRobSI6InNoYTM4NCIsImlzc3VlZF9hdF91bml4IjoxNzAwMDAwMDAwLCJrZXlfaWQiOiIzNWYyZmEzNzMzY2E2ODY2IiwicmVjZWlwdF92ZXJzaW9uIjoyLCJzaWduYXR1cmVfYWxnb3JpdGhtIjoiZWNkc2EtcDM4NC1zaGEzODQiLCJzaWduaW5nX2RvbWFpbiI6InNpZ2lsLXNlc3Npb24tcmVjZWlwdC12MiIsInNwa2lfa2V5X2lkIjoiOTU5YjFlY2ZkZDEwMWMzN2M5NDE2YTUzM2RmMGFmZjllMWRmZWNiNjM4MzY5Yzg1MWZlMTEwNjc4NTYzOWE5MyJ9LCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9zaWdpbC5kZXYvc2Vzc2lvbi9yZWNlaXB0L3YyIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTM4NCI6IjA3NDc3OTYyMzJmNjA0Y2E3ZDVmNzhjNzhjOWM0NDE4MmZmZGIzZWU2ZGJkODEyMDI4NTQ5NTZmZGUyM2ZiNjJiYTVhMDI3MmZlZmFhOGMxNWFhMGE1MjE4YTZkNzU2OCJ9LCJuYW1lIjoic2Vzc2lvbi1hcnRpZmFjdCJ9XX0=",
+        "payloadType": "application/vnd.in-toto+json",
+        "signatures": [
+          {
+            "keyid": "35f2fa3733ca6866",
+            "sig": "9vXp9ZsCpOwtVYyKMh6HEtiD6YUXMhpN7ijX2SLehCWv/xcYpMlYeLtiomJzl7T8f5PBUxn/eu83iuk7ONAjL+xKPMWqNtwXZuuGbhLA/0eUYO2eBp6zm7TnktW0+T/H"
+          }
+        ]
+      },
+      "expected_binding": {
+        "attempt_id": "attempt-1",
+        "session_id": "session-golden-1",
+        "tenant_id": "tenant-alpha",
+        "turn_id": "turn-1"
+      },
+      "expected_disposition": "accept",
+      "expected_reasons": [],
+      "name": "accept",
+      "now_unix": 1700000500,
+      "receipt": {
+        "body": {
+          "artifact_digest": "0747796232f604ca7d5f78c78c9c44182ffdb3ee6dbd81202854956fde23fb62ba5a0272fefaa8c15aa0a5218a6d7568",
+          "attempt": {
+            "artifact_role": "original",
+            "attempt_id": "attempt-1",
+            "effective_input_digest": "e169aeda091038812589833a5c9338d956e5c40319fae99976ec6cb7eea9f6c69083d30076abf470f024957c223a9971",
+            "evidence_claims": [
+              {
+                "kind": "gateway_observed",
+                "result_digest": null,
+                "tier": "affirming",
+                "verifier_id": "gateway-node-1"
+              }
+            ],
+            "model_id": "golden-model@1",
+            "parent": null,
+            "representation_receipt_digest": null,
+            "runtime_id": "golden-runtime@1",
+            "session_id": "session-golden-1",
+            "tenant_id": "tenant-alpha",
+            "terminal_status": "completed",
+            "turn_id": "turn-1"
+          },
+          "caller_identity": "spiffe://sigil.local/golden-gateway",
+          "digest_algorithm": "sha384",
+          "issued_at_unix": 1700000000,
+          "key_id": "35f2fa3733ca6866",
+          "receipt_version": 2,
+          "signature_algorithm": "ecdsa-p384-sha384",
+          "signing_domain": "sigil-session-receipt-v2",
+          "spki_key_id": "959b1ecfdd101c37c9416a533df0aff9e1dfecb638369c851fe1106785639a93"
+        },
+        "signature": {
+          "algorithm": "ecdsa-p384-sha384",
+          "key_id": "35f2fa3733ca6866",
+          "signature": "d4fe06f53e10fac5f5a68d4a7cb502005769ffecaea9bb0ae3113b9821b2350e8bfaf5eb32e63712bcf24965dbef2b82a48888ba772ee8379ff2d043472e820bac56663f2eed0fe442349c56e77a157dd1247d09b953f161c031f3fcfb88c232"
+        }
+      },
+      "trust_snapshot": {
+        "expires_unix": 1700010000,
+        "issued_at_unix": 1700000000,
+        "keys": [
+          {
+            "algorithm": "ecdsa-p384-sha384",
+            "key_id": "35f2fa3733ca6866",
+            "public_key": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEsBv8Si1/4gleZifMXK+avRU9W1Uf5/ba\nYV2p0b/RAejRkehZAsCjTqo6FuZmiAtzBZ9ljE1qblfAlZ3oAQmw+mtWvWPR1XAa\nk9FTIvImehVSZkHGDNB8kSpt9Yqpk9ib\n-----END PUBLIC KEY-----\n",
+            "revocation": "good",
+            "revoked_at_unix": null,
+            "spki_key_id": "959b1ecfdd101c37c9416a533df0aff9e1dfecb638369c851fe1106785639a93",
+            "valid_from_unix": 1699999900,
+            "valid_until_unix": 1700010000
+          }
+        ],
+        "max_age_secs": 3600,
+        "snapshot_id": "snap-golden-v2",
+        "version": 1
+      }
+    },
+    {
+      "artifact_utf8": "golden session artifact v2!",
+      "dsse_envelope": {
+        "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYXJ0aWZhY3RfZGlnZXN0IjoiMDc0Nzc5NjIzMmY2MDRjYTdkNWY3OGM3OGM5YzQ0MTgyZmZkYjNlZTZkYmQ4MTIwMjg1NDk1NmZkZTIzZmI2MmJhNWEwMjcyZmVmYWE4YzE1YWEwYTUyMThhNmQ3NTY4IiwiYXR0ZW1wdCI6eyJhcnRpZmFjdF9yb2xlIjoib3JpZ2luYWwiLCJhdHRlbXB0X2lkIjoiYXR0ZW1wdC0xIiwiZWZmZWN0aXZlX2lucHV0X2RpZ2VzdCI6ImUxNjlhZWRhMDkxMDM4ODEyNTg5ODMzYTVjOTMzOGQ5NTZlNWM0MDMxOWZhZTk5OTc2ZWM2Y2I3ZWVhOWY2YzY5MDgzZDMwMDc2YWJmNDcwZjAyNDk1N2MyMjNhOTk3MSIsImV2aWRlbmNlX2NsYWltcyI6W3sia2luZCI6ImdhdGV3YXlfb2JzZXJ2ZWQiLCJyZXN1bHRfZGlnZXN0IjpudWxsLCJ0aWVyIjoiYWZmaXJtaW5nIiwidmVyaWZpZXJfaWQiOiJnYXRld2F5LW5vZGUtMSJ9XSwibW9kZWxfaWQiOiJnb2xkZW4tbW9kZWxAMSIsInBhcmVudCI6bnVsbCwicmVwcmVzZW50YXRpb25fcmVjZWlwdF9kaWdlc3QiOm51bGwsInJ1bnRpbWVfaWQiOiJnb2xkZW4tcnVudGltZUAxIiwic2Vzc2lvbl9pZCI6InNlc3Npb24tZ29sZGVuLTEiLCJ0ZW5hbnRfaWQiOiJ0ZW5hbnQtYWxwaGEiLCJ0ZXJtaW5hbF9zdGF0dXMiOiJjb21wbGV0ZWQiLCJ0dXJuX2lkIjoidHVybi0xIn0sImNhbGxlcl9pZGVudGl0eSI6InNwaWZmZTovL3NpZ2lsLmxvY2FsL2dvbGRlbi1nYXRld2F5IiwiZGlnZXN0X2FsZ29yaXRobSI6InNoYTM4NCIsImlzc3VlZF9hdF91bml4IjoxNzAwMDAwMDAwLCJrZXlfaWQiOiIzNWYyZmEzNzMzY2E2ODY2IiwicmVjZWlwdF92ZXJzaW9uIjoyLCJzaWduYXR1cmVfYWxnb3JpdGhtIjoiZWNkc2EtcDM4NC1zaGEzODQiLCJzaWduaW5nX2RvbWFpbiI6InNpZ2lsLXNlc3Npb24tcmVjZWlwdC12MiIsInNwa2lfa2V5X2lkIjoiOTU5YjFlY2ZkZDEwMWMzN2M5NDE2YTUzM2RmMGFmZjllMWRmZWNiNjM4MzY5Yzg1MWZlMTEwNjc4NTYzOWE5MyJ9LCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9zaWdpbC5kZXYvc2Vzc2lvbi9yZWNlaXB0L3YyIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTM4NCI6IjA3NDc3OTYyMzJmNjA0Y2E3ZDVmNzhjNzhjOWM0NDE4MmZmZGIzZWU2ZGJkODEyMDI4NTQ5NTZmZGUyM2ZiNjJiYTVhMDI3MmZlZmFhOGMxNWFhMGE1MjE4YTZkNzU2OCJ9LCJuYW1lIjoic2Vzc2lvbi1hcnRpZmFjdCJ9XX0=",
+        "payloadType": "application/vnd.in-toto+json",
+        "signatures": [
+          {
+            "keyid": "35f2fa3733ca6866",
+            "sig": "9vXp9ZsCpOwtVYyKMh6HEtiD6YUXMhpN7ijX2SLehCWv/xcYpMlYeLtiomJzl7T8f5PBUxn/eu83iuk7ONAjL+xKPMWqNtwXZuuGbhLA/0eUYO2eBp6zm7TnktW0+T/H"
+          }
+        ]
+      },
+      "expected_binding": {
+        "attempt_id": "attempt-1",
+        "session_id": "session-golden-1",
+        "tenant_id": "tenant-alpha",
+        "turn_id": "turn-1"
+      },
+      "expected_disposition": "reject",
+      "expected_reasons": [
+        "artifact_mismatch"
+      ],
+      "name": "tampered_artifact",
+      "now_unix": 1700000500,
+      "receipt": {
+        "body": {
+          "artifact_digest": "0747796232f604ca7d5f78c78c9c44182ffdb3ee6dbd81202854956fde23fb62ba5a0272fefaa8c15aa0a5218a6d7568",
+          "attempt": {
+            "artifact_role": "original",
+            "attempt_id": "attempt-1",
+            "effective_input_digest": "e169aeda091038812589833a5c9338d956e5c40319fae99976ec6cb7eea9f6c69083d30076abf470f024957c223a9971",
+            "evidence_claims": [
+              {
+                "kind": "gateway_observed",
+                "result_digest": null,
+                "tier": "affirming",
+                "verifier_id": "gateway-node-1"
+              }
+            ],
+            "model_id": "golden-model@1",
+            "parent": null,
+            "representation_receipt_digest": null,
+            "runtime_id": "golden-runtime@1",
+            "session_id": "session-golden-1",
+            "tenant_id": "tenant-alpha",
+            "terminal_status": "completed",
+            "turn_id": "turn-1"
+          },
+          "caller_identity": "spiffe://sigil.local/golden-gateway",
+          "digest_algorithm": "sha384",
+          "issued_at_unix": 1700000000,
+          "key_id": "35f2fa3733ca6866",
+          "receipt_version": 2,
+          "signature_algorithm": "ecdsa-p384-sha384",
+          "signing_domain": "sigil-session-receipt-v2",
+          "spki_key_id": "959b1ecfdd101c37c9416a533df0aff9e1dfecb638369c851fe1106785639a93"
+        },
+        "signature": {
+          "algorithm": "ecdsa-p384-sha384",
+          "key_id": "35f2fa3733ca6866",
+          "signature": "d4fe06f53e10fac5f5a68d4a7cb502005769ffecaea9bb0ae3113b9821b2350e8bfaf5eb32e63712bcf24965dbef2b82a48888ba772ee8379ff2d043472e820bac56663f2eed0fe442349c56e77a157dd1247d09b953f161c031f3fcfb88c232"
+        }
+      },
+      "trust_snapshot": {
+        "expires_unix": 1700010000,
+        "issued_at_unix": 1700000000,
+        "keys": [
+          {
+            "algorithm": "ecdsa-p384-sha384",
+            "key_id": "35f2fa3733ca6866",
+            "public_key": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEsBv8Si1/4gleZifMXK+avRU9W1Uf5/ba\nYV2p0b/RAejRkehZAsCjTqo6FuZmiAtzBZ9ljE1qblfAlZ3oAQmw+mtWvWPR1XAa\nk9FTIvImehVSZkHGDNB8kSpt9Yqpk9ib\n-----END PUBLIC KEY-----\n",
+            "revocation": "good",
+            "revoked_at_unix": null,
+            "spki_key_id": "959b1ecfdd101c37c9416a533df0aff9e1dfecb638369c851fe1106785639a93",
+            "valid_from_unix": 1699999900,
+            "valid_until_unix": 1700010000
+          }
+        ],
+        "max_age_secs": 3600,
+        "snapshot_id": "snap-golden-v2",
+        "version": 1
+      }
+    },
+    {
+      "artifact_utf8": "golden session artifact v2",
+      "dsse_envelope": {
+        "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYXJ0aWZhY3RfZGlnZXN0IjoiMDc0Nzc5NjIzMmY2MDRjYTdkNWY3OGM3OGM5YzQ0MTgyZmZkYjNlZTZkYmQ4MTIwMjg1NDk1NmZkZTIzZmI2MmJhNWEwMjcyZmVmYWE4YzE1YWEwYTUyMThhNmQ3NTY4IiwiYXR0ZW1wdCI6eyJhcnRpZmFjdF9yb2xlIjoib3JpZ2luYWwiLCJhdHRlbXB0X2lkIjoiYXR0ZW1wdC0xIiwiZWZmZWN0aXZlX2lucHV0X2RpZ2VzdCI6ImUxNjlhZWRhMDkxMDM4ODEyNTg5ODMzYTVjOTMzOGQ5NTZlNWM0MDMxOWZhZTk5OTc2ZWM2Y2I3ZWVhOWY2YzY5MDgzZDMwMDc2YWJmNDcwZjAyNDk1N2MyMjNhOTk3MSIsImV2aWRlbmNlX2NsYWltcyI6W3sia2luZCI6ImdhdGV3YXlfb2JzZXJ2ZWQiLCJyZXN1bHRfZGlnZXN0IjpudWxsLCJ0aWVyIjoiYWZmaXJtaW5nIiwidmVyaWZpZXJfaWQiOiJnYXRld2F5LW5vZGUtMSJ9XSwibW9kZWxfaWQiOiJnb2xkZW4tbW9kZWxAMSIsInBhcmVudCI6bnVsbCwicmVwcmVzZW50YXRpb25fcmVjZWlwdF9kaWdlc3QiOm51bGwsInJ1bnRpbWVfaWQiOiJnb2xkZW4tcnVudGltZUAxIiwic2Vzc2lvbl9pZCI6InNlc3Npb24tZ29sZGVuLTEiLCJ0ZW5hbnRfaWQiOiJ0ZW5hbnQtYWxwaGEiLCJ0ZXJtaW5hbF9zdGF0dXMiOiJjb21wbGV0ZWQiLCJ0dXJuX2lkIjoidHVybi0xIn0sImNhbGxlcl9pZGVudGl0eSI6InNwaWZmZTovL3NpZ2lsLmxvY2FsL2dvbGRlbi1nYXRld2F5IiwiZGlnZXN0X2FsZ29yaXRobSI6InNoYTM4NCIsImlzc3VlZF9hdF91bml4IjoxNzAwMDAwMDAwLCJrZXlfaWQiOiIzNWYyZmEzNzMzY2E2ODY2IiwicmVjZWlwdF92ZXJzaW9uIjoyLCJzaWduYXR1cmVfYWxnb3JpdGhtIjoiZWNkc2EtcDM4NC1zaGEzODQiLCJzaWduaW5nX2RvbWFpbiI6InNpZ2lsLXNlc3Npb24tcmVjZWlwdC12MiIsInNwa2lfa2V5X2lkIjoiOTU5YjFlY2ZkZDEwMWMzN2M5NDE2YTUzM2RmMGFmZjllMWRmZWNiNjM4MzY5Yzg1MWZlMTEwNjc4NTYzOWE5MyJ9LCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9zaWdpbC5kZXYvc2Vzc2lvbi9yZWNlaXB0L3YyIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTM4NCI6IjA3NDc3OTYyMzJmNjA0Y2E3ZDVmNzhjNzhjOWM0NDE4MmZmZGIzZWU2ZGJkODEyMDI4NTQ5NTZmZGUyM2ZiNjJiYTVhMDI3MmZlZmFhOGMxNWFhMGE1MjE4YTZkNzU2OCJ9LCJuYW1lIjoic2Vzc2lvbi1hcnRpZmFjdCJ9XX0=",
+        "payloadType": "application/vnd.in-toto+json",
+        "signatures": [
+          {
+            "keyid": "35f2fa3733ca6866",
+            "sig": "9vXp9ZsCpOwtVYyKMh6HEtiD6YUXMhpN7ijX2SLehCWv/xcYpMlYeLtiomJzl7T8f5PBUxn/eu83iuk7ONAjL+xKPMWqNtwXZuuGbhLA/0eUYO2eBp6zm7TnktW0+T/H"
+          }
+        ]
+      },
+      "expected_binding": {
+        "attempt_id": "attempt-1",
+        "session_id": "session-golden-1",
+        "tenant_id": "tenant-alpha",
+        "turn_id": "turn-1"
+      },
+      "expected_disposition": "reject",
+      "expected_reasons": [
+        "key_revoked"
+      ],
+      "name": "revoked_key",
+      "now_unix": 1700000500,
+      "receipt": {
+        "body": {
+          "artifact_digest": "0747796232f604ca7d5f78c78c9c44182ffdb3ee6dbd81202854956fde23fb62ba5a0272fefaa8c15aa0a5218a6d7568",
+          "attempt": {
+            "artifact_role": "original",
+            "attempt_id": "attempt-1",
+            "effective_input_digest": "e169aeda091038812589833a5c9338d956e5c40319fae99976ec6cb7eea9f6c69083d30076abf470f024957c223a9971",
+            "evidence_claims": [
+              {
+                "kind": "gateway_observed",
+                "result_digest": null,
+                "tier": "affirming",
+                "verifier_id": "gateway-node-1"
+              }
+            ],
+            "model_id": "golden-model@1",
+            "parent": null,
+            "representation_receipt_digest": null,
+            "runtime_id": "golden-runtime@1",
+            "session_id": "session-golden-1",
+            "tenant_id": "tenant-alpha",
+            "terminal_status": "completed",
+            "turn_id": "turn-1"
+          },
+          "caller_identity": "spiffe://sigil.local/golden-gateway",
+          "digest_algorithm": "sha384",
+          "issued_at_unix": 1700000000,
+          "key_id": "35f2fa3733ca6866",
+          "receipt_version": 2,
+          "signature_algorithm": "ecdsa-p384-sha384",
+          "signing_domain": "sigil-session-receipt-v2",
+          "spki_key_id": "959b1ecfdd101c37c9416a533df0aff9e1dfecb638369c851fe1106785639a93"
+        },
+        "signature": {
+          "algorithm": "ecdsa-p384-sha384",
+          "key_id": "35f2fa3733ca6866",
+          "signature": "d4fe06f53e10fac5f5a68d4a7cb502005769ffecaea9bb0ae3113b9821b2350e8bfaf5eb32e63712bcf24965dbef2b82a48888ba772ee8379ff2d043472e820bac56663f2eed0fe442349c56e77a157dd1247d09b953f161c031f3fcfb88c232"
+        }
+      },
+      "trust_snapshot": {
+        "expires_unix": 1700010000,
+        "issued_at_unix": 1700000000,
+        "keys": [
+          {
+            "algorithm": "ecdsa-p384-sha384",
+            "key_id": "35f2fa3733ca6866",
+            "public_key": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEsBv8Si1/4gleZifMXK+avRU9W1Uf5/ba\nYV2p0b/RAejRkehZAsCjTqo6FuZmiAtzBZ9ljE1qblfAlZ3oAQmw+mtWvWPR1XAa\nk9FTIvImehVSZkHGDNB8kSpt9Yqpk9ib\n-----END PUBLIC KEY-----\n",
+            "revocation": "revoked",
+            "revoked_at_unix": 1700000100,
+            "spki_key_id": "959b1ecfdd101c37c9416a533df0aff9e1dfecb638369c851fe1106785639a93",
+            "valid_from_unix": 1699999900,
+            "valid_until_unix": 1700010000
+          }
+        ],
+        "max_age_secs": 3600,
+        "snapshot_id": "snap-golden-v2",
+        "version": 1
+      }
+    },
+    {
+      "artifact_utf8": "golden session artifact v2",
+      "dsse_envelope": {
+        "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYXJ0aWZhY3RfZGlnZXN0IjoiMDc0Nzc5NjIzMmY2MDRjYTdkNWY3OGM3OGM5YzQ0MTgyZmZkYjNlZTZkYmQ4MTIwMjg1NDk1NmZkZTIzZmI2MmJhNWEwMjcyZmVmYWE4YzE1YWEwYTUyMThhNmQ3NTY4IiwiYXR0ZW1wdCI6eyJhcnRpZmFjdF9yb2xlIjoib3JpZ2luYWwiLCJhdHRlbXB0X2lkIjoiYXR0ZW1wdC0xIiwiZWZmZWN0aXZlX2lucHV0X2RpZ2VzdCI6ImUxNjlhZWRhMDkxMDM4ODEyNTg5ODMzYTVjOTMzOGQ5NTZlNWM0MDMxOWZhZTk5OTc2ZWM2Y2I3ZWVhOWY2YzY5MDgzZDMwMDc2YWJmNDcwZjAyNDk1N2MyMjNhOTk3MSIsImV2aWRlbmNlX2NsYWltcyI6W3sia2luZCI6ImdhdGV3YXlfb2JzZXJ2ZWQiLCJyZXN1bHRfZGlnZXN0IjpudWxsLCJ0aWVyIjoiYWZmaXJtaW5nIiwidmVyaWZpZXJfaWQiOiJnYXRld2F5LW5vZGUtMSJ9XSwibW9kZWxfaWQiOiJnb2xkZW4tbW9kZWxAMSIsInBhcmVudCI6bnVsbCwicmVwcmVzZW50YXRpb25fcmVjZWlwdF9kaWdlc3QiOm51bGwsInJ1bnRpbWVfaWQiOiJnb2xkZW4tcnVudGltZUAxIiwic2Vzc2lvbl9pZCI6InNlc3Npb24tZ29sZGVuLTEiLCJ0ZW5hbnRfaWQiOiJ0ZW5hbnQtYWxwaGEiLCJ0ZXJtaW5hbF9zdGF0dXMiOiJjb21wbGV0ZWQiLCJ0dXJuX2lkIjoidHVybi0xIn0sImNhbGxlcl9pZGVudGl0eSI6InNwaWZmZTovL3NpZ2lsLmxvY2FsL2dvbGRlbi1nYXRld2F5IiwiZGlnZXN0X2FsZ29yaXRobSI6InNoYTM4NCIsImlzc3VlZF9hdF91bml4IjoxNzAwMDAwMDAwLCJrZXlfaWQiOiIzNWYyZmEzNzMzY2E2ODY2IiwicmVjZWlwdF92ZXJzaW9uIjoyLCJzaWduYXR1cmVfYWxnb3JpdGhtIjoiZWNkc2EtcDM4NC1zaGEzODQiLCJzaWduaW5nX2RvbWFpbiI6InNpZ2lsLXNlc3Npb24tcmVjZWlwdC12MiIsInNwa2lfa2V5X2lkIjoiOTU5YjFlY2ZkZDEwMWMzN2M5NDE2YTUzM2RmMGFmZjllMWRmZWNiNjM4MzY5Yzg1MWZlMTEwNjc4NTYzOWE5MyJ9LCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9zaWdpbC5kZXYvc2Vzc2lvbi9yZWNlaXB0L3YyIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTM4NCI6IjA3NDc3OTYyMzJmNjA0Y2E3ZDVmNzhjNzhjOWM0NDE4MmZmZGIzZWU2ZGJkODEyMDI4NTQ5NTZmZGUyM2ZiNjJiYTVhMDI3MmZlZmFhOGMxNWFhMGE1MjE4YTZkNzU2OCJ9LCJuYW1lIjoic2Vzc2lvbi1hcnRpZmFjdCJ9XX0=",
+        "payloadType": "application/vnd.in-toto+json",
+        "signatures": [
+          {
+            "keyid": "35f2fa3733ca6866",
+            "sig": "9vXp9ZsCpOwtVYyKMh6HEtiD6YUXMhpN7ijX2SLehCWv/xcYpMlYeLtiomJzl7T8f5PBUxn/eu83iuk7ONAjL+xKPMWqNtwXZuuGbhLA/0eUYO2eBp6zm7TnktW0+T/H"
+          }
+        ]
+      },
+      "expected_binding": {
+        "attempt_id": "attempt-1",
+        "session_id": "session-golden-1",
+        "tenant_id": "tenant-alpha",
+        "turn_id": "turn-1"
+      },
+      "expected_disposition": "reject",
+      "expected_reasons": [
+        "trust_not_current"
+      ],
+      "name": "stale_snapshot",
+      "now_unix": 1700003601,
+      "receipt": {
+        "body": {
+          "artifact_digest": "0747796232f604ca7d5f78c78c9c44182ffdb3ee6dbd81202854956fde23fb62ba5a0272fefaa8c15aa0a5218a6d7568",
+          "attempt": {
+            "artifact_role": "original",
+            "attempt_id": "attempt-1",
+            "effective_input_digest": "e169aeda091038812589833a5c9338d956e5c40319fae99976ec6cb7eea9f6c69083d30076abf470f024957c223a9971",
+            "evidence_claims": [
+              {
+                "kind": "gateway_observed",
+                "result_digest": null,
+                "tier": "affirming",
+                "verifier_id": "gateway-node-1"
+              }
+            ],
+            "model_id": "golden-model@1",
+            "parent": null,
+            "representation_receipt_digest": null,
+            "runtime_id": "golden-runtime@1",
+            "session_id": "session-golden-1",
+            "tenant_id": "tenant-alpha",
+            "terminal_status": "completed",
+            "turn_id": "turn-1"
+          },
+          "caller_identity": "spiffe://sigil.local/golden-gateway",
+          "digest_algorithm": "sha384",
+          "issued_at_unix": 1700000000,
+          "key_id": "35f2fa3733ca6866",
+          "receipt_version": 2,
+          "signature_algorithm": "ecdsa-p384-sha384",
+          "signing_domain": "sigil-session-receipt-v2",
+          "spki_key_id": "959b1ecfdd101c37c9416a533df0aff9e1dfecb638369c851fe1106785639a93"
+        },
+        "signature": {
+          "algorithm": "ecdsa-p384-sha384",
+          "key_id": "35f2fa3733ca6866",
+          "signature": "d4fe06f53e10fac5f5a68d4a7cb502005769ffecaea9bb0ae3113b9821b2350e8bfaf5eb32e63712bcf24965dbef2b82a48888ba772ee8379ff2d043472e820bac56663f2eed0fe442349c56e77a157dd1247d09b953f161c031f3fcfb88c232"
+        }
+      },
+      "trust_snapshot": {
+        "expires_unix": 1700010000,
+        "issued_at_unix": 1700000000,
+        "keys": [
+          {
+            "algorithm": "ecdsa-p384-sha384",
+            "key_id": "35f2fa3733ca6866",
+            "public_key": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEsBv8Si1/4gleZifMXK+avRU9W1Uf5/ba\nYV2p0b/RAejRkehZAsCjTqo6FuZmiAtzBZ9ljE1qblfAlZ3oAQmw+mtWvWPR1XAa\nk9FTIvImehVSZkHGDNB8kSpt9Yqpk9ib\n-----END PUBLIC KEY-----\n",
+            "revocation": "good",
+            "revoked_at_unix": null,
+            "spki_key_id": "959b1ecfdd101c37c9416a533df0aff9e1dfecb638369c851fe1106785639a93",
+            "valid_from_unix": 1699999900,
+            "valid_until_unix": 1700010000
+          }
+        ],
+        "max_age_secs": 3600,
+        "snapshot_id": "snap-golden-v2",
+        "version": 1
+      }
+    }
+  ]
+}

@@ -11,7 +11,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::TcpListenerStream;
-use tonic::transport::Server;
+use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
 use tonic_health::ServingStatus;
 use tonic_health::server::HealthReporter;
 use tower::limit::ConcurrencyLimitLayer;
@@ -25,6 +25,23 @@ pub const DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION: usize = 8;
 /// Default HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` per connection.
 pub const DEFAULT_MAX_CONCURRENT_STREAMS: u32 = 64;
 
+/// Static-CA mutual TLS material for non-loopback or authenticated binds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MtlsConfig {
+    pub server_cert_pem: Vec<u8>,
+    pub server_key_pem: Vec<u8>,
+    pub client_ca_pem: Vec<u8>,
+}
+
+/// Listener security policy. Non-loopback binds MUST fail closed unless
+/// [`ListenPolicy::MutualTls`] is configured.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ListenPolicy {
+    #[default]
+    LoopbackPlaintext,
+    MutualTls(MtlsConfig),
+}
+
 /// Day-2 transport and concurrency limits for [`serve_with_config`].
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -34,6 +51,7 @@ pub struct ServerConfig {
     pub global_concurrency_limit: usize,
     pub nodelay: bool,
     pub health_poll_interval: Duration,
+    pub listen_policy: ListenPolicy,
 }
 
 impl Default for ServerConfig {
@@ -46,6 +64,7 @@ impl Default for ServerConfig {
             global_concurrency_limit: cores.max(4),
             nodelay: true,
             health_poll_interval: Duration::from_secs(1),
+            listen_policy: ListenPolicy::LoopbackPlaintext,
         }
     }
 }
@@ -53,11 +72,10 @@ impl Default for ServerConfig {
 /// Why the server did not start or stopped.
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
-    #[error(
-        "refusing to listen on {0}: the service signs on request and has no caller \
-         authentication yet, so it binds to loopback only"
-    )]
+    #[error("refusing to listen on {0}: non-loopback binds require ListenPolicy::MutualTls")]
     NotLoopback(SocketAddr),
+    #[error("invalid mTLS configuration: {0}")]
+    InvalidTlsConfig(&'static str),
     #[error("listener: {0}")]
     Io(#[from] std::io::Error),
     #[error("transport: {0}")]
@@ -74,6 +92,34 @@ pub fn ensure_loopback(address: SocketAddr) -> Result<(), ServeError> {
     } else {
         Err(ServeError::NotLoopback(address))
     }
+}
+
+/// Validate `address` against `policy` (fail closed for non-loopback
+/// plaintext or incomplete mTLS configuration).
+///
+/// # Errors
+/// Returns [`ServeError::NotLoopback`] or [`ServeError::InvalidTlsConfig`].
+pub fn validate_listen_policy(
+    address: SocketAddr,
+    policy: &ListenPolicy,
+) -> Result<(), ServeError> {
+    match policy {
+        ListenPolicy::LoopbackPlaintext => ensure_loopback(address),
+        ListenPolicy::MutualTls(mtls) => validate_mtls(mtls),
+    }
+}
+
+fn validate_mtls(mtls: &MtlsConfig) -> Result<(), ServeError> {
+    if mtls.server_cert_pem.is_empty() {
+        return Err(ServeError::InvalidTlsConfig("server_cert_pem is empty"));
+    }
+    if mtls.server_key_pem.is_empty() {
+        return Err(ServeError::InvalidTlsConfig("server_key_pem is empty"));
+    }
+    if mtls.client_ca_pem.is_empty() {
+        return Err(ServeError::InvalidTlsConfig("client_ca_pem is empty"));
+    }
+    Ok(())
 }
 
 /// Serve `service` on an already bound `listener` until the transport stops.
@@ -108,7 +154,7 @@ where
 /// Serve `service` with explicit [`ServerConfig`] and graceful `shutdown`.
 ///
 /// # Errors
-/// Returns [`ServeError`] if the listener is not loopback or the transport fails.
+/// Returns [`ServeError`] if the listen policy is violated or the transport fails.
 pub async fn serve_with_config<F>(
     listener: TcpListener,
     service: SessionEvidence,
@@ -118,8 +164,9 @@ pub async fn serve_with_config<F>(
 where
     F: Future<Output = ()> + Send,
 {
-    ensure_loopback(listener.local_addr()?)?;
+    validate_listen_policy(listener.local_addr()?, &config.listen_policy)?;
     let (health_reporter, health_service) = tonic_health::server::health_reporter();
+    let reload_rx = service.subscribe_trust_reload();
     let initial_healthy = service.is_healthy_at(service.now_unix());
     set_health_status(&health_reporter, initial_healthy).await;
     let (stop_tx, stop_rx) = watch::channel(false);
@@ -127,16 +174,11 @@ where
         health_reporter.clone(),
         service.clone(),
         config.health_poll_interval,
+        reload_rx,
         stop_rx,
+        initial_healthy,
     ));
-    let nodelay = config.nodelay;
-    let incoming = TcpListenerStream::new(listener).map(move |res| {
-        res.inspect(|stream| {
-            if nodelay {
-                let _ = stream.set_nodelay(true);
-            }
-        })
-    });
+    let incoming = incoming_stream(listener, config.nodelay);
     let endpoint = SessionEvidenceServiceServer::new(service)
         .max_decoding_message_size(MAX_MESSAGE_BYTES)
         .max_encoding_message_size(MAX_MESSAGE_BYTES);
@@ -145,12 +187,8 @@ where
         set_health_status(&health_reporter, false).await;
         let _ = stop_tx.send(true);
     };
-    let result = Server::builder()
-        .tcp_nodelay(config.nodelay)
-        .concurrency_limit_per_connection(config.concurrency_limit_per_connection)
-        .load_shed(true)
-        .timeout(config.request_timeout)
-        .max_concurrent_streams(Some(config.max_concurrent_streams))
+    let builder = configure_server(&config)?;
+    let result = builder
         .layer(ConcurrencyLimitLayer::new(config.global_concurrency_limit))
         .add_service(health_service)
         .add_service(endpoint)
@@ -159,6 +197,40 @@ where
     monitor.abort();
     result?;
     Ok(())
+}
+
+fn incoming_stream(
+    listener: TcpListener,
+    nodelay: bool,
+) -> impl tokio_stream::Stream<Item = std::io::Result<tokio::net::TcpStream>> {
+    TcpListenerStream::new(listener).map(move |res| {
+        res.inspect(|stream| {
+            if nodelay {
+                let _ = stream.set_nodelay(true);
+            }
+        })
+    })
+}
+
+fn configure_server(config: &ServerConfig) -> Result<Server, ServeError> {
+    let builder = Server::builder()
+        .tcp_nodelay(config.nodelay)
+        .concurrency_limit_per_connection(config.concurrency_limit_per_connection)
+        .load_shed(true)
+        .timeout(config.request_timeout)
+        .max_concurrent_streams(Some(config.max_concurrent_streams));
+    match &config.listen_policy {
+        ListenPolicy::LoopbackPlaintext => Ok(builder),
+        ListenPolicy::MutualTls(mtls) => {
+            let tls = ServerTlsConfig::new()
+                .identity(Identity::from_pem(
+                    &mtls.server_cert_pem,
+                    &mtls.server_key_pem,
+                ))
+                .client_ca_root(Certificate::from_pem(&mtls.client_ca_pem));
+            Ok(builder.tls_config(tls)?)
+        }
+    }
 }
 
 async fn set_health_status(reporter: &HealthReporter, serving: bool) {
@@ -180,21 +252,29 @@ async fn monitor_health(
     reporter: HealthReporter,
     service: SessionEvidence,
     poll_interval: Duration,
+    mut reload_rx: watch::Receiver<u64>,
     mut stop_rx: watch::Receiver<bool>,
+    mut currently_serving: bool,
 ) {
-    let mut currently_serving = service.is_healthy_at(service.now_unix());
     loop {
-        if !currently_serving {
-            return;
-        }
-        let sleep_dur = next_sleep_duration(&service, poll_interval);
+        let sleep_dur = if currently_serving {
+            next_sleep_duration(&service, poll_interval)
+        } else {
+            poll_interval
+        };
         tokio::select! {
             _ = tokio::time::sleep(sleep_dur) => {},
+            res = reload_rx.changed() => {
+                if res.is_err() {
+                    return;
+                }
+            }
             _ = stop_rx.changed() => return,
         }
-        if !service.is_healthy_at(service.now_unix()) {
-            set_health_status(&reporter, false).await;
-            currently_serving = false;
+        let healthy = service.is_healthy_at(service.now_unix());
+        if healthy != currently_serving {
+            set_health_status(&reporter, healthy).await;
+            currently_serving = healthy;
         }
     }
 }

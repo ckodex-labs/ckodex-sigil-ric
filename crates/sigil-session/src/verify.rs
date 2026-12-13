@@ -198,15 +198,42 @@ fn build_report(
     freshness: Freshness,
     reasons: Vec<Rejection>,
 ) -> VerificationReport {
+    build_report_parts(
+        message.map(|bytes| sha384_hex(&bytes)),
+        receipt.signature.key_id.clone(),
+        receipt.body.spki_key_id.clone(),
+        snapshot,
+        signature_valid,
+        artifact_matches,
+        binding_mismatches,
+        revocation,
+        freshness,
+        reasons,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_report_parts(
+    receipt_digest: Option<String>,
+    key_id: String,
+    spki_key_id: String,
+    snapshot: &TrustSnapshot,
+    signature_valid: bool,
+    artifact_matches: bool,
+    binding_mismatches: Vec<&'static str>,
+    revocation: Option<RevocationStatus>,
+    freshness: Freshness,
+    reasons: Vec<Rejection>,
+) -> VerificationReport {
     let disposition = if reasons.is_empty() {
         Disposition::Accept
     } else {
         Disposition::Reject
     };
     VerificationReport {
-        receipt_digest: message.map(|bytes| sha384_hex(&bytes)),
-        key_id: receipt.signature.key_id.clone(),
-        spki_key_id: receipt.body.spki_key_id.clone(),
+        receipt_digest,
+        key_id,
+        spki_key_id,
         trust_snapshot_id: snapshot.snapshot_id.clone(),
         trust_snapshot_version: snapshot.version,
         signature_valid,
@@ -250,7 +277,10 @@ fn signature_holds(
         .is_ok_and(|verified_id| verified_id == key.key_id)
 }
 
-fn binding_mismatches(attempt: &AttemptOutcome, expected: &ExpectedBinding) -> Vec<&'static str> {
+pub(crate) fn binding_mismatches(
+    attempt: &AttemptOutcome,
+    expected: &ExpectedBinding,
+) -> Vec<&'static str> {
     let checks = [
         ("tenant_id", &expected.tenant_id, &attempt.tenant_id),
         ("session_id", &expected.session_id, &attempt.session_id),
@@ -264,7 +294,7 @@ fn binding_mismatches(attempt: &AttemptOutcome, expected: &ExpectedBinding) -> V
         .collect()
 }
 
-fn apply_trust_state(
+pub(crate) fn apply_trust_state(
     reasons: &mut Vec<Rejection>,
     key: Option<&TrustedKey>,
     freshness: Freshness,

@@ -180,6 +180,12 @@ pub enum TrustError {
     HighWaterMarkIo(String),
     #[error("trust snapshot encoding failed: {0}")]
     Encoding(String),
+    #[error("trust snapshot {snapshot_id} expired at {expires_unix} (now {now_unix})")]
+    SnapshotExpired {
+        snapshot_id: String,
+        expires_unix: u64,
+        now_unix: u64,
+    },
 }
 
 /// Compute lowercase hex SHA-256 over SPKI DER bytes extracted from SPKI PEM
@@ -471,7 +477,7 @@ fn count_verified_root_signers(
     verified_keys.len()
 }
 
-fn dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
     let header = format!(
         "DSSEv1 {} {} {} ",
         payload_type.len(),

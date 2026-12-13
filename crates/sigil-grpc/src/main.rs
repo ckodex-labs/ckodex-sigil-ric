@@ -8,7 +8,10 @@
 use anyhow::{Context as _, bail};
 use clap::Parser;
 use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner as _};
-use sigil_grpc::{SessionEvidence, ensure_loopback, serve_with_shutdown};
+use sigil_grpc::{
+    ListenPolicy, MtlsConfig, PeerAuthzPolicy, ServerConfig, SessionEvidence, serve_with_config,
+    validate_listen_policy,
+};
 use sigil_session::{
     FileHighWaterMarkStore, Freshness, KeyValidity, RevocationStatus, SignedTrustSnapshot,
     TrustRootPolicy, TrustSnapshot, spki_key_id_for_signer,
@@ -37,6 +40,18 @@ struct Args {
     /// Durable state directory for rollback high-water mark persistence.
     #[arg(long)]
     state_dir: PathBuf,
+    /// PEM certificate chain for server mTLS (required for non-loopback binds).
+    #[arg(long)]
+    tls_cert: Option<PathBuf>,
+    /// PEM private key matching `--tls-cert`.
+    #[arg(long)]
+    tls_key: Option<PathBuf>,
+    /// PEM CA bundle used to verify mTLS client certificates.
+    #[arg(long)]
+    tls_client_ca: Option<PathBuf>,
+    /// Peer authorization policy JSON (`PeerAuthzPolicy`) enforced over mTLS.
+    #[arg(long)]
+    authz_policy: Option<PathBuf>,
 }
 
 struct StartupState {
@@ -49,29 +64,65 @@ struct StartupState {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    ensure_loopback(args.listen)?;
+    let (listen_policy, authz_policy) = load_security_config(&args)?;
+    validate_listen_policy(args.listen, &listen_policy)?;
     let now_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let startup = load_startup_state(
+    let mut startup = load_startup_state(
         &args.signing_key,
         &args.trust_snapshot,
         &args.trust_root,
         &args.state_dir,
         now_unix,
     )?;
+    if let Some(policy) = authz_policy {
+        startup.service = startup.service.with_authz_policy(policy);
+    }
     let listener = TcpListener::bind(args.listen)
         .await
         .context("binding listener")?;
     eprintln!(
-        "sigil-session-server listening on {} (key_id {}, trust snapshot {} v{})",
+        "sigil-session-server listening on {} (key_id {}, trust snapshot {} v{}, mtls={})",
         listener.local_addr()?,
         startup.signer_key_id,
         startup.snapshot_id,
         startup.snapshot_version,
+        matches!(listen_policy, ListenPolicy::MutualTls(_)),
     );
-    serve_with_shutdown(listener, startup.service, shutdown_signal()).await?;
+    let server_config = ServerConfig {
+        listen_policy,
+        ..ServerConfig::default()
+    };
+    serve_with_config(listener, startup.service, server_config, shutdown_signal()).await?;
     Ok(())
+}
+
+fn load_security_config(args: &Args) -> anyhow::Result<(ListenPolicy, Option<PeerAuthzPolicy>)> {
+    let tls_paths = (&args.tls_cert, &args.tls_key, &args.tls_client_ca);
+    match tls_paths {
+        (None, None, None) => {
+            if args.authz_policy.is_some() {
+                bail!("--authz-policy requires --tls-cert, --tls-key, and --tls-client-ca");
+            }
+            Ok((ListenPolicy::LoopbackPlaintext, None))
+        }
+        (Some(cert), Some(key), Some(ca)) => {
+            let authz_path = args.authz_policy.as_ref().context(
+                "--authz-policy is required when mTLS (--tls-cert/--tls-key/--tls-client-ca) is enabled",
+            )?;
+            let mtls = MtlsConfig {
+                server_cert_pem: std::fs::read(cert).context("reading --tls-cert")?,
+                server_key_pem: std::fs::read(key).context("reading --tls-key")?,
+                client_ca_pem: std::fs::read(ca).context("reading --tls-client-ca")?,
+            };
+            let authz_bytes = std::fs::read(authz_path).context("reading --authz-policy")?;
+            let authz =
+                PeerAuthzPolicy::from_json(&authz_bytes).context("parsing --authz-policy")?;
+            Ok((ListenPolicy::MutualTls(mtls), Some(authz)))
+        }
+        _ => bail!("--tls-cert, --tls-key, and --tls-client-ca must all be provided together"),
+    }
 }
 
 fn load_startup_state(
@@ -287,5 +338,57 @@ mod tests {
         let snap_missing = make_snapshot(&other, 3, RevocationStatus::Good);
         let (_, sm, _, _) = write_fixture(dir.path(), &key, &root, &snap_missing);
         assert!(load_startup_state(&k, &sm, &r, &st, 1_500).is_err()); // absent signer
+    }
+
+    fn base_args(dir: &Path) -> Args {
+        Args {
+            listen: "127.0.0.1:50061".parse().expect("addr"),
+            signing_key: dir.join("signing.pem"),
+            trust_snapshot: dir.join("trust.json"),
+            trust_root: dir.join("root.json"),
+            state_dir: dir.join("state"),
+            tls_cert: None,
+            tls_key: None,
+            tls_client_ca: None,
+            authz_policy: None,
+        }
+    }
+
+    #[test]
+    fn security_config_enforces_complete_mtls_and_authz_flags() {
+        let dir = TestDir::new();
+        let mut args = base_args(dir.path());
+        assert!(matches!(
+            load_security_config(&args).expect("loopback"),
+            (ListenPolicy::LoopbackPlaintext, None)
+        ));
+
+        args.authz_policy = Some(dir.path().join("authz.json"));
+        assert!(load_security_config(&args).is_err());
+
+        args.authz_policy = None;
+        args.tls_cert = Some(dir.path().join("cert.pem"));
+        assert!(load_security_config(&args).is_err());
+
+        args.tls_key = Some(dir.path().join("key.pem"));
+        args.tls_client_ca = Some(dir.path().join("ca.pem"));
+        assert!(load_security_config(&args).is_err());
+
+        std::fs::write(dir.path().join("cert.pem"), b"CERT").expect("cert");
+        std::fs::write(dir.path().join("key.pem"), b"KEY").expect("key");
+        std::fs::write(dir.path().join("ca.pem"), b"CA").expect("ca");
+        let authz_path = dir.path().join("authz.json");
+        std::fs::write(
+            &authz_path,
+            br#"{"peers":{"spiffe://sigil.local/gw":{"can_issue":true,"can_verify":true,"tenants":["tenant-a"]}}}"#,
+        )
+        .expect("authz");
+        args.authz_policy = Some(authz_path);
+        let (policy, authz) = load_security_config(&args).expect("mtls config");
+        assert!(matches!(policy, ListenPolicy::MutualTls(_)));
+        assert!(authz.is_some());
+        let non_loopback: SocketAddr = "0.0.0.0:50061".parse().expect("addr");
+        assert!(validate_listen_policy(non_loopback, &policy).is_ok());
+        assert!(validate_listen_policy(non_loopback, &ListenPolicy::LoopbackPlaintext).is_err());
     }
 }

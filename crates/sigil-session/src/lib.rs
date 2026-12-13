@@ -17,6 +17,7 @@
 //! [`TrustSnapshot`] (verified via [`SignedTrustSnapshot`] and
 //! [`HighWaterMarkStore`]) and never trusts a key carried by the receipt.
 
+mod dsse;
 mod jcs;
 mod receipt;
 mod sign;
@@ -24,12 +25,17 @@ mod trust;
 mod validate;
 mod verify;
 
+pub use dsse::{
+    SESSION_PREDICATE_TYPE_V2, append_dsse_signature, project_session_receipt_to_dsse,
+    verify_dsse_session_receipt,
+};
 pub use jcs::{CanonicalError, canonicalize};
 pub use receipt::{
     ArtifactRole, AttemptOutcome, DIGEST_ALGORITHM, EvidenceClaim, EvidenceKind, ParentKind,
     ParentRef, SESSION_RECEIPT_VERSION, SESSION_SIGNING_DOMAIN, SessionReceiptBody,
     SignedSessionReceipt, TerminalStatus, TrustTier,
 };
+pub use sigil_core::attestation::{DsseEnvelope, DsseSignature};
 pub use sign::{issue_session_receipt, signing_message};
 pub use trust::{
     FileHighWaterMarkStore, Freshness, HighWaterMarkStore, KeyValidity, RevocationStatus,

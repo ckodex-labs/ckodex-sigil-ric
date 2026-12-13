@@ -2,12 +2,13 @@
 
 use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner, receipt_message, sha384_hex};
 use sigil_session::{
-    ArtifactRole, AttemptOutcome, Disposition, EvidenceClaim, EvidenceKind, ExpectedBinding,
-    FileHighWaterMarkStore, Freshness, HighWaterMarkStore, ParentKind, ParentRef, Rejection,
-    RevocationStatus, RootTrustKey, SESSION_RECEIPT_VERSION, SESSION_SIGNING_DOMAIN,
-    SessionReceiptError, SignedSessionReceipt, SignedTrustSnapshot, TerminalStatus, TrustError,
-    TrustRootPolicy, TrustSnapshot, TrustTier, TrustedKey, issue_session_receipt, signing_message,
-    spki_key_id, spki_key_id_for_signer, verify_session_receipt,
+    ArtifactRole, AttemptOutcome, Disposition, DsseEnvelope, EvidenceClaim, EvidenceKind,
+    ExpectedBinding, FileHighWaterMarkStore, Freshness, HighWaterMarkStore, ParentKind, ParentRef,
+    Rejection, RevocationStatus, RootTrustKey, SESSION_PREDICATE_TYPE_V2, SESSION_RECEIPT_VERSION,
+    SESSION_SIGNING_DOMAIN, SessionReceiptError, SignedSessionReceipt, SignedTrustSnapshot,
+    TerminalStatus, TrustError, TrustRootPolicy, TrustSnapshot, TrustTier, TrustedKey,
+    append_dsse_signature, issue_session_receipt, project_session_receipt_to_dsse, signing_message,
+    spki_key_id, spki_key_id_for_signer, verify_dsse_session_receipt, verify_session_receipt,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -664,4 +665,209 @@ fn test_signed_snapshot_rejects_wrong_payload_type_tamper_and_bad_policy() {
             ..
         })
     ));
+}
+
+#[test]
+fn test_dsse_projection_roundtrip_and_multisig_append() {
+    let key = signer(7);
+    let cosigner = signer(9);
+    let receipt = issue(outcome("attempt-1"), b"dsse payload", &key);
+    let mut envelope = project_session_receipt_to_dsse(&receipt, &key).expect("dsse");
+    assert_eq!(envelope.payload_type, "application/vnd.in-toto+json");
+    assert_eq!(envelope.signatures.len(), 1);
+    append_dsse_signature(&mut envelope, &cosigner).expect("append cosigner");
+    assert_eq!(envelope.signatures.len(), 2);
+
+    let trust = snapshot(vec![
+        trusted(&key, RevocationStatus::Good),
+        trusted(&cosigner, RevocationStatus::Good),
+    ]);
+    let report = verify_dsse_session_receipt(
+        &envelope,
+        b"dsse payload",
+        &expect_attempt("attempt-1"),
+        &trust,
+        NOW,
+    );
+    assert_eq!(
+        report.disposition,
+        Disposition::Accept,
+        "{:?}",
+        report.reasons
+    );
+    assert!(report.signature_valid && report.artifact_matches);
+    assert_eq!(report.receipt_digest, receipt.digest().ok());
+}
+
+#[test]
+fn test_dsse_verify_rejects_tamper_and_revoked_key() {
+    let key = signer(7);
+    let receipt = issue(outcome("attempt-1"), b"dsse payload", &key);
+    let envelope = project_session_receipt_to_dsse(&receipt, &key).expect("dsse");
+    let good = snapshot(vec![trusted(&key, RevocationStatus::Good)]);
+
+    let tampered_art = verify_dsse_session_receipt(
+        &envelope,
+        b"tampered",
+        &expect_attempt("attempt-1"),
+        &good,
+        NOW,
+    );
+    assert_eq!(tampered_art.reasons, vec![Rejection::ArtifactMismatch]);
+
+    let mut bad_sig = envelope.clone();
+    bad_sig.signatures[0].sig = "AAAA".into();
+    let bad_sig_report = verify_dsse_session_receipt(
+        &bad_sig,
+        b"dsse payload",
+        &expect_attempt("attempt-1"),
+        &good,
+        NOW,
+    );
+    assert_eq!(bad_sig_report.reasons, vec![Rejection::SignatureInvalid]);
+
+    let revoked = snapshot(vec![trusted(&key, RevocationStatus::Revoked)]);
+    let revoked_report = verify_dsse_session_receipt(
+        &envelope,
+        b"dsse payload",
+        &expect_attempt("attempt-1"),
+        &revoked,
+        NOW,
+    );
+    assert_eq!(revoked_report.reasons, vec![Rejection::KeyRevoked]);
+}
+
+#[test]
+fn test_dsse_verify_rejects_bad_payload_type_and_encoding() {
+    let key = signer(7);
+    let receipt = issue(outcome("attempt-1"), b"dsse payload", &key);
+    let envelope = project_session_receipt_to_dsse(&receipt, &key).expect("dsse");
+    let good = snapshot(vec![trusted(&key, RevocationStatus::Good)]);
+    let mut bad_type = DsseEnvelope {
+        payload_type: "application/json".into(),
+        ..envelope
+    };
+    let bad_type_report = verify_dsse_session_receipt(
+        &bad_type,
+        b"dsse payload",
+        &expect_attempt("attempt-1"),
+        &good,
+        NOW,
+    );
+    assert_eq!(bad_type_report.disposition, Disposition::Reject);
+    bad_type.payload = "not-base64!!!".into();
+    assert_eq!(
+        verify_dsse_session_receipt(
+            &bad_type,
+            b"dsse payload",
+            &ExpectedBinding::default(),
+            &good,
+            NOW,
+        )
+        .disposition,
+        Disposition::Reject
+    );
+    assert_eq!(
+        SESSION_PREDICATE_TYPE_V2,
+        "https://sigil.dev/session/receipt/v2"
+    );
+}
+
+#[derive(serde::Deserialize)]
+struct GoldenVectorSuite {
+    schema_version: u32,
+    signing_domain: String,
+    predicate_type: String,
+    signing_key_seed_byte: u8,
+    issued_at_unix: u64,
+    vectors: Vec<GoldenVector>,
+}
+
+#[derive(serde::Deserialize)]
+struct GoldenVector {
+    name: String,
+    artifact_utf8: String,
+    expected_binding: GoldenBinding,
+    now_unix: u64,
+    receipt: SignedSessionReceipt,
+    dsse_envelope: DsseEnvelope,
+    trust_snapshot: TrustSnapshot,
+    expected_disposition: String,
+    expected_reasons: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct GoldenBinding {
+    tenant_id: Option<String>,
+    session_id: Option<String>,
+    turn_id: Option<String>,
+    attempt_id: Option<String>,
+}
+
+#[test]
+fn test_golden_v2_vectors_verify_and_match_deterministic_bytes() {
+    let raw = include_str!("../../../tests/fixtures/session/v2_vectors.json");
+    let suite: GoldenVectorSuite = serde_json::from_str(raw).expect("valid golden vector json");
+    assert_eq!(suite.schema_version, 2);
+    assert_eq!(suite.signing_domain, SESSION_SIGNING_DOMAIN);
+    assert_eq!(suite.predicate_type, SESSION_PREDICATE_TYPE_V2);
+    assert_eq!(suite.vectors.len(), 4);
+
+    let key = signer(suite.signing_key_seed_byte);
+    let spki = spki_key_id_for_signer(&key).expect("spki");
+    for vec in &suite.vectors {
+        verify_golden_vector(vec, &key, &spki, suite.issued_at_unix);
+    }
+}
+
+fn verify_golden_vector(
+    vec: &GoldenVector,
+    key: &EcdsaP384Signer,
+    spki: &str,
+    issued_at_unix: u64,
+) {
+    let binding = ExpectedBinding {
+        tenant_id: vec.expected_binding.tenant_id.clone(),
+        session_id: vec.expected_binding.session_id.clone(),
+        turn_id: vec.expected_binding.turn_id.clone(),
+        attempt_id: vec.expected_binding.attempt_id.clone(),
+    };
+    let expected_disp = if vec.expected_disposition == "accept" {
+        Disposition::Accept
+    } else {
+        Disposition::Reject
+    };
+    let direct = verify_session_receipt(
+        &vec.receipt,
+        vec.artifact_utf8.as_bytes(),
+        &binding,
+        &vec.trust_snapshot,
+        vec.now_unix,
+    );
+    let dsse = verify_dsse_session_receipt(
+        &vec.dsse_envelope,
+        vec.artifact_utf8.as_bytes(),
+        &binding,
+        &vec.trust_snapshot,
+        vec.now_unix,
+    );
+    for (kind, report) in [("direct", direct), ("dsse", dsse)] {
+        let codes: Vec<&str> = report.reasons.iter().map(Rejection::code).collect();
+        assert_eq!(report.disposition, expected_disp, "{} ({kind})", vec.name);
+        assert_eq!(codes, vec.expected_reasons, "{} ({kind})", vec.name);
+    }
+    if vec.name == "accept" {
+        let reissued = issue_session_receipt(
+            vec.receipt.body.attempt.clone(),
+            vec.artifact_utf8.as_bytes(),
+            issued_at_unix,
+            key,
+            spki,
+            vec.receipt.body.caller_identity.clone(),
+        )
+        .expect("reissue");
+        assert_eq!(reissued, vec.receipt);
+        let reddsse = project_session_receipt_to_dsse(&reissued, key).expect("reproject");
+        assert_eq!(reddsse, vec.dsse_envelope);
+    }
 }

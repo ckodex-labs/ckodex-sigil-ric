@@ -1,6 +1,7 @@
 //! tonic service: decode, offload CPU-bound signing/verification, cache
 //! idempotent attempt receipts, and encode responses.
 
+use crate::authz::{PeerAuthzPolicy, PeerIdentity, RpcOperation, peer_identity_from_request};
 use crate::convert::{expected_from_request, outcome_from_request, response_from_report};
 use crate::proto::session_evidence_service_server::SessionEvidenceService;
 use crate::proto::{
@@ -9,15 +10,16 @@ use crate::proto::{
 };
 use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner, sha384_hex};
 use sigil_session::{
-    AttemptOutcome, Freshness, KeyValidity, MAX_IDENTITY_LEN, RevocationStatus,
-    SessionReceiptError, SignedSessionReceipt, TrustError, TrustSnapshot, canonicalize,
-    issue_session_receipt, spki_key_id_for_signer, validate_outcome, verify_session_receipt,
+    AttemptOutcome, Freshness, HighWaterMarkStore, KeyValidity, MAX_IDENTITY_LEN, RevocationStatus,
+    SessionReceiptError, SignedSessionReceipt, SignedTrustSnapshot, TrustError, TrustRootPolicy,
+    TrustSnapshot, canonicalize, issue_session_receipt, spki_key_id_for_signer, validate_outcome,
+    verify_session_receipt,
 };
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use tonic::{Request, Response, Status};
 
 /// Default bounded capacity for the in-memory idempotency cache.
@@ -97,13 +99,16 @@ impl IdempotencyCache {
     }
 }
 
-/// The session evidence endpoint: one signer, one provisioned trust snapshot,
-/// bounded CPU worker permits, and bounded attempt idempotency state.
+/// The session evidence endpoint: one signer, a hot-reloadable trust
+/// snapshot, optional mTLS peer authorization policy, bounded CPU worker
+/// permits, and bounded attempt idempotency state.
 #[derive(Clone)]
 pub struct SessionEvidence {
     signer: Arc<dyn ReceiptSigner>,
     spki_key_id: String,
-    trust: Arc<TrustSnapshot>,
+    trust: Arc<RwLock<Arc<TrustSnapshot>>>,
+    reload_tx: watch::Sender<u64>,
+    authz: Option<Arc<PeerAuthzPolicy>>,
     clock: Clock,
     cpu_permits: Arc<Semaphore>,
     idempotency: Arc<Mutex<IdempotencyCache>>,
@@ -124,10 +129,13 @@ impl SessionEvidence {
                 .map_or(0, |elapsed| elapsed.as_secs())
         });
         let permits = std::thread::available_parallelism().map_or(4, NonZeroUsize::get);
+        let (reload_tx, _) = watch::channel(0);
         Self {
             signer,
             spki_key_id,
-            trust,
+            trust: Arc::new(RwLock::new(trust)),
+            reload_tx,
+            authz: None,
             clock,
             cpu_permits: Arc::new(Semaphore::new(permits)),
             idempotency: Arc::new(Mutex::new(IdempotencyCache::new(
@@ -169,6 +177,63 @@ impl SessionEvidence {
         self
     }
 
+    /// Attach a peer authorization policy for mTLS client identity and tenant
+    /// enforcement.
+    #[must_use]
+    pub fn with_authz_policy(mut self, policy: PeerAuthzPolicy) -> Self {
+        self.authz = Some(Arc::new(policy));
+        self
+    }
+
+    /// Snapshot currently active for verification and health evaluation.
+    #[must_use]
+    pub fn trust_snapshot(&self) -> Arc<TrustSnapshot> {
+        self.trust.read().map_or_else(
+            |poisoned| Arc::clone(&poisoned.into_inner()),
+            |g| Arc::clone(&g),
+        )
+    }
+
+    pub(crate) fn subscribe_trust_reload(&self) -> watch::Receiver<u64> {
+        self.reload_tx.subscribe()
+    }
+
+    /// Hot-reload a signed [`TrustSnapshot`]: verify k-of-n DSSE signatures
+    /// against `root_policy`, reject expired snapshots, enforce `version >= hwm`
+    /// via `hwm`, atomically swap the active `Arc<TrustSnapshot>`, and notify
+    /// `tonic-health` monitors.
+    ///
+    /// # Errors
+    /// Returns [`TrustError`] if DSSE verification fails, the snapshot is
+    /// expired, or rollback is detected.
+    pub fn reload_trust_snapshot(
+        &self,
+        signed: &SignedTrustSnapshot,
+        root_policy: &TrustRootPolicy,
+        hwm: &mut dyn HighWaterMarkStore,
+        now_unix: u64,
+    ) -> Result<u64, TrustError> {
+        let candidate = signed.verify(root_policy)?;
+        if candidate.freshness(now_unix) == Freshness::Expired {
+            return Err(TrustError::SnapshotExpired {
+                snapshot_id: candidate.snapshot_id,
+                expires_unix: candidate.expires_unix,
+                now_unix,
+            });
+        }
+        hwm.check_and_advance(candidate.version)?;
+        let version = candidate.version;
+        let mut guard = self
+            .trust
+            .write()
+            .map_err(|_| TrustError::Encoding("trust snapshot lock poisoned".into()))?;
+        *guard = Arc::new(candidate);
+        drop(guard);
+        self.reload_tx
+            .send_modify(|seq| *seq = seq.saturating_add(1));
+        Ok(version)
+    }
+
     /// Current Unix seconds from the configured clock.
     #[must_use]
     pub fn now_unix(&self) -> u64 {
@@ -179,11 +244,12 @@ impl SessionEvidence {
     /// is present, `Good`, and within its validity window at `now_unix`.
     #[must_use]
     pub fn is_healthy_at(&self, now_unix: u64) -> bool {
-        if self.trust.freshness(now_unix) != Freshness::Current {
+        let trust = self.trust_snapshot();
+        if trust.freshness(now_unix) != Freshness::Current {
             return false;
         }
         let key_id = self.signer.key_id();
-        self.trust.key(&key_id).is_some_and(|key| {
+        trust.key(&key_id).is_some_and(|key| {
             key.revocation == RevocationStatus::Good
                 && key.validity_at(now_unix) == KeyValidity::Valid
         })
@@ -193,14 +259,14 @@ impl SessionEvidence {
     /// unhealthy, or `None` if already unhealthy.
     #[must_use]
     pub fn next_unhealthy_unix(&self) -> Option<u64> {
+        let trust = self.trust_snapshot();
         let key_id = self.signer.key_id();
-        let key = self.trust.key(&key_id)?;
-        let stale_at = self
-            .trust
+        let key = trust.key(&key_id)?;
+        let stale_at = trust
             .issued_at_unix
-            .saturating_add(self.trust.max_age_secs)
+            .saturating_add(trust.max_age_secs)
             .saturating_add(1);
-        let expired_at = self.trust.expires_unix.saturating_add(1);
+        let expired_at = trust.expires_unix.saturating_add(1);
         let mut earliest = stale_at.min(expired_at);
         if let Some(until) = key.valid_until_unix {
             earliest = earliest.min(until.saturating_add(1));
@@ -256,26 +322,34 @@ impl SessionEvidenceService for SessionEvidence {
         &self,
         request: Request<IssueSessionReceiptRequest>,
     ) -> Result<Response<IssueSessionReceiptResponse>, Status> {
+        let peer = self.extract_and_precheck(
+            peer_identity_from_request(&request),
+            RpcOperation::Issue,
+            None,
+        )?;
         let request = request.into_inner();
         let outcome =
             outcome_from_request(&request).map_err(|e| Status::invalid_argument(e.to_string()))?;
+        let caller_identity = self.resolve_issue_caller(
+            peer.as_ref(),
+            &outcome.tenant_id,
+            request.caller_identity.as_deref(),
+        )?;
         validate_outcome(&outcome).map_err(|e| status_for(&e))?;
-        check_caller_identity(request.caller_identity.as_deref())?;
         let key: IdempotencyKey = (
             outcome.tenant_id.clone(),
             outcome.session_id.clone(),
             outcome.turn_id.clone(),
             outcome.attempt_id.clone(),
         );
-        let digest = compute_request_digest(
-            &outcome,
-            &request.artifact,
-            request.caller_identity.as_deref(),
-        )?;
+        let digest =
+            compute_request_digest(&outcome, &request.artifact, caller_identity.as_deref())?;
         if let Some(cached) = self.lookup_idempotent(&key, &digest)? {
             return Ok(Response::new(cached));
         }
-        let response = self.sign_offloaded(outcome, request).await?;
+        let response = self
+            .sign_offloaded(outcome, request.artifact, caller_identity)
+            .await?;
         let final_response = self.store_idempotent(key, digest, response)?;
         Ok(Response::new(final_response))
     }
@@ -284,15 +358,26 @@ impl SessionEvidenceService for SessionEvidence {
         &self,
         request: Request<VerifySessionReceiptRequest>,
     ) -> Result<Response<VerifySessionReceiptResponse>, Status> {
+        let expected_tenant = request.get_ref().expected_tenant_id.as_deref();
+        let peer = self.extract_and_precheck(
+            peer_identity_from_request(&request),
+            RpcOperation::Verify,
+            expected_tenant,
+        )?;
         let request = request.into_inner();
         let receipt = SignedSessionReceipt::from_json(&request.receipt_json)
             .map_err(|_| Status::invalid_argument("receipt_json is not a session receipt"))?;
+        self.authorize_tenant(
+            peer.as_ref(),
+            RpcOperation::Verify,
+            &receipt.body.attempt.tenant_id,
+        )?;
         let expected = expected_from_request(&request);
         let permit = Arc::clone(&self.cpu_permits)
             .acquire_owned()
             .await
             .map_err(|_| Status::unavailable("verification worker pool closed"))?;
-        let trust = Arc::clone(&self.trust);
+        let trust = self.trust_snapshot();
         let now = (self.clock)();
         let report = tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -305,6 +390,62 @@ impl SessionEvidenceService for SessionEvidence {
 }
 
 impl SessionEvidence {
+    fn extract_and_precheck(
+        &self,
+        peer_result: Result<Option<PeerIdentity>, crate::authz::AuthzError>,
+        op: RpcOperation,
+        tenant_id: Option<&str>,
+    ) -> Result<Option<PeerIdentity>, Status> {
+        let peer = peer_result.map_err(|e| Status::permission_denied(e.to_string()))?;
+        match (&self.authz, &peer) {
+            (Some(policy), Some(identity)) => {
+                policy
+                    .authorize(identity, op, tenant_id)
+                    .map_err(|e| Status::permission_denied(e.to_string()))?;
+            }
+            (Some(_), None) => {
+                return Err(Status::permission_denied(
+                    "client certificate required for mTLS authorization",
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(Status::permission_denied(
+                    "peer authorization policy is not configured for mTLS",
+                ));
+            }
+            (None, None) => {}
+        }
+        Ok(peer)
+    }
+
+    fn resolve_issue_caller(
+        &self,
+        peer: Option<&PeerIdentity>,
+        tenant_id: &str,
+        requested_caller: Option<&str>,
+    ) -> Result<Option<String>, Status> {
+        if let Some(identity) = peer {
+            self.authorize_tenant(Some(identity), RpcOperation::Issue, tenant_id)?;
+            return Ok(Some(identity.caller_identity()));
+        }
+        check_caller_identity(requested_caller)?;
+        Ok(requested_caller.map(ToString::to_string))
+    }
+
+    fn authorize_tenant(
+        &self,
+        peer: Option<&PeerIdentity>,
+        op: RpcOperation,
+        tenant_id: &str,
+    ) -> Result<(), Status> {
+        if let (Some(policy), Some(identity)) = (&self.authz, peer) {
+            policy
+                .authorize(identity, op, Some(tenant_id))
+                .map_err(|e| Status::permission_denied(e.to_string()))?;
+        }
+        Ok(())
+    }
+
     fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,
@@ -333,7 +474,8 @@ impl SessionEvidence {
     async fn sign_offloaded(
         &self,
         outcome: AttemptOutcome,
-        request: IssueSessionReceiptRequest,
+        artifact: Vec<u8>,
+        caller_identity: Option<String>,
     ) -> Result<IssueSessionReceiptResponse, Status> {
         let permit = Arc::clone(&self.cpu_permits)
             .acquire_owned()
@@ -342,12 +484,11 @@ impl SessionEvidence {
         let signer = Arc::clone(&self.signer);
         let spki_key_id = self.spki_key_id.clone();
         let issued_at = (self.clock)();
-        let caller_identity = request.caller_identity;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let receipt = issue_session_receipt(
                 outcome,
-                &request.artifact,
+                &artifact,
                 issued_at,
                 signer.as_ref(),
                 &spki_key_id,
