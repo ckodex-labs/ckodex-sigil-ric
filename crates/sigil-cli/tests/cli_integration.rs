@@ -1165,3 +1165,36 @@ fn read_bounded_to_string_rejects_oversized_and_non_regular_files() {
             .contains("exceeds maximum allowed size")
     );
 }
+
+#[test]
+fn trust_and_doctor_commands_resolve_context_lazily_without_network() {
+    let dir = tmpdir();
+    let snap = dir.path().join("snap.json");
+    let init = sigil(&[
+        "--vocab",
+        "bogus-vocab",
+        "--policy",
+        "/nonexistent/policy.toml",
+        "--sigstore-keyless",
+        "trust",
+        "init",
+        "--id",
+        "lazy-snap",
+        "--out",
+        snap.to_str().unwrap(),
+        "--issued-at",
+        "1000",
+        "--expires",
+        "2000",
+    ]);
+    assert_eq!(init.status.code(), Some(0));
+
+    let doc = Command::new(env!("CARGO_BIN_EXE_sigil-cli"))
+        .env_remove("SIGSTORE_ID_TOKEN")
+        .args(["--sigstore-keyless", "doctor"])
+        .output()
+        .expect("spawn sigil-cli");
+    assert_eq!(doc.status.code(), Some(0));
+    let res = ok_result(&doc);
+    assert_eq!(res["healthy"], true);
+}

@@ -14,6 +14,7 @@ mod bench;
 mod gate;
 mod proof;
 mod text;
+mod trust;
 
 /// BSD sysexits(3) `EX_USAGE` for command-line argument / usage errors.
 pub const EX_USAGE: i32 = 64;
@@ -318,6 +319,24 @@ fn dispatch_with_context(opts: &GlobalOpts<'_>, command: Commands) -> Result<()>
         }
         Commands::VlmRequest(c) => {
             gate::vlm_request(&Context::resolve_for(opts, ContextNeeds::default())?, &c)
+        }
+        Commands::Trust(c) => {
+            let ctx = Context::resolve_for(opts, ContextNeeds::default())?;
+            trust::trust(ctx.printer, &c)
+        }
+        Commands::VerifySessionReceipt(c) => {
+            let ctx = Context::resolve_for(opts, ContextNeeds::default())?;
+            trust::verify_session_receipt(ctx.printer, &c)
+        }
+        Commands::Doctor(c) => {
+            let ctx = Context::resolve_for(opts, ContextNeeds::default())?;
+            trust::doctor(
+                ctx.printer,
+                &ctx.vocab_name,
+                opts.policy,
+                opts.signing_key,
+                &c,
+            )
         }
         _ => unreachable!("non-context commands dispatched earlier"),
     }

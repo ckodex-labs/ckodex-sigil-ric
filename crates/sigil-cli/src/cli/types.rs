@@ -6,6 +6,8 @@ use std::path::PathBuf;
 pub use super::args_delegation::*;
 pub use super::args_perceive::*;
 pub use super::args_vlm::*;
+pub use super::doctor::DoctorCommand;
+pub use super::trust::{TrustCommand, TrustSubcommand, VerifySessionReceiptCommand};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -113,6 +115,12 @@ pub enum Commands {
     EnvelopeVerify(EnvelopeVerifyCommand),
     /// Revoke a capability lease in a revocation registry and optionally advance epoch.
     LeaseRevoke(LeaseRevokeCommand),
+    /// Manage trust snapshots and root-signed trust material.
+    Trust(TrustCommand),
+    /// Verify a v2 session receipt offline against an artifact and trust snapshot.
+    VerifySessionReceipt(VerifySessionReceiptCommand),
+    /// Run offline readiness checks on vocab, policy, signing key, and trust state.
+    Doctor(DoctorCommand),
 }
 
 /// Verdict level at which the process exits non-zero. `deny` (default)

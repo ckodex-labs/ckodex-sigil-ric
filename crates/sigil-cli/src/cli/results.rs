@@ -83,6 +83,34 @@ pub struct BenchmarkTiming {
     pub ns_per_token: u128,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BenchmarkEnvironment {
+    pub os: String,
+    pub arch: String,
+    pub cpu_threads: usize,
+    pub rayon_threads: usize,
+}
+
+impl BenchmarkEnvironment {
+    #[must_use]
+    pub fn current() -> Self {
+        let cpu_threads = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1);
+        let rayon_threads = std::env::var("RAYON_NUM_THREADS")
+            .ok()
+            .and_then(|raw| raw.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(cpu_threads);
+        Self {
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            cpu_threads,
+            rayon_threads,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct BenchmarkResult {
     pub name: String,
@@ -97,6 +125,8 @@ pub struct BenchmarkResult {
     pub sequential: BenchmarkTiming,
     pub parallel: BenchmarkTiming,
     pub outputs_match: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<BenchmarkEnvironment>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

@@ -181,9 +181,10 @@ pub fn run_benchmark(
     }
 
     let mode = benchmark.special_token_mode.as_runtime_mode();
+    warmup_benchmark(vocab, actor, &benchmark, &mode)?;
     let (sequential_tokens, sequential_elapsed) = time_sequential(vocab, &benchmark, &mode)?;
-    let (parallel_tokens, parallel_elapsed, outputs_match) =
-        time_parallel(vocab, actor, &benchmark, &mode)?;
+    let (parallel_tokens, parallel_elapsed) = time_parallel(actor, &benchmark)?;
+    let outputs_match = verify_parity(vocab, actor, &benchmark, &mode)?;
 
     let result = BenchmarkResult {
         name: benchmark.name,
@@ -208,6 +209,7 @@ pub fn run_benchmark(
             parallel_elapsed,
         ),
         outputs_match,
+        environment: Some(BenchmarkEnvironment::current()),
     };
 
     if result.outputs_match != result.expected_parity {
@@ -236,6 +238,21 @@ fn benchmark_timing(
     }
 }
 
+/// Runs one untimed warm-up pass across both sequential and parallel paths.
+fn warmup_benchmark(
+    vocab: &Vocab,
+    actor: &TokenizerActor,
+    benchmark: &ResolvedBenchmark,
+    mode: &SpecialTokenMode,
+) -> Result<()> {
+    for chunk in benchmark.texts.chunks(benchmark.batch_size) {
+        let _ = encode_sequential(vocab, chunk, mode)?;
+        let owned_chunk: Vec<String> = chunk.to_vec();
+        let _ = encode_parallel_chunk(actor, &owned_chunk, benchmark.special_token_mode)?;
+    }
+    Ok(())
+}
+
 /// Encodes every chunk one text at a time; returns total tokens and wall time.
 fn time_sequential(
     vocab: &Vocab,
@@ -253,35 +270,57 @@ fn time_sequential(
     Ok((tokens, start.elapsed()))
 }
 
-/// Encodes every chunk through the actor's batch path, checking each batch
-/// against the sequential encoding; returns tokens, wall time and parity.
+/// Encodes every chunk through the actor's batch path without sequential parity
+/// verification inside the timed window.
 fn time_parallel(
+    actor: &TokenizerActor,
+    benchmark: &ResolvedBenchmark,
+) -> Result<(usize, Duration)> {
+    let chunks: Vec<Vec<String>> = benchmark
+        .texts
+        .chunks(benchmark.batch_size)
+        .map(<[String]>::to_vec)
+        .collect();
+    let start = Instant::now();
+    let mut tokens = 0usize;
+    for _ in 0..benchmark.rounds {
+        for owned_chunk in &chunks {
+            let actual = encode_parallel_chunk(actor, owned_chunk, benchmark.special_token_mode)?;
+            tokens += count_tokens(&actual);
+        }
+    }
+    Ok((tokens, start.elapsed()))
+}
+
+/// Verifies sequential vs parallel token parity outside the benchmark timers.
+fn verify_parity(
     vocab: &Vocab,
     actor: &TokenizerActor,
     benchmark: &ResolvedBenchmark,
     mode: &SpecialTokenMode,
-) -> Result<(usize, Duration, bool)> {
-    let start = Instant::now();
-    let mut tokens = 0usize;
-    let mut outputs_match = true;
-    for _ in 0..benchmark.rounds {
-        for chunk in benchmark.texts.chunks(benchmark.batch_size) {
-            let owned_chunk: Vec<String> = chunk.to_vec();
-            let actual = match benchmark.special_token_mode {
-                BenchmarkSpecialTokenMode::AllowAll => {
-                    actor.encode_batch_with_specials(&owned_chunk, SpecialTokenMode::AllowAll)?
-                }
-                BenchmarkSpecialTokenMode::Disallow => actor.encode_batch(&owned_chunk)?,
-            };
-            tokens += count_tokens(&actual);
-
-            let expected = encode_sequential(vocab, chunk, mode)?;
-            if expected != actual {
-                outputs_match = false;
-            }
+) -> Result<bool> {
+    for chunk in benchmark.texts.chunks(benchmark.batch_size) {
+        let expected = encode_sequential(vocab, chunk, mode)?;
+        let owned_chunk: Vec<String> = chunk.to_vec();
+        let actual = encode_parallel_chunk(actor, &owned_chunk, benchmark.special_token_mode)?;
+        if expected != actual {
+            return Ok(false);
         }
     }
-    Ok((tokens, start.elapsed(), outputs_match))
+    Ok(true)
+}
+
+fn encode_parallel_chunk(
+    actor: &TokenizerActor,
+    owned_chunk: &[String],
+    mode: BenchmarkSpecialTokenMode,
+) -> Result<Vec<Vec<sigil_core::vocab::EncodedToken>>> {
+    Ok(match mode {
+        BenchmarkSpecialTokenMode::AllowAll => {
+            actor.encode_batch_with_specials(owned_chunk, SpecialTokenMode::AllowAll)?
+        }
+        BenchmarkSpecialTokenMode::Disallow => actor.encode_batch(owned_chunk)?,
+    })
 }
 
 pub fn write_benchmark_baselines(dir: &Path, result: &BenchmarkResult) -> Result<()> {

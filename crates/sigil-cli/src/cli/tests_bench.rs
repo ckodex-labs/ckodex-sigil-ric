@@ -130,6 +130,7 @@ mod tests {
                 ns_per_token: 10,
             },
             outputs_match: true,
+            environment: None,
         };
 
         let human = render_benchmark_output(&result, BenchmarkOutputFormat::Human).unwrap();
@@ -188,6 +189,7 @@ mod tests {
                 ns_per_token: 36_946,
             },
             outputs_match: true,
+            environment: None,
         };
 
         let dir = temp_benchmark_dir("roundtrip");
@@ -233,6 +235,7 @@ mod tests {
                 ns_per_token: 36_946,
             },
             outputs_match: true,
+            environment: None,
         };
         let dir = temp_benchmark_dir("regression");
         write_benchmark_baselines(&dir, &baseline).expect("baselines should write");
@@ -408,7 +411,27 @@ mod tests {
                 ns_per_token: 1,
             },
             outputs_match: true,
+            environment: None,
         }
+    }
+
+    #[test]
+    fn benchmark_populates_environment_and_deserializes_legacy_json() {
+        let command = preset_command();
+        let resolved = resolve_benchmark("cl100k_base", &command).expect("preset should resolve");
+        let vocab = Vocab::tiktoken(resolved.vocab.clone());
+        let actor = TokenizerActor::new(vocab.clone());
+        let report = run_benchmark(&vocab, &actor, resolved).expect("benchmark should run");
+        let env = report.environment.as_ref().expect("environment populated");
+        assert!(!env.os.is_empty());
+        assert!(!env.arch.is_empty());
+        assert!(env.cpu_threads >= 1);
+        assert!(env.rayon_threads >= 1);
+
+        let mut legacy = serde_json::to_value(&report).expect("serialize");
+        legacy.as_object_mut().unwrap().remove("environment");
+        let parsed: BenchmarkResult = serde_json::from_value(legacy).expect("legacy JSON");
+        assert!(parsed.environment.is_none());
     }
 
     fn temp_benchmark_dir(label: &str) -> PathBuf {

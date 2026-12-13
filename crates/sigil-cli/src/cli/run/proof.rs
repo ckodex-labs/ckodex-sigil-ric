@@ -147,7 +147,7 @@ fn append_hint(error: &mut Option<String>, hint: Option<String>) {
 }
 
 /// Verification subcommands exit 1 after printing an invalid outcome.
-fn exit_unless_valid(valid: bool) {
+pub(super) fn exit_unless_valid(valid: bool) {
     if !valid {
         use std::io::Write;
         let _ = std::io::stdout().flush();
