@@ -1,0 +1,31 @@
+[package]
+name = "sigil-grpc"
+description = "gRPC transport for SIGIL session evidence (issue and verify session receipts)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+
+[[bin]]
+name = "sigil-session-server"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+prost = "0.14"
+serde_json.workspace = true
+sigil-core = { path = "../sigil-core" }
+sigil-session = { path = "../sigil-session" }
+thiserror.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = "0.14.9"
+tonic-prost = "0.14.9"
+
+[build-dependencies]
+protox = "0.10.0"
+tonic-prost-build = "0.14.9"
+
+[lints]
+workspace = true

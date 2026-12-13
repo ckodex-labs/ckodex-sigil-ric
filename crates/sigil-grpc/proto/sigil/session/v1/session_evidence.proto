@@ -1,0 +1,123 @@
+syntax = "proto3";
+
+package sigil.session.v1;
+
+// SessionEvidenceService issues and verifies session receipts for the session
+// gateway. SIGIL signs evidence. It does not own sessions, order events, or
+// authorise tool actions; the gateway and session runtime do.
+//
+// Raw prompts and tool data never cross this boundary: the effective model
+// input is sent as a SHA-384 digest. Artifact bytes are sent so SIGIL digests
+// them itself; SIGIL does not retain them.
+service SessionEvidenceService {
+  // Sign a receipt for one attempt.
+  rpc IssueSessionReceipt(IssueSessionReceiptRequest) returns (IssueSessionReceiptResponse);
+  // Verify a receipt against artifact bytes and the server's provisioned
+  // trust snapshot. Never uses a key supplied in the request.
+  rpc VerifySessionReceipt(VerifySessionReceiptRequest) returns (VerifySessionReceiptResponse);
+}
+
+enum ArtifactRole {
+  ARTIFACT_ROLE_UNSPECIFIED = 0;
+  ARTIFACT_ROLE_ORIGINAL = 1;
+  ARTIFACT_ROLE_DERIVATIVE = 2;
+}
+
+enum TerminalStatus {
+  TERMINAL_STATUS_UNSPECIFIED = 0;
+  TERMINAL_STATUS_COMPLETED = 1;
+  TERMINAL_STATUS_INTERRUPTED = 2;
+  TERMINAL_STATUS_COMPLETION_UNKNOWN = 3;
+  TERMINAL_STATUS_FAILED = 4;
+  TERMINAL_STATUS_CANCELLED = 5;
+}
+
+enum ParentKind {
+  PARENT_KIND_UNSPECIFIED = 0;
+  PARENT_KIND_RECEIPT = 1;
+  PARENT_KIND_ARTIFACT = 2;
+}
+
+message ParentRef {
+  ParentKind kind = 1;
+  // SHA-384, lowercase hex.
+  string digest = 2;
+}
+
+// Separate claims; one never stands in for another. This build signs only
+// gateway_observed receipts and refuses the other three with
+// FAILED_PRECONDITION until a verifier for each exists.
+message EvidenceBasis {
+  bool provider_signature_verified = 1;
+  bool gateway_observed = 2;
+  bool local_runtime_attested = 3;
+  bool watermark_signal_only = 4;
+}
+
+message IssueSessionReceiptRequest {
+  string tenant_id = 1;
+  string session_id = 2;
+  string turn_id = 3;
+  string attempt_id = 4;
+  ArtifactRole artifact_role = 5;
+  bytes artifact = 6;
+  string effective_input_digest = 7;
+  string model_id = 8;
+  string runtime_id = 9;
+  TerminalStatus terminal_status = 10;
+  ParentRef parent = 11;
+  optional string representation_receipt_digest = 12;
+  EvidenceBasis evidence_basis = 13;
+}
+
+message IssueSessionReceiptResponse {
+  // SignedSessionReceipt as JSON. The signature covers the domain label
+  // "sigil-session-receipt-v1", a newline, and the RFC 8785 body.
+  bytes receipt_json = 1;
+  // SHA-384 over the signed message; use it as a parent digest.
+  string receipt_digest = 2;
+  string artifact_digest = 3;
+}
+
+message VerifySessionReceiptRequest {
+  bytes receipt_json = 1;
+  bytes artifact = 2;
+  optional string expected_tenant_id = 3;
+  optional string expected_session_id = 4;
+  optional string expected_turn_id = 5;
+  optional string expected_attempt_id = 6;
+}
+
+enum Disposition {
+  DISPOSITION_UNSPECIFIED = 0;
+  DISPOSITION_ACCEPT = 1;
+  DISPOSITION_REJECT = 2;
+}
+
+enum RevocationStatus {
+  // The key is not in the trust snapshot.
+  REVOCATION_STATUS_UNSPECIFIED = 0;
+  REVOCATION_STATUS_GOOD = 1;
+  REVOCATION_STATUS_REVOKED = 2;
+  REVOCATION_STATUS_UNKNOWN = 3;
+}
+
+enum TrustFreshness {
+  TRUST_FRESHNESS_UNSPECIFIED = 0;
+  TRUST_FRESHNESS_CURRENT = 1;
+  TRUST_FRESHNESS_STALE = 2;
+  TRUST_FRESHNESS_NOT_YET_VALID = 3;
+}
+
+message VerifySessionReceiptResponse {
+  Disposition disposition = 1;
+  repeated string reasons = 2;
+  bool signature_valid = 3;
+  bool artifact_matches = 4;
+  repeated string binding_mismatches = 5;
+  string key_id = 6;
+  RevocationStatus revocation = 7;
+  string trust_snapshot_id = 8;
+  TrustFreshness trust_freshness = 9;
+  string receipt_digest = 10;
+}
