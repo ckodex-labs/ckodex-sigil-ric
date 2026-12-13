@@ -52,11 +52,18 @@ def _default_library_candidates() -> list[Path]:
     env_lib = os.environ.get("SIGIL_TIKTOKEN_LIB")
     if env_lib:
         candidates.append(Path(env_lib))
+    target_roots: list[Path] = []
+    env_target = os.environ.get("CARGO_TARGET_DIR")
+    if env_target:
+        target_roots.append(Path(env_target))
     root = _repo_root()
     if root is not None:
+        target_roots.append(root / "target")
+    for target_root in target_roots:
         for profile in ("release", "debug"):
             for filename in ("libsigil.dylib", "libsigil.so", "libsigil.dll"):
-                candidates.append(root / "target" / profile / filename)
+                candidates.append(target_root / profile / filename)
+    if root is not None:
         zig_lib = root / "zig" / "tiktoken" / "zig-out" / "lib"
         for filename in (
             "libzig_tiktoken.dylib",

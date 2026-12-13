@@ -12,6 +12,8 @@
         zig_tiktoken_decode_bytes;
         zig_tiktoken_free_bytes;
         zig_tiktoken_special_token_id;
+        zig_tiktoken_alloc;
+        zig_tiktoken_free;
         sigil_ffi_pin;
         sigil_version;
     local:

@@ -14,6 +14,7 @@ Either build the Rust-produced `libsigil` shared library (recommended):
 
 ```bash
 cargo build -p sigil-ffi --release
+bash scripts/build_ffi_shared.sh
 ```
 
 Or build `zig/tiktoken` directly as a shared library:
@@ -27,7 +28,7 @@ On Linux the output extension is `.so` (`libzig_tiktoken.so` / `libsigil.so`); o
 
 By default, `sigil_tiktoken` searches:
 1. `SIGIL_TIKTOKEN_LIB` (if set in the environment)
-2. `target/release/libsigil.{dylib,so,dll}` and `target/debug/libsigil.{dylib,so,dll}`
+2. `$CARGO_TARGET_DIR/{release,debug}/libsigil.{dylib,so,dll}` (when `CARGO_TARGET_DIR` is set) and `target/{release,debug}/libsigil.{dylib,so,dll}`
 3. `zig/tiktoken/zig-out/lib/libzig_tiktoken.{dylib,so,dll}` (and `zig_tiktoken.dll`)
 
 ## Usage
