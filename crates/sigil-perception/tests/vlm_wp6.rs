@@ -22,19 +22,40 @@ use sigil_perception::vlm::{
 /// The Qwen2-VL-2B files the interpreter tests run against. SIGIL does not
 /// redistribute them: `scripts/reference/fetch_qwen2vl_assets.sh` fetches them
 /// from their Hugging Face repository at the pinned revision into
-/// `.ref-models/qwen2-vl-2b` (or set `SIGIL_QWEN2VL_ASSETS`). Missing files fail
-/// the test; they are never skipped.
+/// `.ref-models/qwen2-vl-2b` or the shared user cache (or set
+/// `SIGIL_QWEN2VL_ASSETS`). Missing or mismatched files fail the test; they
+/// are never skipped.
 fn assets() -> PathBuf {
-    let dir = std::env::var_os("SIGIL_QWEN2VL_ASSETS").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.ref-models/qwen2-vl-2b"),
-        PathBuf::from,
+    if let Some(explicit) = std::env::var_os("SIGIL_QWEN2VL_ASSETS").filter(|v| !v.is_empty()) {
+        let dir = PathBuf::from(explicit);
+        assert!(
+            dir.join("tokenizer.json").is_file(),
+            "Qwen2-VL assets missing at {} (SIGIL_QWEN2VL_ASSETS): run scripts/reference/fetch_qwen2vl_assets.sh",
+            dir.display()
+        );
+        return dir;
+    }
+    let mut candidates =
+        vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.ref-models/qwen2-vl-2b")];
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        candidates.push(PathBuf::from(xdg).join("sigil/ref-models/qwen2-vl-2b"));
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        candidates.push(PathBuf::from(home).join(".cache/sigil/ref-models/qwen2-vl-2b"));
+    }
+    if let Some(found) = candidates.iter().find(|dir| dir.is_dir()) {
+        assert!(
+            found.join("tokenizer.json").is_file(),
+            "Qwen2-VL assets incomplete at {}: run scripts/reference/fetch_qwen2vl_assets.sh",
+            found.display()
+        );
+        return found.clone();
+    }
+    let searched: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
+    panic!(
+        "Qwen2-VL assets missing (checked {}): run scripts/reference/fetch_qwen2vl_assets.sh or set SIGIL_QWEN2VL_ASSETS",
+        searched.join(", ")
     );
-    assert!(
-        dir.join("tokenizer.json").is_file(),
-        "Qwen2-VL assets missing at {}: run scripts/reference/fetch_qwen2vl_assets.sh",
-        dir.display()
-    );
-    dir
 }
 
 fn interpreter() -> Qwen2VlInterpreter {

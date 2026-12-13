@@ -4,7 +4,7 @@
 //! so its embedded input binds the admitted representation and the
 //! retrieval interpreter resolves (CV-RIC-039).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use sigil_core::delegation::AuthorityCeiling;
@@ -16,13 +16,32 @@ use sigil_core::types::{Provenance, TextSegment, TrustLevel};
 use sigil_core::{Sigil, Vocab};
 use sigil_perception::vlm::{QWEN2_VL_2B, Qwen2VlInterpreter};
 
+fn qwen2vl_assets_dir() -> PathBuf {
+    if let Some(explicit) = std::env::var_os("SIGIL_QWEN2VL_ASSETS").filter(|v| !v.is_empty()) {
+        return PathBuf::from(explicit);
+    }
+    let mut candidates =
+        vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.ref-models/qwen2-vl-2b")];
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        candidates.push(PathBuf::from(xdg).join("sigil/ref-models/qwen2-vl-2b"));
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        candidates.push(PathBuf::from(home).join(".cache/sigil/ref-models/qwen2-vl-2b"));
+    }
+    if let Some(found) = candidates.iter().find(|dir| dir.is_dir()) {
+        return found.clone();
+    }
+    let searched: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
+    panic!(
+        "Qwen2-VL assets missing (checked {}): run scripts/reference/fetch_qwen2vl_assets.sh or set SIGIL_QWEN2VL_ASSETS",
+        searched.join(", ")
+    );
+}
+
 /// The pinned Qwen2-VL interpreter. Fetched, not vendored:
 /// scripts/reference/fetch_qwen2vl_assets.sh.
 fn qwen2vl_interpreter() -> Qwen2VlInterpreter {
-    let assets = std::env::var_os("SIGIL_QWEN2VL_ASSETS").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.ref-models/qwen2-vl-2b"),
-        std::path::PathBuf::from,
-    );
+    let assets = qwen2vl_assets_dir();
     Qwen2VlInterpreter::load(&assets, &QWEN2_VL_2B).unwrap_or_else(|e| {
         panic!(
             "Qwen2-VL assets at {}: {e} (run scripts/reference/fetch_qwen2vl_assets.sh)",

@@ -430,4 +430,5 @@ fn divergence_channel_uses_divergence_kind() {
     );
 }
 
+mod nesting;
 mod render;
