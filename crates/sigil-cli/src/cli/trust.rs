@@ -10,8 +10,8 @@ pub use ops::{
     trust_sign_command, trust_sign_command_with_passphrase,
 };
 pub use render::{
-    render_session_receipt_verification, render_trust_inspect, render_trust_sign,
-    render_trust_snapshot, render_trust_verify,
+    render_session_receipt_verification, render_session_receipt_verification_explained,
+    render_trust_inspect, render_trust_sign, render_trust_snapshot, render_trust_verify,
 };
 pub(crate) use verify::freshness_str;
 pub use verify::{trust_verify_command, verify_session_receipt_command};

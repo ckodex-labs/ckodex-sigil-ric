@@ -9,7 +9,7 @@ use crate::cli::results::{BatchDecodeResult, BatchTokenizeResult, DecodeResult};
 use sigil_core::attestation::DsseEnvelope;
 use sigil_core::types::Verdict;
 use sigil_core::{AgentEnvelope, CapabilityLease, RevocationRegistry};
-use sigil_mcp::McpInspection;
+use sigil_mcp::{McpInspection, McpToolCallInspection};
 use sigil_multimodal::MultimodalAssessment;
 use sigil_probe::{HealthAction, HealthReport};
 use sigil_s::{CompositeVerdict, SentinelVerdict};
@@ -104,6 +104,23 @@ pub fn render_mcp(r: &McpInspection, color: bool) -> String {
         truncate(&r.evidence.request_hash, 12),
         truncate(&r.evidence.response_hash, 12)
     ));
+    out
+}
+
+pub fn render_mcp_tool_call(r: &McpToolCallInspection, color: bool) -> String {
+    let mut out = verdict_line(&r.verdict, color);
+    out.push_str(&format!(
+        "  server      {} · tool {} (pin_verified {} · drift {})\n  schema      {} · taint {}\n",
+        r.server_id,
+        r.tool_name,
+        r.pin_verified,
+        r.drift_detected,
+        r.schema_valid,
+        sev(r.accumulated_taint, color)
+    ));
+    if !r.reasons.is_empty() {
+        out.push_str(&format!("  reasons     {}\n", r.reasons.join(", ")));
+    }
     out
 }
 

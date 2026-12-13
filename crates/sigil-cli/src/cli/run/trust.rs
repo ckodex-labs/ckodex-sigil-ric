@@ -3,7 +3,7 @@ use crate::cli::doctor::{DoctorCommand, render_doctor, run_doctor_checks};
 use crate::cli::output::Printer;
 use crate::cli::trust::{
     TrustCommand, TrustSubcommand, VerifySessionReceiptCommand,
-    render_session_receipt_verification, render_trust_inspect, render_trust_sign,
+    render_session_receipt_verification_explained, render_trust_inspect, render_trust_sign,
     render_trust_snapshot, render_trust_verify, trust_add_key_command, trust_init_command,
     trust_inspect_command, trust_revoke_command, trust_sign_command_with_passphrase,
     trust_verify_command, verify_session_receipt_command,
@@ -51,7 +51,9 @@ pub(super) fn verify_session_receipt(
     command: &VerifySessionReceiptCommand,
 ) -> Result<()> {
     let outcome = verify_session_receipt_command(command)?;
-    printer.emit(&outcome, render_session_receipt_verification)?;
+    printer.emit(&outcome, |o| {
+        render_session_receipt_verification_explained(o, command.explain)
+    })?;
     exit_unless_valid(outcome.valid);
     Ok(())
 }

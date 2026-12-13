@@ -109,6 +109,12 @@ pub struct TrustVerifyCommand {
     /// Evaluation timestamp override (Unix seconds, defaults to now).
     #[arg(long)]
     pub now_unix: Option<u64>,
+    /// Verify a DSSE in-toto envelope instead of a direct receipt (auto-detected if omitted).
+    #[arg(long, default_value_t = false)]
+    pub dsse: bool,
+    /// Print per-check verification details and remediation hints in human output.
+    #[arg(long, default_value_t = false)]
+    pub explain: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -143,6 +149,12 @@ pub struct VerifySessionReceiptCommand {
     /// Evaluation timestamp override (Unix seconds, defaults to now).
     #[arg(long)]
     pub now_unix: Option<u64>,
+    /// Verify a DSSE in-toto envelope instead of a direct receipt (auto-detected if omitted).
+    #[arg(long, default_value_t = false)]
+    pub dsse: bool,
+    /// Print per-check verification details and remediation hints in human output.
+    #[arg(long, default_value_t = false)]
+    pub explain: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

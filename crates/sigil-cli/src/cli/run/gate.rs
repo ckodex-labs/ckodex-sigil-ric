@@ -1,11 +1,16 @@
 use super::Context;
 use crate::cli::commands::*;
 use crate::cli::helpers::*;
+use crate::cli::output::Printer;
 use crate::cli::types::*;
 use crate::cli::{human_reports, vlm};
 use anyhow::Result;
+use sigil_core::signing::sha384_hex;
 use sigil_core::types::{Provenance, TextSegment};
-use sigil_mcp::{EvidenceSink, McpEvidenceRecord, McpGate, McpScanConfig, McpSession};
+use sigil_mcp::{
+    EvidenceSink, McpEvidenceRecord, McpGate, McpScanConfig, McpSession, ToolDefinition,
+    canonical_json,
+};
 use sigil_multimodal::{ModalInput, Modality};
 use sigil_probe::{
     BaselineProfile, BoundaryProbe, CanaryCase, FingerprintProbe, ProbeConfig, ProbeEngine,
@@ -16,6 +21,7 @@ use std::sync::{Arc, Mutex};
 
 pub(super) fn mcp(ctx: Context, command: McpCommand) -> Result<()> {
     let printer = ctx.printer;
+    let max_bytes = ctx.max_input_bytes;
     let mut gate = McpGate::new(ctx.policy, McpScanConfig::default(), ctx.vocab)?;
     if let Some(signer) = ctx.receipt_signer.as_ref() {
         gate = gate.with_receipt_signer(Arc::clone(signer));
@@ -27,19 +33,61 @@ pub(super) fn mcp(ctx: Context, command: McpCommand) -> Result<()> {
         }
         None => McpSession::new(gate),
     };
-    let response =
-        read_command_text_with_limit(&command.input, &command.text, ctx.max_input_bytes)?;
-    let schema = match command.schema {
-        Some(path) => Some(parse_schema(&path)?),
+    if command.tool_name.is_some() {
+        return mcp_tool_call(&mut session, printer, &command, max_bytes);
+    }
+    let response = read_command_text_with_limit(&command.input, &command.text, max_bytes)?;
+    let schema = command
+        .schema
+        .as_ref()
+        .map(|p| parse_schema(p))
+        .transpose()?;
+    let request_hash = command
+        .request_hash
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("--request-hash is required for MCP response gating"))?;
+    let inspection =
+        session.inspect_response(&command.server_id, request_hash, &response, schema.as_ref())?;
+    printer.emit(&inspection, |i| human_reports::render_mcp(i, printer.color))?;
+    exit_on_verdict(&inspection.verdict, command.fail_on);
+    Ok(())
+}
+
+fn mcp_tool_call(
+    session: &mut McpSession,
+    printer: Printer,
+    command: &McpCommand,
+    max_bytes: u64,
+) -> Result<()> {
+    let tool_name = command
+        .tool_name
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("missing --tool-name"))?;
+    let args_raw = read_command_text_with_limit(&command.call_args, &command.arguments, max_bytes)?;
+    let arguments: serde_json::Value = serde_json::from_str(&args_raw)?;
+    let tool_def: Option<ToolDefinition> = match command.tool_def.as_ref() {
+        Some(path) => {
+            let raw = read_bounded_to_string(path, max_bytes, "MCP tool definition")?;
+            let def: ToolDefinition = serde_json::from_str(&raw)?;
+            let _ = session.register_tool(&command.server_id, &def)?;
+            Some(def)
+        }
         None => None,
     };
-    let inspection = session.inspect_response(
+    let request_hash = command.request_hash.clone().unwrap_or_else(|| {
+        let canonical = canonical_json(&arguments);
+        sha384_hex(format!("{}:{tool_name}:{canonical}", command.server_id).as_bytes())
+    });
+    let inspection = session.inspect_tool_call(
         &command.server_id,
-        &command.request_hash,
-        &response,
-        schema.as_ref(),
+        tool_name,
+        &request_hash,
+        &arguments,
+        tool_def.as_ref(),
     )?;
-    printer.emit(&inspection, |i| human_reports::render_mcp(i, printer.color))?;
+    printer.emit(&inspection, |i| {
+        human_reports::render_mcp_tool_call(i, printer.color)
+    })?;
     exit_on_verdict(&inspection.verdict, command.fail_on);
     Ok(())
 }

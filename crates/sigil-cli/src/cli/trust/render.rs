@@ -50,6 +50,13 @@ pub fn render_trust_verify(o: &TrustVerifyOutcome) -> String {
 }
 
 pub fn render_session_receipt_verification(o: &SessionReceiptVerificationOutcome) -> String {
+    render_session_receipt_verification_explained(o, false)
+}
+
+pub fn render_session_receipt_verification_explained(
+    o: &SessionReceiptVerificationOutcome,
+    explain: bool,
+) -> String {
     let mut out = format!(
         "  SESSION RECEIPT  {}\n  snapshot    {} v{}\n  key id      {}\n  signature   {}\n  artifact    {}\n  freshness   {}\n",
         o.disposition.to_uppercase(),
@@ -63,5 +70,36 @@ pub fn render_session_receipt_verification(o: &SessionReceiptVerificationOutcome
     for r in &o.reasons {
         out.push_str(&format!("  reason      {}: {}\n", r.code, r.detail));
     }
+    if explain {
+        append_explained_checks(&mut out, o);
+    }
     out
+}
+
+fn append_explained_checks(out: &mut String, o: &SessionReceiptVerificationOutcome) {
+    let rev = o
+        .revocation
+        .map(|s| format!("{s:?}").to_lowercase())
+        .unwrap_or_else(|| "unknown".to_string());
+    out.push_str(&format!(
+        "  checks\n    - signature: {}\n    - artifact: {}\n    - bindings: {}\n    - revocation: {}\n    - freshness: {}\n",
+        pass_fail(o.signature_valid),
+        pass_fail(o.artifact_matches),
+        if o.binding_mismatches.is_empty() {
+            "pass".to_string()
+        } else {
+            format!("fail ({})", o.binding_mismatches.join(", "))
+        },
+        rev,
+        o.freshness
+    ));
+    if !o.valid {
+        out.push_str(
+            "  hint        Re-check the trust snapshot (--trust-snapshot / --trust-root), retained artifact bytes, and expected --tenant/--session/--turn/--attempt bindings.\n",
+        );
+    }
+}
+
+fn pass_fail(ok: bool) -> &'static str {
+    if ok { "pass" } else { "fail" }
 }

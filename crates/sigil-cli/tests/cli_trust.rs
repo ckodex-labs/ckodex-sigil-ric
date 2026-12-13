@@ -6,8 +6,10 @@ use sigil_session::{
     ArtifactRole, AttemptOutcome, EvidenceClaim, EvidenceKind, TerminalStatus, TrustTier,
     issue_session_receipt, spki_key_id_for_signer,
 };
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use tempfile::TempDir;
 
 fn sigil(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_sigil-cli"))
@@ -640,4 +642,55 @@ fn assert_encrypted_doctor_and_scan(
         "hello world",
     ]);
     assert_eq!(ok_result(&scan)["receipt"]["signature"]["key_id"], key_id);
+}
+
+fn run_dsse_verify_explain(dsse: &Path, art: &Path, snap: &Path, now: &str) -> Output {
+    sigil(&[
+        "--format",
+        "human",
+        "verify-session-receipt",
+        "--receipt",
+        dsse.to_str().unwrap(),
+        "--artifact",
+        art.to_str().unwrap(),
+        "--trust-snapshot",
+        snap.to_str().unwrap(),
+        "--dsse",
+        "--explain",
+        "--now-unix",
+        now,
+    ])
+}
+
+#[test]
+fn verify_session_receipt_dsse_and_explain_flags() {
+    let dir = TempDir::new().expect("tempdir");
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/session/v2_vectors.json");
+    let raw: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root).expect("vectors")).expect("json");
+    let vec = &raw["vectors"][0];
+    let dsse = dir.path().join("receipt.dsse.json");
+    let art = dir.path().join("artifact.txt");
+    let snap = dir.path().join("snapshot.json");
+    fs::write(&dsse, serde_json::to_vec(&vec["dsse_envelope"]).unwrap()).unwrap();
+    fs::write(&art, vec["artifact_utf8"].as_str().unwrap().as_bytes()).unwrap();
+    fs::write(&snap, serde_json::to_vec(&vec["trust_snapshot"]).unwrap()).unwrap();
+    let now = vec["now_unix"].as_u64().unwrap().to_string();
+
+    let ok = run_dsse_verify_explain(&dsse, &art, &snap, &now);
+    assert!(ok.status.success());
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    assert!(stdout.contains("ACCEPT"));
+    assert!(stdout.contains("- signature: pass"));
+    assert!(stdout.contains("- artifact: pass"));
+
+    let bad_art = dir.path().join("tampered.txt");
+    fs::write(&bad_art, b"tampered artifact bytes").unwrap();
+    let bad = run_dsse_verify_explain(&dsse, &bad_art, &snap, &now);
+    assert_eq!(bad.status.code(), Some(1));
+    let bad_out = String::from_utf8_lossy(&bad.stdout);
+    assert!(bad_out.contains("REJECT"));
+    assert!(bad_out.contains("artifact_mismatch"));
+    assert!(bad_out.contains("hint"));
 }

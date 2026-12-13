@@ -8,9 +8,10 @@ use crate::cli::helpers::{
 };
 use anyhow::{Result, anyhow};
 use sigil_session::{
-    Disposition, ExpectedBinding, FileHighWaterMarkStore, Freshness, HighWaterMarkStore, Rejection,
-    RejectionDetail, SignedSessionReceipt, SignedTrustSnapshot, TrustError, TrustRootPolicy,
-    TrustSnapshot, VerificationReport, verify_session_receipt,
+    Disposition, DsseEnvelope, ExpectedBinding, FileHighWaterMarkStore, Freshness,
+    HighWaterMarkStore, Rejection, RejectionDetail, SignedSessionReceipt, SignedTrustSnapshot,
+    TrustError, TrustRootPolicy, TrustSnapshot, VerificationReport, verify_dsse_session_receipt,
+    verify_session_receipt,
 };
 use std::path::Path;
 
@@ -84,7 +85,7 @@ fn build_trust_verify_outcome(
 pub fn verify_session_receipt_command(
     cmd: &VerifySessionReceiptCommand,
 ) -> Result<SessionReceiptVerificationOutcome> {
-    let receipt = load_session_receipt(&cmd.receipt)?;
+    let receipt = load_session_receipt(&cmd.receipt, cmd.dsse)?;
     let artifact = read_bounded_bytes(&cmd.artifact, MAX_INPUT_BYTES, "artifact")?;
     let (snapshot, rollback_detected) = load_snapshot_for_session_verify(
         &cmd.trust_snapshot,
@@ -98,7 +99,14 @@ pub fn verify_session_receipt_command(
         attempt_id: cmd.attempt.clone(),
     };
     let now_unix = cmd.now_unix.unwrap_or_else(unix_now_secs);
-    let report = verify_session_receipt(&receipt, &artifact, &binding, &snapshot, now_unix);
+    let report = match &receipt {
+        SessionReceiptInput::Direct(direct) => {
+            verify_session_receipt(direct, &artifact, &binding, &snapshot, now_unix)
+        }
+        SessionReceiptInput::Dsse(envelope) => {
+            verify_dsse_session_receipt(envelope, &artifact, &binding, &snapshot, now_unix)
+        }
+    };
     Ok(session_outcome_from_report(report, rollback_detected))
 }
 
@@ -165,13 +173,28 @@ fn check_optional_hwm(hwm_path: Option<&Path>, version: u64) -> Result<bool> {
     }
 }
 
-fn load_session_receipt(path: &Path) -> Result<SignedSessionReceipt> {
+enum SessionReceiptInput {
+    Direct(Box<SignedSessionReceipt>),
+    Dsse(DsseEnvelope),
+}
+
+fn load_session_receipt(path: &Path, force_dsse: bool) -> Result<SessionReceiptInput> {
     let raw = read_bounded_to_string(path, MAX_INPUT_BYTES, "session receipt")?;
     let mut val: serde_json::Value = serde_json::from_str(&raw)?;
     if let Some(result) = val.get("result") {
         val = result.clone();
     }
-    Ok(serde_json::from_value(val)?)
+    let looks_dsse = force_dsse
+        || (val.get("payloadType").is_some()
+            && val.get("payload").is_some()
+            && val.get("signatures").is_some());
+    if looks_dsse {
+        Ok(SessionReceiptInput::Dsse(serde_json::from_value(val)?))
+    } else {
+        Ok(SessionReceiptInput::Direct(Box::new(
+            serde_json::from_value(val)?,
+        )))
+    }
 }
 
 pub(crate) fn freshness_str(freshness: Freshness) -> &'static str {

@@ -343,31 +343,31 @@ def _verify_golden_vectors(sigil_cli: Path, go_cli: Path, work: Path) -> None:
         expected_disp = vec["expected_disposition"]
         expected_code = 0 if expected_disp == "accept" else 1
 
-        rust_out = _sigil_json(
-            _run(
-                [
-                    str(sigil_cli),
-                    "--format",
-                    "json",
-                    "verify-session-receipt",
-                    "--receipt",
-                    str(rcpt_path),
-                    "--artifact",
-                    str(art_path),
-                    "--trust-snapshot",
-                    str(snap_path),
-                    *binding_flags,
-                ],
-                allowed_codes=(expected_code,),
-            )
-        )
-        rust_reasons = [r["code"] for r in rust_out["reasons"]]
-        assert rust_out["disposition"] == expected_disp
-        assert rust_reasons == vec["expected_reasons"], f"rust {name}: {rust_reasons}"
-
         for dsse in (False, True):
             in_path = dsse_path if dsse else rcpt_path
             extra = ["--dsse"] if dsse else []
+            rust_out = _sigil_json(
+                _run(
+                    [
+                        str(sigil_cli),
+                        "--format",
+                        "json",
+                        "verify-session-receipt",
+                        "--receipt",
+                        str(in_path),
+                        "--artifact",
+                        str(art_path),
+                        "--trust-snapshot",
+                        str(snap_path),
+                        *extra,
+                        *binding_flags,
+                    ],
+                    allowed_codes=(expected_code,),
+                )
+            )
+            rust_reasons = [r["code"] for r in rust_out["reasons"]]
+            assert rust_out["disposition"] == expected_disp, f"rust dsse={dsse} {name}: {rust_out}"
+            assert rust_reasons == vec["expected_reasons"], f"rust dsse={dsse} {name}: {rust_reasons}"
             go_out = json.loads(
                 _run(
                     [

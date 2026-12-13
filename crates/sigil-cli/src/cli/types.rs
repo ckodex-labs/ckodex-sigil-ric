@@ -195,12 +195,12 @@ pub struct TokenIdsBatchCommand {
 
 #[derive(clap::Args, Debug)]
 pub struct McpCommand {
-    /// Identifier of the MCP server whose response is being gated.
+    /// Identifier of the MCP server being gated.
     #[arg(long)]
     pub server_id: String,
-    /// Hash of the request the response claims to answer.
-    #[arg(long)]
-    pub request_hash: String,
+    /// Hash of the request the response claims to answer (auto-derived if omitted in `--tool-name` mode).
+    #[arg(long, required_unless_present = "tool_name")]
+    pub request_hash: Option<String>,
     /// Response file to gate ("-" reads stdin; piped stdin is used when
     /// neither --input nor --text is given).
     #[arg(long)]
@@ -211,6 +211,18 @@ pub struct McpCommand {
     /// JSON schema the response is expected to satisfy.
     #[arg(long)]
     pub schema: Option<PathBuf>,
+    /// Pre-invocation mode: tool name to inspect before execution (uses `--call-args` or `--arguments`).
+    #[arg(long)]
+    pub tool_name: Option<String>,
+    /// Optional `ToolDefinition` JSON file to pin and validate against during `--tool-name` inspection.
+    #[arg(long, requires = "tool_name")]
+    pub tool_def: Option<PathBuf>,
+    /// JSON arguments file for `--tool-name` pre-invocation inspection ("-" reads stdin).
+    #[arg(long, requires = "tool_name", conflicts_with = "arguments")]
+    pub call_args: Option<PathBuf>,
+    /// Inline JSON arguments string for `--tool-name` pre-invocation inspection.
+    #[arg(long, requires = "tool_name", conflicts_with = "call_args")]
+    pub arguments: Option<String>,
     /// Exit non-zero when the gate verdict reaches this level.
     #[arg(long, value_enum, default_value = "deny")]
     pub fail_on: FailOn,
