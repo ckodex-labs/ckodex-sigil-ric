@@ -306,27 +306,29 @@ fn dispatch(cli: Cli) -> Result<()> {
         Commands::VerifyAttestation(command) => {
             proof::verify_attestation(printer, &command, max_input_bytes)
         }
-        Commands::LeaseVerify(command) => proof::lease_verify(printer, &command),
-        Commands::EnvelopeVerify(command) => proof::envelope_verify(printer, &command),
-        Commands::LeaseRevoke(command) => proof::lease_revoke(printer, &command),
+        Commands::LeaseVerify(command) => proof::lease_verify(printer, &command, max_input_bytes),
+        Commands::EnvelopeVerify(command) => {
+            proof::envelope_verify(printer, &command, max_input_bytes)
+        }
+        Commands::LeaseRevoke(command) => proof::lease_revoke(printer, &command, max_input_bytes),
         Commands::LeaseCreate(command) => {
-            let signer = resolve_receipt_signer(
-                opts.signing_key,
-                opts.signing_key_passphrase_file,
-                opts.sigstore_keyless,
-            )?;
-            proof::lease_create(printer, signer.as_deref(), &command)
+            let signer = signer_for(&opts)?;
+            proof::lease_create(printer, signer.as_deref(), &command, max_input_bytes)
         }
         Commands::EnvelopeCreate(command) => {
-            let signer = resolve_receipt_signer(
-                opts.signing_key,
-                opts.signing_key_passphrase_file,
-                opts.sigstore_keyless,
-            )?;
-            proof::envelope_create(printer, signer.as_deref(), &command)
+            let signer = signer_for(&opts)?;
+            proof::envelope_create(printer, signer.as_deref(), &command, max_input_bytes)
         }
         other => dispatch_with_context(&opts, other),
     }
+}
+
+fn signer_for(opts: &GlobalOpts<'_>) -> Result<Option<Arc<dyn ReceiptSigner>>> {
+    resolve_receipt_signer(
+        opts.signing_key,
+        opts.signing_key_passphrase_file,
+        opts.sigstore_keyless,
+    )
 }
 
 fn dispatch_with_context(opts: &GlobalOpts<'_>, command: Commands) -> Result<()> {

@@ -61,20 +61,25 @@ pub(super) fn lease_create(
     printer: Printer,
     receipt_signer: Option<&dyn ReceiptSigner>,
     command: &LeaseCreateCommand,
+    max_input_bytes: u64,
 ) -> Result<()> {
-    let lease = lease_create_command(command, receipt_signer)?;
+    let lease = lease_create_command_with_limit(command, receipt_signer, max_input_bytes)?;
     printer.emit(&lease, |l| human_reports::render_lease(l, printer.color))
 }
 
-pub(super) fn lease_verify(printer: Printer, command: &LeaseVerifyCommand) -> Result<()> {
-    let mut outcome = lease_verify_command(command)?;
+pub(super) fn lease_verify(
+    printer: Printer,
+    command: &LeaseVerifyCommand,
+    max_input_bytes: u64,
+) -> Result<()> {
+    let mut outcome = lease_verify_command_with_limit(command, max_input_bytes)?;
     if !outcome.valid {
         let hint = inline_key_path_hint(command.key.as_deref(), "--key-file")
             .or_else(|| first_hop_key_hint(&command.hop_keys));
         append_hint(&mut outcome.error, hint);
     }
     printer.emit(&outcome, |o| {
-        human_reports::render_lease_verification(o, printer.color)
+        human_reports::render_lease_verification(o, command.explain, printer.color)
     })?;
     exit_unless_valid(outcome.valid);
     Ok(())
@@ -84,15 +89,20 @@ pub(super) fn envelope_create(
     printer: Printer,
     receipt_signer: Option<&dyn ReceiptSigner>,
     command: &EnvelopeCreateCommand,
+    max_input_bytes: u64,
 ) -> Result<()> {
-    let envelope = envelope_create_command(command, receipt_signer)?;
+    let envelope = envelope_create_command_with_limit(command, receipt_signer, max_input_bytes)?;
     printer.emit(&envelope, |e| {
         human_reports::render_envelope(e, printer.color)
     })
 }
 
-pub(super) fn envelope_verify(printer: Printer, command: &EnvelopeVerifyCommand) -> Result<()> {
-    let mut outcome = envelope_verify_command(command)?;
+pub(super) fn envelope_verify(
+    printer: Printer,
+    command: &EnvelopeVerifyCommand,
+    max_input_bytes: u64,
+) -> Result<()> {
+    let mut outcome = envelope_verify_command_with_limit(command, max_input_bytes)?;
     if !outcome.valid {
         let hint = inline_key_path_hint(command.key.as_deref(), "--key-file")
             .or_else(|| inline_key_path_hint(command.receipt_key.as_deref(), "--receipt-key-file"))
@@ -100,14 +110,18 @@ pub(super) fn envelope_verify(printer: Printer, command: &EnvelopeVerifyCommand)
         append_hint(&mut outcome.error, hint);
     }
     printer.emit(&outcome, |o| {
-        human_reports::render_envelope_verification(o, printer.color)
+        human_reports::render_envelope_verification(o, command.explain, printer.color)
     })?;
     exit_unless_valid(outcome.valid);
     Ok(())
 }
 
-pub(super) fn lease_revoke(printer: Printer, command: &LeaseRevokeCommand) -> Result<()> {
-    let registry = lease_revoke_command(command)?;
+pub(super) fn lease_revoke(
+    printer: Printer,
+    command: &LeaseRevokeCommand,
+    max_input_bytes: u64,
+) -> Result<()> {
+    let registry = lease_revoke_command_with_limit(command, max_input_bytes)?;
     printer.emit(&registry, |r| {
         human_reports::render_lease_revoke(r, printer.color)
     })

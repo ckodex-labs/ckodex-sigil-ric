@@ -122,3 +122,52 @@ fn render_sentinel_verdict_scores() {
     let rendered = render_sentinel(&v, false);
     assert!(rendered.contains("SENTINEL"));
 }
+
+#[test]
+fn render_lease_and_envelope_verification_explain() {
+    use crate::cli::commands::{
+        CheckStatus, EnvelopeVerificationOutcome, LeaseVerificationOutcome, VerificationCheck,
+        VerificationReason,
+    };
+
+    let lease_ok = LeaseVerificationOutcome {
+        valid: true,
+        lease_id: Some("lease_root_1".to_string()),
+        depth: Some(0),
+        delegatee: Some("agent://w".to_string()),
+        authority_ceiling: Some("act".to_string()),
+        chain_length: Some(1),
+        error: None,
+        checks: vec![VerificationCheck {
+            name: "input_loaded".to_string(),
+            status: CheckStatus::Pass,
+            detail: "loaded".to_string(),
+        }],
+        reasons: Vec::new(),
+    };
+    let lease_s = render_lease_verification(&lease_ok, true, false);
+    assert!(lease_s.contains("[PASS] input_loaded"), "{lease_s}");
+    assert!(lease_s.contains("remediation: none required"), "{lease_s}");
+
+    let env_bad = EnvelopeVerificationOutcome {
+        valid: false,
+        envelope_id: Some("env_1".to_string()),
+        lease_id: Some("lease_d1_1".to_string()),
+        delegatee: Some("agent://w".to_string()),
+        representation_digest: Some("abc".to_string()),
+        error: Some("delegated lease".to_string()),
+        checks: vec![VerificationCheck {
+            name: "chain_and_lease".to_string(),
+            status: CheckStatus::Fail,
+            detail: "delegated lease".to_string(),
+        }],
+        reasons: vec![VerificationReason {
+            code: "delegated_lease_requires_chain".to_string(),
+            detail: "delegated lease".to_string(),
+        }],
+    };
+    let env_s = render_envelope_verification(&env_bad, true, false);
+    assert!(env_s.contains("[FAIL] chain_and_lease"), "{env_s}");
+    assert!(env_s.contains("delegated_lease_requires_chain"), "{env_s}");
+    assert!(env_s.contains("--chain"), "{env_s}");
+}

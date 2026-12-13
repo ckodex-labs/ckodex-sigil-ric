@@ -1,3 +1,4 @@
+pub mod args_bench;
 pub mod args_delegation;
 pub mod args_perceive;
 pub mod args_vlm;
@@ -9,6 +10,7 @@ pub mod doctor;
 pub mod helpers;
 pub mod human;
 pub mod human_reports;
+pub mod human_verify;
 pub mod output;
 pub mod perceive;
 pub mod results;

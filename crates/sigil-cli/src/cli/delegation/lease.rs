@@ -1,3 +1,6 @@
+use super::verify_checks::{verify_chain_outcome, verify_single_lease_outcome};
+use crate::cli::commands::verify::{VerificationCheck, VerificationReason};
+use crate::cli::helpers::{MAX_INPUT_BYTES, read_bounded_to_string, resolve_key_input};
 use crate::cli::types::*;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -20,46 +23,56 @@ pub struct LeaseVerificationOutcome {
     pub chain_length: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    pub checks: Vec<VerificationCheck>,
+    pub reasons: Vec<VerificationReason>,
 }
 
 pub(super) fn load_receipt_from_path(
     path: &std::path::Path,
+    max_input_bytes: u64,
 ) -> Result<sigil_core::RepresentationReceipt> {
-    let contents = fs::read_to_string(path)
-        .with_context(|| format!("read receipt from {}", path.display()))?;
+    let contents = read_bounded_to_string(path, max_input_bytes, "receipt")?;
     let mut value: serde_json::Value = serde_json::from_str(&contents)
         .with_context(|| format!("parse receipt JSON from {}", path.display()))?;
     if let Some(result) = value.get("result") {
         value = result.clone();
     }
     let receipt_value = value.get("receipt").unwrap_or(&value);
-    let receipt: sigil_core::RepresentationReceipt = serde_json::from_value(receipt_value.clone())
-        .with_context(|| format!("deserialize RepresentationReceipt from {}", path.display()))?;
-    Ok(receipt)
+    serde_json::from_value(receipt_value.clone())
+        .with_context(|| format!("deserialize RepresentationReceipt from {}", path.display()))
 }
 
-pub(super) fn load_lease_from_path(path: &std::path::Path) -> Result<sigil_core::CapabilityLease> {
-    let contents =
-        fs::read_to_string(path).with_context(|| format!("read lease from {}", path.display()))?;
+pub(super) fn load_lease_from_path(
+    path: &std::path::Path,
+    max_input_bytes: u64,
+) -> Result<sigil_core::CapabilityLease> {
+    let contents = read_bounded_to_string(path, max_input_bytes, "lease")?;
     let mut value: serde_json::Value = serde_json::from_str(&contents)
         .with_context(|| format!("parse lease JSON from {}", path.display()))?;
     if let Some(result) = value.get("result") {
         value = result.clone();
     }
     let lease_value = value.get("lease").unwrap_or(&value);
-    let lease: sigil_core::CapabilityLease = serde_json::from_value(lease_value.clone())
-        .with_context(|| format!("deserialize CapabilityLease from {}", path.display()))?;
-    Ok(lease)
+    serde_json::from_value(lease_value.clone())
+        .with_context(|| format!("deserialize CapabilityLease from {}", path.display()))
 }
 
 pub(super) fn load_revocation_registry_from_path(
     path: &std::path::Path,
+    max_input_bytes: u64,
 ) -> Result<sigil_core::RevocationRegistry> {
-    let contents = fs::read_to_string(path)
-        .with_context(|| format!("read revocation registry from {}", path.display()))?;
-    let registry: sigil_core::RevocationRegistry = serde_json::from_str(&contents)
-        .with_context(|| format!("parse RevocationRegistry JSON from {}", path.display()))?;
-    Ok(registry)
+    let contents = read_bounded_to_string(path, max_input_bytes, "revocation registry")?;
+    serde_json::from_str(&contents)
+        .with_context(|| format!("parse RevocationRegistry JSON from {}", path.display()))
+}
+
+pub(super) fn load_chain_from_path(
+    path: &std::path::Path,
+    max_input_bytes: u64,
+) -> Result<Vec<sigil_core::CapabilityLease>> {
+    let contents = read_bounded_to_string(path, max_input_bytes, "chain")?;
+    serde_json::from_str(&contents)
+        .with_context(|| format!("parse chain JSON from {}", path.display()))
 }
 
 /// Seconds since the Unix epoch, or 0 when the clock is before it.
@@ -83,15 +96,24 @@ pub fn lease_create_command(
     command: &LeaseCreateCommand,
     signer: Option<&dyn ReceiptSigner>,
 ) -> Result<sigil_core::CapabilityLease> {
+    lease_create_command_with_limit(command, signer, MAX_INPUT_BYTES)
+}
+
+/// Creates a new root or delegated capability lease with bounded file reads.
+pub fn lease_create_command_with_limit(
+    command: &LeaseCreateCommand,
+    signer: Option<&dyn ReceiptSigner>,
+    max_input_bytes: u64,
+) -> Result<sigil_core::CapabilityLease> {
     use sigil_core::{Capability, CapabilityLease};
     use std::collections::BTreeSet;
 
-    let representation_digest = lease_representation_digest(command)?;
+    let representation_digest = lease_representation_digest(command, max_input_bytes)?;
     let capabilities: BTreeSet<Capability> = command.capabilities.iter().cloned().collect();
     let now = unix_now_secs();
 
     let lease: CapabilityLease = if let Some(ref parent_path) = command.parent {
-        let parent_lease = load_lease_from_path(parent_path)?;
+        let parent_lease = load_lease_from_path(parent_path, max_input_bytes)?;
         delegate_lease(
             command,
             &parent_lease,
@@ -112,9 +134,12 @@ pub fn lease_create_command(
 }
 
 /// The digest a new lease binds to: from `--receipt` when given, else `--representation-digest`.
-fn lease_representation_digest(command: &LeaseCreateCommand) -> Result<String> {
+fn lease_representation_digest(
+    command: &LeaseCreateCommand,
+    max_input_bytes: u64,
+) -> Result<String> {
     if let Some(ref receipt_path) = command.receipt {
-        let receipt = load_receipt_from_path(receipt_path)?;
+        let receipt = load_receipt_from_path(receipt_path, max_input_bytes)?;
         Ok(receipt.canonical_digest)
     } else if let Some(ref digest) = command.representation_digest {
         Ok(digest.clone())
@@ -175,7 +200,7 @@ fn issue_root_lease(
     create_root_lease(params, signer)
 }
 
-fn require_key_present(
+pub(super) fn require_key_present(
     key: Option<&str>,
     verdict: std::result::Result<(), sigil_core::DelegationError>,
 ) -> std::result::Result<(), sigil_core::DelegationError> {
@@ -208,53 +233,56 @@ pub(super) fn require_root_lease_standalone(
 
 /// Verifies a capability lease or full delegation chain.
 pub fn lease_verify_command(command: &LeaseVerifyCommand) -> Result<LeaseVerificationOutcome> {
-    use sigil_core::{CapabilityLease, validate_chain, validate_chain_with_keys, validate_lease};
+    lease_verify_command_with_limit(command, MAX_INPUT_BYTES)
+}
 
+/// Verifies a capability lease or full delegation chain with bounded file reads.
+pub fn lease_verify_command_with_limit(
+    command: &LeaseVerifyCommand,
+    max_input_bytes: u64,
+) -> Result<LeaseVerificationOutcome> {
     let now = command.now.unwrap_or_else(unix_now_secs);
     let registry = match command.revocation_registry {
-        Some(ref reg_path) => Some(load_revocation_registry_from_path(reg_path)?),
+        Some(ref reg_path) => Some(load_revocation_registry_from_path(
+            reg_path,
+            max_input_bytes,
+        )?),
         None => None,
     };
-
-    let resolved_key = crate::cli::helpers::resolve_key_input(
+    let resolved_key = resolve_key_input(
         command.key.as_deref(),
         command.key_file.as_ref(),
         "verification key",
     )?;
-
     if let Some(ref chain_path) = command.chain {
-        let contents = fs::read_to_string(chain_path)
-            .with_context(|| format!("read chain from {}", chain_path.display()))?;
-        let chain: Vec<CapabilityLease> = serde_json::from_str(&contents)
-            .with_context(|| format!("parse chain JSON from {}", chain_path.display()))?;
-        let verdict = if !command.hop_keys.is_empty() {
-            let hops: Vec<&str> = command.hop_keys.iter().map(String::as_str).collect();
-            validate_chain_with_keys(&chain, now, registry.as_ref(), &hops)
-        } else {
-            require_key_present(
-                resolved_key.as_deref(),
-                validate_chain(&chain, now, registry.as_ref(), resolved_key.as_deref()),
-            )
-        };
-        Ok(lease_outcome(chain.last(), chain.len(), verdict))
-    } else if let Some(ref lease_path) = command.lease {
-        let lease = load_lease_from_path(lease_path)?;
-        let verdict = require_key_present(
+        let chain = load_chain_from_path(chain_path, max_input_bytes)?;
+        Ok(verify_chain_outcome(
+            command,
+            &chain,
+            now,
+            registry.as_ref(),
             resolved_key.as_deref(),
-            validate_lease(&lease, now, registry.as_ref(), resolved_key.as_deref()),
-        )
-        .and_then(|()| require_root_lease_standalone(&lease));
-        Ok(lease_outcome(Some(&lease), 1, verdict))
+        ))
+    } else if let Some(ref lease_path) = command.lease {
+        let lease = load_lease_from_path(lease_path, max_input_bytes)?;
+        Ok(verify_single_lease_outcome(
+            &lease,
+            now,
+            registry.as_ref(),
+            resolved_key.as_deref(),
+        ))
     } else {
         Err(anyhow!("either --lease or --chain must be specified"))
     }
 }
 
 /// Reports a validation verdict against the lease at the end of the chain.
-fn lease_outcome<E: std::fmt::Display>(
+pub(super) fn lease_outcome<E: std::fmt::Display>(
     lease: Option<&sigil_core::CapabilityLease>,
     chain_length: usize,
     verdict: std::result::Result<(), E>,
+    checks: Vec<VerificationCheck>,
+    reasons: Vec<VerificationReason>,
 ) -> LeaseVerificationOutcome {
     LeaseVerificationOutcome {
         valid: verdict.is_ok(),
@@ -264,5 +292,7 @@ fn lease_outcome<E: std::fmt::Display>(
         authority_ceiling: lease.map(|l| l.authority_ceiling.to_string()),
         chain_length: Some(chain_length),
         error: verdict.err().map(|e| e.to_string()),
+        checks,
+        reasons,
     }
 }

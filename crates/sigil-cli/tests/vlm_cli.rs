@@ -13,17 +13,56 @@ fn repo(path: &str) -> PathBuf {
 /// The Qwen2-VL-2B files the interpreter tests run against. SIGIL does not
 /// redistribute them: `scripts/reference/fetch_qwen2vl_assets.sh` fetches them
 /// from their Hugging Face repository at the pinned revision into
-/// `.ref-models/qwen2-vl-2b` (or set `SIGIL_QWEN2VL_ASSETS`). Missing files fail
-/// the test; they are never skipped.
-fn qwen_assets() -> PathBuf {
-    let dir = std::env::var_os("SIGIL_QWEN2VL_ASSETS")
-        .map_or_else(|| repo(".ref-models/qwen2-vl-2b"), PathBuf::from);
-    assert!(
-        dir.join("tokenizer.json").is_file(),
-        "Qwen2-VL assets missing at {}: run scripts/reference/fetch_qwen2vl_assets.sh",
-        dir.display()
+/// `.ref-models/qwen2-vl-2b` (or set `SIGIL_QWEN2VL_ASSETS`, or populate
+/// `$XDG_CACHE_HOME/sigil/ref-models/qwen2-vl-2b` /
+/// `$HOME/.cache/sigil/ref-models/qwen2-vl-2b`). Missing files fail the test;
+/// they are never skipped.
+fn has_pinned_qwen2vl_files(dir: &Path) -> bool {
+    [
+        "tokenizer.json",
+        "chat_template.json",
+        "preprocessor_config.json",
+        "config.json",
+    ]
+    .iter()
+    .all(|name| dir.join(name).is_file())
+}
+
+fn qwen2vl_assets_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("SIGIL_QWEN2VL_ASSETS")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+    {
+        assert!(
+            has_pinned_qwen2vl_files(&dir),
+            "Qwen2-VL assets missing at SIGIL_QWEN2VL_ASSETS={}: run scripts/reference/fetch_qwen2vl_assets.sh",
+            dir.display()
+        );
+        return dir;
+    }
+
+    let mut candidates = vec![repo(".ref-models/qwen2-vl-2b")];
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        candidates.push(PathBuf::from(xdg).join("sigil/ref-models/qwen2-vl-2b"));
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        candidates.push(PathBuf::from(home).join(".cache/sigil/ref-models/qwen2-vl-2b"));
+    }
+
+    for candidate in &candidates {
+        if has_pinned_qwen2vl_files(candidate) {
+            return candidate.clone();
+        }
+    }
+
+    panic!(
+        "Qwen2-VL assets missing in any configured location ({}): run scripts/reference/fetch_qwen2vl_assets.sh or set SIGIL_QWEN2VL_ASSETS",
+        candidates
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
     );
-    dir
 }
 
 fn perceive(args: &[&str]) -> Output {
@@ -39,7 +78,7 @@ const QWEN: &str = "qwen2-vl/smart-resize-bicubic@transformers-4.57.6-slow";
 
 #[test]
 fn the_pinned_assets_bind_the_placeholder_stream() {
-    let assets = qwen_assets();
+    let assets = qwen2vl_assets_dir();
     let out = perceive(&[
         "--profile",
         QWEN,
@@ -71,7 +110,7 @@ fn assets_that_differ_from_their_pins_are_rejected() {
         "preprocessor_config.json",
         "config.json",
     ] {
-        std::fs::copy(qwen_assets().join(name), dir.path().join(name)).expect("copy");
+        std::fs::copy(qwen2vl_assets_dir().join(name), dir.path().join(name)).expect("copy");
     }
     std::fs::write(
         dir.path().join("chat_template.json"),
@@ -90,7 +129,7 @@ fn assets_that_differ_from_their_pins_are_rejected() {
 
 #[test]
 fn vlm_assets_need_a_profile() {
-    let assets = qwen_assets();
+    let assets = qwen2vl_assets_dir();
     let out = perceive(&["--vlm-assets", assets.to_str().expect("path")]);
     assert!(!out.status.success());
 }
@@ -98,7 +137,7 @@ fn vlm_assets_need_a_profile() {
 fn vlm_request(parts: &[String]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_sigil-cli"));
     cmd.args(["--format", "json", "vlm-request", "--vlm-assets"])
-        .arg(qwen_assets());
+        .arg(qwen2vl_assets_dir());
     for part in parts {
         cmd.arg("--part").arg(part);
     }

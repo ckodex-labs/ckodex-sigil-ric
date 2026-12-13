@@ -2,7 +2,7 @@ mod keygen;
 mod keygen_fencing;
 mod keygen_recovery;
 mod keygen_tx;
-mod verify;
+pub(crate) mod verify;
 
 #[cfg(test)]
 pub(super) use keygen::build_pub_fence_payload;

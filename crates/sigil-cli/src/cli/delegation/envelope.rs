@@ -1,12 +1,14 @@
+use super::envelope_checks::verify_envelope_outcome;
 use super::lease::{
-    load_lease_from_path, load_receipt_from_path, load_revocation_registry_from_path,
-    require_root_lease_standalone, unix_now_secs, write_pretty_json,
+    load_chain_from_path, load_lease_from_path, load_receipt_from_path,
+    load_revocation_registry_from_path, unix_now_secs, write_pretty_json,
 };
+use crate::cli::commands::verify::{VerificationCheck, VerificationReason};
+use crate::cli::helpers::{MAX_INPUT_BYTES, read_bounded_to_string, resolve_key_input};
 use crate::cli::types::*;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sigil_core::signing::ReceiptSigner;
-use std::fs;
 
 /// Outcome of sigil-cli envelope-verify.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -22,19 +24,22 @@ pub struct EnvelopeVerificationOutcome {
     pub representation_digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    pub checks: Vec<VerificationCheck>,
+    pub reasons: Vec<VerificationReason>,
 }
 
-fn load_envelope_from_path(path: &std::path::Path) -> Result<sigil_core::AgentEnvelope> {
-    let contents = fs::read_to_string(path)
-        .with_context(|| format!("read envelope from {}", path.display()))?;
+fn load_envelope_from_path(
+    path: &std::path::Path,
+    max_input_bytes: u64,
+) -> Result<sigil_core::AgentEnvelope> {
+    let contents = read_bounded_to_string(path, max_input_bytes, "envelope")?;
     let mut value: serde_json::Value = serde_json::from_str(&contents)
         .with_context(|| format!("parse envelope JSON from {}", path.display()))?;
     if let Some(result) = value.get("result") {
         value = result.clone();
     }
-    let envelope: sigil_core::AgentEnvelope = serde_json::from_value(value)
-        .with_context(|| format!("deserialize AgentEnvelope from {}", path.display()))?;
-    Ok(envelope)
+    serde_json::from_value(value)
+        .with_context(|| format!("deserialize AgentEnvelope from {}", path.display()))
 }
 
 /// Creates and signs an agent envelope binding a task receipt to a lease.
@@ -42,10 +47,19 @@ pub fn envelope_create_command(
     command: &EnvelopeCreateCommand,
     signer: Option<&dyn ReceiptSigner>,
 ) -> Result<sigil_core::AgentEnvelope> {
+    envelope_create_command_with_limit(command, signer, MAX_INPUT_BYTES)
+}
+
+/// Creates and signs an agent envelope with bounded file reads.
+pub fn envelope_create_command_with_limit(
+    command: &EnvelopeCreateCommand,
+    signer: Option<&dyn ReceiptSigner>,
+    max_input_bytes: u64,
+) -> Result<sigil_core::AgentEnvelope> {
     use sigil_core::{AgentEnvelope, payload_matches_receipt};
 
-    let lease = load_lease_from_path(&command.lease)?;
-    let receipt = load_receipt_from_path(&command.receipt)?;
+    let lease = load_lease_from_path(&command.lease, max_input_bytes)?;
+    let receipt = load_receipt_from_path(&command.receipt, max_input_bytes)?;
 
     if lease.representation_digest != receipt.canonical_digest {
         return Err(anyhow!(
@@ -55,7 +69,7 @@ pub fn envelope_create_command(
         ));
     }
 
-    let payload = envelope_payload(command)?;
+    let payload = envelope_payload(command, max_input_bytes)?;
     payload_matches_receipt(&payload, &receipt)
         .map_err(|e| anyhow!("payload representation check failed: {e}"))?;
     let envelope_id = new_envelope_id(&lease, &receipt, payload.len(), unix_now_secs());
@@ -84,11 +98,11 @@ pub fn envelope_create_command(
 }
 
 /// The task payload: `--payload`, else the contents of `--payload-file`, else empty.
-fn envelope_payload(command: &EnvelopeCreateCommand) -> Result<String> {
+fn envelope_payload(command: &EnvelopeCreateCommand, max_input_bytes: u64) -> Result<String> {
     if let Some(ref p) = command.payload {
         Ok(p.clone())
     } else if let Some(ref path) = command.payload_file {
-        fs::read_to_string(path).with_context(|| format!("read payload file {}", path.display()))
+        read_bounded_to_string(path, max_input_bytes, "payload file")
     } else {
         Ok(String::new())
     }
@@ -125,89 +139,48 @@ fn sign_envelope(envelope: &mut sigil_core::AgentEnvelope, signer: &dyn ReceiptS
     });
 }
 
-fn resolve_envelope_chain<'a>(
-    command: &EnvelopeVerifyCommand,
-    envelope: &'a sigil_core::AgentEnvelope,
-    now: u64,
-    registry: Option<&sigil_core::RevocationRegistry>,
-    owned: &'a mut Vec<sigil_core::CapabilityLease>,
-) -> std::result::Result<&'a [sigil_core::CapabilityLease], sigil_core::DelegationError> {
-    use sigil_core::{CapabilityLease, DelegationError, validate_envelope};
-
-    if let Some(ref chain_path) = command.chain {
-        let contents = fs::read_to_string(chain_path)
-            .map_err(|e| DelegationError::Signature(format!("read chain: {e}")))?;
-        *owned = serde_json::from_str::<Vec<CapabilityLease>>(&contents)
-            .map_err(|e| DelegationError::Signature(format!("parse chain: {e}")))?;
-        return Ok(owned.as_slice());
-    }
-    validate_envelope(envelope, now, registry, None)?;
-    require_root_lease_standalone(&envelope.lease)?;
-    Ok(std::slice::from_ref(&envelope.lease))
-}
-
-fn verify_envelope_verdict(
-    command: &EnvelopeVerifyCommand,
-    envelope: &sigil_core::AgentEnvelope,
-    now: u64,
-    registry: Option<&sigil_core::RevocationRegistry>,
-) -> std::result::Result<(), sigil_core::DelegationError> {
-    use sigil_core::{DelegationError, validate_envelope_in_chain};
-
-    let mut owned_chain = Vec::new();
-    let chain = resolve_envelope_chain(command, envelope, now, registry, &mut owned_chain)?;
-    let env_key = crate::cli::helpers::resolve_key_input(
-        command.key.as_deref(),
-        command.key_file.as_ref(),
-        "verification key",
-    )
-    .map_err(|e| DelegationError::Signature(e.to_string()))?
-    .ok_or_else(|| {
-        DelegationError::Signature(
-            "verification key (--key or --key-file) is required for authority-bearing verification"
-                .to_string(),
-        )
-    })?;
-    let receipt_key = crate::cli::helpers::resolve_key_input(
-        command.receipt_key.as_deref(),
-        command.receipt_key_file.as_ref(),
-        "receipt verification key",
-    )
-    .map_err(|e| DelegationError::Signature(e.to_string()))?
-    .unwrap_or_else(|| env_key.clone());
-    let hops: Vec<&str> = if command.hop_keys.is_empty() {
-        vec![env_key.as_str(); chain.len()]
-    } else {
-        command.hop_keys.iter().map(String::as_str).collect()
-    };
-    validate_envelope_in_chain(
-        envelope,
-        chain,
-        now,
-        registry,
-        &receipt_key,
-        &hops,
-        &env_key,
-    )
-}
-
 /// Verifies an agent envelope and its bound representation receipt.
 pub fn envelope_verify_command(
     command: &EnvelopeVerifyCommand,
 ) -> Result<EnvelopeVerificationOutcome> {
-    let envelope = load_envelope_from_path(&command.envelope)?;
+    envelope_verify_command_with_limit(command, MAX_INPUT_BYTES)
+}
+
+/// Verifies an agent envelope and its bound representation receipt with bounded file reads.
+pub fn envelope_verify_command_with_limit(
+    command: &EnvelopeVerifyCommand,
+    max_input_bytes: u64,
+) -> Result<EnvelopeVerificationOutcome> {
+    let envelope = load_envelope_from_path(&command.envelope, max_input_bytes)?;
     let now = command.now.unwrap_or_else(unix_now_secs);
     let registry = match command.revocation_registry {
-        Some(ref reg_path) => Some(load_revocation_registry_from_path(reg_path)?),
+        Some(ref reg_path) => Some(load_revocation_registry_from_path(
+            reg_path,
+            max_input_bytes,
+        )?),
         None => None,
     };
-    let verdict = verify_envelope_verdict(command, &envelope, now, registry.as_ref());
-    Ok(EnvelopeVerificationOutcome {
-        valid: verdict.is_ok(),
-        envelope_id: Some(envelope.envelope_id.clone()),
-        lease_id: Some(envelope.lease.lease_id.clone()),
-        delegatee: Some(envelope.lease.delegatee.clone()),
-        representation_digest: Some(envelope.lease.representation_digest.clone()),
-        error: verdict.err().map(|e| e.to_string()),
-    })
+    let chain = match command.chain {
+        Some(ref chain_path) => Some(load_chain_from_path(chain_path, max_input_bytes)?),
+        None => None,
+    };
+    let env_key = resolve_key_input(
+        command.key.as_deref(),
+        command.key_file.as_ref(),
+        "verification key",
+    )?;
+    let receipt_key = resolve_key_input(
+        command.receipt_key.as_deref(),
+        command.receipt_key_file.as_ref(),
+        "receipt verification key",
+    )?;
+    Ok(verify_envelope_outcome(
+        command,
+        &envelope,
+        chain.as_deref(),
+        now,
+        registry.as_ref(),
+        env_key.as_deref(),
+        receipt_key.as_deref(),
+    ))
 }

@@ -145,14 +145,20 @@ pub(crate) fn read_regular_at(
         .metadata()
         .with_context(|| format!("stat entry {:?}", name))?;
     if meta.len() > max_bytes {
-        return Err(anyhow!("entry {:?} exceeds {max_bytes} byte cap", name));
+        return Err(anyhow!(
+            "entry {:?} exceeds maximum allowed size ({max_bytes} bytes)",
+            name
+        ));
     }
     let mut bytes = Vec::new();
     file.take(max_bytes + 1)
         .read_to_end(&mut bytes)
         .with_context(|| format!("read entry {:?}", name))?;
     if bytes.len() as u64 > max_bytes {
-        return Err(anyhow!("entry {:?} exceeds {max_bytes} byte cap", name));
+        return Err(anyhow!(
+            "entry {:?} exceeds maximum allowed size ({max_bytes} bytes)",
+            name
+        ));
     }
     Ok(Some(bytes))
 }

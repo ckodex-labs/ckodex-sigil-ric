@@ -60,6 +60,10 @@ pub struct LeaseVerifyCommand {
     /// Path to revocation registry JSON file.
     #[arg(long)]
     pub revocation_registry: Option<PathBuf>,
+    /// Show per-check diagnostics, reason codes, and remediation guidance
+    /// (human format).
+    #[arg(long, default_value_t = false)]
+    pub explain: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -111,6 +115,10 @@ pub struct EnvelopeVerifyCommand {
     /// Path to revocation registry JSON file.
     #[arg(long)]
     pub revocation_registry: Option<PathBuf>,
+    /// Show per-check diagnostics, reason codes, and remediation guidance
+    /// (human format).
+    #[arg(long, default_value_t = false)]
+    pub explain: bool,
 }
 
 #[derive(clap::Args, Debug)]

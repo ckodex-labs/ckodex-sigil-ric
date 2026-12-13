@@ -657,3 +657,404 @@ fn max_input_bytes_zero_and_above_ceiling_fail_closed() {
     let over_s = String::from_utf8_lossy(&over.stderr);
     assert!(over_s.contains("hard ceiling"), "stderr: {over_s}");
 }
+
+struct DelegationFixtures {
+    priv_path: PathBuf,
+    receipt_path: PathBuf,
+    root_lease: PathBuf,
+    child_lease: PathBuf,
+    chain_path: PathBuf,
+    root_env: PathBuf,
+    child_env: PathBuf,
+    key_hex: String,
+    wrong_key: String,
+}
+
+fn create_delegation_leases(dir: &Path, priv_s: &str, rec_s: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let root_lease = dir.join("root_lease.json");
+    let child_lease = dir.join("child_lease.json");
+    let chain_path = dir.join("chain.json");
+    assert!(
+        sigil(&[
+            "--signing-key",
+            priv_s,
+            "lease-create",
+            "--delegatee",
+            "agent://lead",
+            "-c",
+            "read:src/*",
+            "--ceiling",
+            "act",
+            "--receipt",
+            rec_s,
+            "--out",
+            root_lease.to_str().unwrap(),
+        ])
+        .status
+        .success()
+    );
+    assert!(
+        sigil(&[
+            "--signing-key",
+            priv_s,
+            "lease-create",
+            "--parent",
+            root_lease.to_str().unwrap(),
+            "--delegatee",
+            "agent://worker",
+            "-c",
+            "read:src/*",
+            "--ceiling",
+            "draft",
+            "--receipt",
+            rec_s,
+            "--out",
+            child_lease.to_str().unwrap(),
+        ])
+        .status
+        .success()
+    );
+    let root_s = std::fs::read_to_string(&root_lease).unwrap();
+    let child_s = std::fs::read_to_string(&child_lease).unwrap();
+    std::fs::write(&chain_path, format!("[{root_s},{child_s}]")).unwrap();
+    (root_lease, child_lease, chain_path)
+}
+
+fn setup_delegation_fixtures(dir: &Path) -> DelegationFixtures {
+    let (receipt_path, _, key_hex, wrong_key) = setup_signed_artifacts(dir);
+    let priv_path = dir.join("k.pem");
+    let (priv_s, rec_s) = (priv_path.to_str().unwrap(), receipt_path.to_str().unwrap());
+    let (root_lease, child_lease, chain_path) = create_delegation_leases(dir, priv_s, rec_s);
+    let root_env = dir.join("root_env.json");
+    let child_env = dir.join("child_env.json");
+    for (lease, out) in [(&root_lease, &root_env), (&child_lease, &child_env)] {
+        assert!(
+            sigil(&[
+                "--signing-key",
+                priv_s,
+                "envelope-create",
+                "--lease",
+                lease.to_str().unwrap(),
+                "--receipt",
+                rec_s,
+                "--payload",
+                "verify diagnostics",
+                "--out",
+                out.to_str().unwrap(),
+            ])
+            .status
+            .success()
+        );
+    }
+    DelegationFixtures {
+        priv_path,
+        receipt_path,
+        root_lease,
+        child_lease,
+        chain_path,
+        root_env,
+        child_env,
+        key_hex,
+        wrong_key,
+    }
+}
+
+fn assert_fail_reason(args: &[&str], expected_code: &str) {
+    let out = sigil(args);
+    assert_eq!(out.status.code(), Some(1), "args: {args:?}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        json["result"]["reasons"][0]["code"], expected_code,
+        "json: {json}"
+    );
+}
+
+fn assert_input_too_large(args: &[&str]) {
+    let out = sigil(args);
+    assert_eq!(out.status.code(), Some(1), "args: {args:?}");
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["code"], "input_too_large", "err: {err}");
+}
+
+#[test]
+fn lease_verify_json_includes_checks_and_reasons() {
+    let dir = tmpdir();
+    let f = setup_delegation_fixtures(dir.path());
+    let (root_s, child_s, chain_s) = (
+        f.root_lease.to_str().unwrap(),
+        f.child_lease.to_str().unwrap(),
+        f.chain_path.to_str().unwrap(),
+    );
+
+    let ok_root = ok_result(&sigil(&[
+        "--format",
+        "json",
+        "lease-verify",
+        "--lease",
+        root_s,
+        "--key",
+        &f.key_hex,
+    ]));
+    assert_eq!(ok_root["checks"].as_array().unwrap().len(), 4);
+    assert_eq!(ok_root["reasons"].as_array().unwrap().len(), 0);
+
+    let ok_chain = ok_result(&sigil(&[
+        "--format",
+        "json",
+        "lease-verify",
+        "--chain",
+        chain_s,
+        "--key",
+        &f.key_hex,
+    ]));
+    assert_eq!(ok_chain["checks"][3]["status"], "skip");
+
+    assert_fail_reason(&["lease-verify", "--lease", root_s], "missing_key");
+    assert_fail_reason(
+        &["lease-verify", "--lease", child_s, "--key", &f.key_hex],
+        "delegated_lease_requires_chain",
+    );
+    assert_fail_reason(
+        &["lease-verify", "--lease", root_s, "--key", &f.wrong_key],
+        "signature_invalid",
+    );
+    assert_fail_reason(
+        &[
+            "lease-verify",
+            "--lease",
+            root_s,
+            "--key",
+            &f.key_hex,
+            "--now",
+            "9999999999",
+        ],
+        "expired_lease",
+    );
+}
+
+fn assert_explain_output(args: &[&str], expected_code: i32, needles: &[&str]) {
+    let out = sigil(args);
+    assert_eq!(out.status.code(), Some(expected_code), "args: {args:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    for needle in needles {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+}
+
+#[test]
+fn lease_verify_human_explain_prints_checks_and_remediation() {
+    let dir = tmpdir();
+    let f = setup_delegation_fixtures(dir.path());
+    assert_explain_output(
+        &[
+            "--format",
+            "human",
+            "--color",
+            "never",
+            "lease-verify",
+            "--lease",
+            f.root_lease.to_str().unwrap(),
+            "--key",
+            &f.key_hex,
+            "--explain",
+        ],
+        0,
+        &["[PASS] input_loaded", "remediation:"],
+    );
+    assert_explain_output(
+        &[
+            "--format",
+            "human",
+            "--color",
+            "never",
+            "lease-verify",
+            "--lease",
+            f.child_lease.to_str().unwrap(),
+            "--key",
+            &f.key_hex,
+            "--explain",
+        ],
+        1,
+        &[
+            "[FAIL] standalone_root",
+            "delegated_lease_requires_chain",
+            "remediation:",
+        ],
+    );
+}
+
+#[test]
+fn envelope_verify_human_explain_prints_checks_and_remediation() {
+    let dir = tmpdir();
+    let f = setup_delegation_fixtures(dir.path());
+    assert_explain_output(
+        &[
+            "--format",
+            "human",
+            "--color",
+            "never",
+            "envelope-verify",
+            "--envelope",
+            f.root_env.to_str().unwrap(),
+            "--key",
+            &f.key_hex,
+            "--explain",
+        ],
+        0,
+        &["[PASS] envelope_loaded", "remediation:"],
+    );
+    assert_explain_output(
+        &[
+            "--format",
+            "human",
+            "--color",
+            "never",
+            "envelope-verify",
+            "--envelope",
+            f.root_env.to_str().unwrap(),
+            "--key",
+            &f.wrong_key,
+            "--explain",
+        ],
+        1,
+        &[
+            "[FAIL] receipt_and_signature",
+            "signature_invalid",
+            "remediation:",
+        ],
+    );
+}
+
+#[test]
+fn envelope_verify_json_includes_checks_and_reasons() {
+    let dir = tmpdir();
+    let f = setup_delegation_fixtures(dir.path());
+    let (root_s, child_s) = (f.root_env.to_str().unwrap(), f.child_env.to_str().unwrap());
+
+    let ok_env = ok_result(&sigil(&[
+        "--format",
+        "json",
+        "envelope-verify",
+        "--envelope",
+        root_s,
+        "--key",
+        &f.key_hex,
+    ]));
+    assert_eq!(ok_env["checks"].as_array().unwrap().len(), 4);
+    assert_eq!(ok_env["reasons"].as_array().unwrap().len(), 0);
+
+    assert_fail_reason(&["envelope-verify", "--envelope", root_s], "missing_key");
+    assert_fail_reason(
+        &[
+            "envelope-verify",
+            "--envelope",
+            child_s,
+            "--key",
+            &f.key_hex,
+        ],
+        "delegated_lease_requires_chain",
+    );
+
+    let tampered_path = dir.path().join("tampered_env.json");
+    let mut env_v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&f.root_env).unwrap()).unwrap();
+    env_v["payload"] = serde_json::json!("tampered payload");
+    std::fs::write(&tampered_path, env_v.to_string()).unwrap();
+    assert_fail_reason(
+        &[
+            "envelope-verify",
+            "--envelope",
+            tampered_path.to_str().unwrap(),
+            "--key",
+            &f.key_hex,
+        ],
+        "representation_mismatch",
+    );
+}
+
+#[test]
+fn max_input_bytes_rejects_oversized_lease_and_envelope_files() {
+    let dir = tmpdir();
+    let f = setup_delegation_fixtures(dir.path());
+
+    assert_input_too_large(&[
+        "--max-input-bytes",
+        "16",
+        "lease-verify",
+        "--lease",
+        f.root_lease.to_str().unwrap(),
+    ]);
+    assert_input_too_large(&[
+        "--max-input-bytes",
+        "16",
+        "lease-verify",
+        "--chain",
+        f.chain_path.to_str().unwrap(),
+    ]);
+    assert_input_too_large(&[
+        "--max-input-bytes",
+        "16",
+        "envelope-verify",
+        "--envelope",
+        f.root_env.to_str().unwrap(),
+    ]);
+
+    let zero_limit = sigil(&[
+        "lease-verify",
+        "--max-input-bytes",
+        "0",
+        "--lease",
+        f.root_lease.to_str().unwrap(),
+    ]);
+    assert!(!zero_limit.status.success());
+    assert!(String::from_utf8_lossy(&zero_limit.stderr).contains("greater than 0"));
+}
+
+#[test]
+fn max_input_bytes_rejects_oversized_chain_and_payload_files() {
+    let dir = tmpdir();
+    let f = setup_delegation_fixtures(dir.path());
+
+    let padded_chain = dir.path().join("padded_chain.json");
+    let chain_raw = std::fs::read_to_string(&f.chain_path).unwrap();
+    let pad_cap = std::fs::metadata(&f.child_env).unwrap().len() + 256;
+    std::fs::write(
+        &padded_chain,
+        format!("{}{chain_raw}", " ".repeat((pad_cap as usize) + 64)),
+    )
+    .unwrap();
+    let cap_str = pad_cap.to_string();
+    assert_input_too_large(&[
+        "--max-input-bytes",
+        &cap_str,
+        "envelope-verify",
+        "--envelope",
+        f.child_env.to_str().unwrap(),
+        "--chain",
+        padded_chain.to_str().unwrap(),
+        "--key",
+        &f.key_hex,
+    ]);
+
+    let big_payload = dir.path().join("big_payload.txt");
+    let min_cap = std::fs::metadata(&f.root_lease)
+        .unwrap()
+        .len()
+        .max(std::fs::metadata(&f.receipt_path).unwrap().len())
+        + 64;
+    std::fs::write(&big_payload, "x".repeat((min_cap as usize) + 64)).unwrap();
+    let min_cap_str = min_cap.to_string();
+    assert_input_too_large(&[
+        "--max-input-bytes",
+        &min_cap_str,
+        "--signing-key",
+        f.priv_path.to_str().unwrap(),
+        "envelope-create",
+        "--lease",
+        f.root_lease.to_str().unwrap(),
+        "--receipt",
+        f.receipt_path.to_str().unwrap(),
+        "--payload-file",
+        big_payload.to_str().unwrap(),
+    ]);
+}

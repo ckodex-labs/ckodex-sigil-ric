@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use super::dest_lock::lock_resolved_dest;
 #[cfg(unix)]
-use super::dest_resolve::{open_verified_subdir, resolve_dest};
+use super::dest_resolve::{ResolvedDest, open_verified_subdir, resolve_dest};
 #[cfg(unix)]
 use super::fs_tx::{
     ensure_regular_if_present_at, read_regular_at, rename_entry_at, stage_file_in_dir_fd,
@@ -9,6 +9,7 @@ use super::fs_tx::{
 };
 #[cfg(unix)]
 use super::lease::load_revocation_registry_from_path;
+use crate::cli::helpers::MAX_INPUT_BYTES;
 use crate::cli::types::*;
 #[cfg(unix)]
 use anyhow::Context;
@@ -17,26 +18,38 @@ use anyhow::Result;
 use anyhow::anyhow;
 
 #[cfg(unix)]
-fn lease_revoke_unix(command: &LeaseRevokeCommand) -> Result<sigil_core::RevocationRegistry> {
+fn load_target_registry(
+    command: &LeaseRevokeCommand,
+    dest: &ResolvedDest,
+    max_input_bytes: u64,
+) -> Result<sigil_core::RevocationRegistry> {
     use sigil_core::RevocationRegistry;
 
+    if command.out.is_none() {
+        let cap = max_input_bytes.min(16 * 1024 * 1024);
+        match read_regular_at(&dest.dir_fd, &dest.file_name, cap)? {
+            Some(bytes) => serde_json::from_slice(&bytes)
+                .context("parse RevocationRegistry JSON from target registry"),
+            None => Ok(RevocationRegistry::new()),
+        }
+    } else if command.registry.exists() {
+        load_revocation_registry_from_path(&command.registry, max_input_bytes)
+    } else {
+        Ok(RevocationRegistry::new())
+    }
+}
+
+#[cfg(unix)]
+fn lease_revoke_unix(
+    command: &LeaseRevokeCommand,
+    max_input_bytes: u64,
+) -> Result<sigil_core::RevocationRegistry> {
     let out_path = command.out.as_ref().unwrap_or(&command.registry);
     let dest = resolve_dest(out_path, true)?;
     let _lock = lock_resolved_dest(&dest)?;
     ensure_regular_if_present_at(&dest.dir_fd, &dest.file_name)?;
 
-    let mut registry = if command.out.is_none() {
-        match read_regular_at(&dest.dir_fd, &dest.file_name, 16 * 1024 * 1024)? {
-            Some(bytes) => serde_json::from_slice(&bytes)
-                .context("parse RevocationRegistry JSON from target registry")?,
-            None => RevocationRegistry::new(),
-        }
-    } else if command.registry.exists() {
-        load_revocation_registry_from_path(&command.registry)?
-    } else {
-        RevocationRegistry::new()
-    };
-
+    let mut registry = load_target_registry(command, &dest, max_input_bytes)?;
     registry.revoke(&command.lease_id);
     if let Some(ref parent) = command.parent_id {
         registry.record_lineage(&command.lease_id, parent);
@@ -72,13 +85,21 @@ fn lease_revoke_unix(command: &LeaseRevokeCommand) -> Result<sigil_core::Revocat
 pub fn lease_revoke_command(
     command: &LeaseRevokeCommand,
 ) -> Result<sigil_core::RevocationRegistry> {
+    lease_revoke_command_with_limit(command, MAX_INPUT_BYTES)
+}
+
+/// Revokes a capability lease in a revocation registry with bounded file reads.
+pub fn lease_revoke_command_with_limit(
+    command: &LeaseRevokeCommand,
+    max_input_bytes: u64,
+) -> Result<sigil_core::RevocationRegistry> {
     #[cfg(unix)]
     {
-        lease_revoke_unix(command)
+        lease_revoke_unix(command, max_input_bytes)
     }
     #[cfg(not(unix))]
     {
-        let _ = command;
+        let _ = (command, max_input_bytes);
         Err(anyhow!(
             "OS-backed crash-safe file locking requires a Unix host"
         ))

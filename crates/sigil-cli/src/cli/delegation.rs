@@ -3,13 +3,21 @@
 mod dest_lock;
 mod dest_resolve;
 mod envelope;
+mod envelope_checks;
 mod fs_tx;
 mod lease;
 mod revoke;
+mod verify_checks;
 
-pub use envelope::{EnvelopeVerificationOutcome, envelope_create_command, envelope_verify_command};
-pub use lease::{LeaseVerificationOutcome, lease_create_command, lease_verify_command};
-pub use revoke::lease_revoke_command;
+pub use envelope::{
+    EnvelopeVerificationOutcome, envelope_create_command, envelope_create_command_with_limit,
+    envelope_verify_command, envelope_verify_command_with_limit,
+};
+pub use lease::{
+    LeaseVerificationOutcome, lease_create_command, lease_create_command_with_limit,
+    lease_verify_command, lease_verify_command_with_limit,
+};
+pub use revoke::{lease_revoke_command, lease_revoke_command_with_limit};
 
 #[cfg(all(unix, test))]
 pub(crate) use dest_lock::init_locked_dest_id;

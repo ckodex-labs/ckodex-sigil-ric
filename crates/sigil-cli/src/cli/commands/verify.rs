@@ -54,7 +54,7 @@ fn format_key_error(err_msg: String, hint: Option<String>) -> (Option<String>, O
     }
 }
 
-fn push_check(
+pub(crate) fn push_check(
     checks: &mut Vec<VerificationCheck>,
     reasons: &mut Vec<VerificationReason>,
     name: &str,
