@@ -18,10 +18,12 @@ serde_json.workspace = true
 sigil-core = { path = "../sigil-core" }
 sigil-session = { path = "../sigil-session" }
 thiserror.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic = "0.14.9"
+tonic-health = "0.14.9"
 tonic-prost = "0.14.9"
+tower = { version = "0.5", features = ["limit", "load-shed"] }
 
 [build-dependencies]
 protox = "0.10.0"
