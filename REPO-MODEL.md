@@ -1,161 +1,65 @@
 # REPO-MODEL — ckodex-safir-tokenizer
 
-```
-repo:      ckodex-safir-tokenizer (SIGIL tokenizer workspace)
-commit:    96a40c9 (develop, initial commit)
-date:      2026-09-13
-adapters:  [ccc (177 files / 1263 chunks semantic index), graft (1392 nodes / 1085 edges call graph)]
-coverage:  ~35% of 103 .rs files read or traced; all 9 crates' public surfaces mapped;
-           4 flows traced end-to-end via graft; 8 invariants machine-checked
+```text
+repo:      ckodex-safir-tokenizer (SIGIL representation integrity engine v0.5.0)
+branch:    feat/sigil-reassessment-swarm
+date:      2026-12-12
+workspace: 14 Cargo crates + ci/ Dagger driver + fuzz/ + zig/ + C/Python/Go/WASM SDKs
 ```
 
 ## entry_points
 
 | Entry | Path | Notes |
 |---|---|---|
-| `sigil` CLI binary | `crates/sigil-cli/src/main.rs:3` → `sigil_cli::run()` → `cli/run.rs:run()` | clap derive dispatch over `Commands` |
-| `SigilSidecar` library facade | `crates/sigil-server/src/lib.rs:41` | **lib only — no bin, no transport** |
-| Go binding + `sigil-bench` | `bindings/go/tiktoken/tiktoken.go`, `bindings/go/cmd/sigil-bench/main.go` | cgo over Zig tokenizer |
-| Python binding `sigil_tiktoken` | `bindings/python/sigil_tiktoken/__init__.py:1` | **ctypes, not PyO3** |
-| C header | `bindings/c/sigil_tiktoken.h` | header only; no `libsigil` cdylib target |
-| Zig tokenizer FFI | `zig/tiktoken/src/lib.zig` via `crates/sigil-core/build.rs` + `tokenizer_ffi.rs` | `zig_tiktoken_open/encode_piece/free_tokens` |
-| Contract checker | `scripts/check_contracts.py` | pins public API names per file |
+| `sigil-cli` binary | `crates/sigil-cli/src/main.rs` → `sigil_cli::run_exit_code()` | clap derive dispatch (`0` OK, `1` err/flag/invalid, `2` Deny, `64` usage) |
+| `sigil-session-server` binary | `crates/sigil-grpc/src/main.rs` | gRPC `SessionEvidenceService` (`ListenPolicy`, mTLS authz, health, hot-reload) |
+| `SigilSidecar` library facade | `crates/sigil-server/src/lib.rs` | In-process SDK facade with `SidecarConfig` builders |
+| `libsigil` C ABI shared lib | `crates/sigil-ffi/src/lib.rs`, `bindings/c/sigil_tiktoken.h` | `zig_tiktoken_*` + `sigil_version()` (`scripts/build_ffi_shared.sh`) |
+| `sigil.wasm` reactor | `zig/tiktoken/src/lib.zig`, `scripts/build_wasm.sh` | `wasm32-freestanding` (`zig_tiktoken_alloc` / `zig_tiktoken_free`) |
+| Python SDK (`sigil-tiktoken`) | `bindings/python/sigil_tiktoken/__init__.py`, `session_verify/` | `ctypes` tokenizer + offline v2 session verifier + `sigil-verify-session` CLI |
+| Go SDK (`bindings/go`) | `bindings/go/tiktoken/`, `sessionverify/`, `cmd/sigil-verify-session/` | `cgo` tokenizer + stdlib-only offline v2 session verifier & CLI |
+| Zig tokenizer FFI | `zig/tiktoken/src/lib.zig` via `crates/sigil-tokenizer` (`links = "zig_tiktoken"`) | Native `smp_allocator`, WASM `page_allocator` |
+| Contract & link checkers | `scripts/check_contracts.py`, `scripts/check_docs_links.py`, `scripts/verify_cross_lang_session.py` | Purity, doc-sync, relative links, 3-language live session interop |
 
 ## module_graph
 
-Workspace `Cargo.toml` members = 9 crates, resolver 2, rust-version 1.88.
+Workspace `Cargo.toml` members = 14 crates, edition 2024, `rust-version = "1.88"`:
 
-```
-sigil-core (kernel — zero sigil deps, zero network deps)
-  ├── sigil-mcp        → core
-  ├── sigil-probe      → core
-  ├── sigil-multimodal → core
-  ├── sigil-s          → core
-  ├── sigil-sigstore   → core
-  ├── sigil-perception → core + multimodal
-  ├── sigil-server     → core, mcp, probe, multimodal, s   (NOT perception, NOT sigstore)
-  └── sigil-cli        → all of the above                  (sole consumer of perception + sigstore)
+```text
+zig/tiktoken (libzig_tiktoken.a via links="zig_tiktoken")
+  └── sigil-tokenizer  (unsafe FFI wrapper, RwLock handle cache)
+        └── sigil-ffi  (libsigil cdylib + sigil_version)
+sigil-core             (pure kernel: #![forbid(unsafe_code)], zero fs/net/process; depends on sigil-tokenizer)
+  ├── sigil-vt         (virtual terminal window scanner + ghostty conformance feature)
+  ├── sigil-s          (sentinel companion verdict composition)
+  ├── sigil-probe      (canary/fingerprint/drift health probes)
+  ├── sigil-mcp        (tool-definition pinning, MAX_TOOL_ARG_DEPTH=64, response & call gate, IFC taint)
+  ├── sigil-multimodal (cross-modal fusion, rayon parallel scan, authority ceiling)
+  ├── sigil-perception (image/audio/video/document/code adapters, Qwen2-VL BPE/view)
+  ├── sigil-sigstore   (keyless Fulcio/Rekor + aws-lc-rs P-256/P-384 bundle verification)
+  ├── sigil-session    (v2 session receipts, restricted JCS, DSSE projection, k-of-n SignedTrustSnapshot, HWM)
+  ├── sigil-grpc       (tonic/tower gRPC transport + sigil-session-server bin)
+  ├── sigil-server     (SigilSidecar SDK facade → core, mcp, probe, multimodal, s, vt)
+  └── sigil-cli        (operator CLI bin → core, mcp, probe, multimodal, s, perception, session, sigstore, vt)
 ```
 
-Direction rule: leaf crates may depend only on `sigil-core` (+ `sigil-multimodal`
-for perception). No crate depends on `sigil-cli` or `sigil-server`.
+Direction rule: no workspace crate depends on `sigil-cli`, `sigil-server`, or `sigil-grpc`.
 
 ## flows
 
-### F1 — text admission (kernel pipeline)
-`cli/run.rs:run()` → `Sigil::process_text_segments` `engine.rs:48`
-→ `intake_text_segment` `intake.rs:39` (grapheme cluster, invisible-strip)
-→ `apply_provenance` `taint.rs:5` (restrictive trust composition)
-→ `process_graphemes` `engine.rs:85`
-→ `run_scan` `scan/run.rs:9` → detectors: `detect_injection` `detectors.rs:8`,
-`detect_unicode_abuse` :67, `detect_entropy` :113, `detect_smuggling` :166,
-`detect_tokenizer_firewall` :199, `detect_dlp` `dlp.rs:8`,
-`detect_rare_patterns` `lfdd.rs:66`
-→ `security_aware_merge` `merge.rs:29` (cross-boundary findings)
-→ `emit_output` `emit.rs:12` → `decide_verdict` `emit.rs:83`
-→ `build_evidence` `evidence.rs:8` → `receipt_message` `signing.rs:68`
-→ optional `ReceiptSigner::sign`.
-
-### F2 — MCP response gate
-`McpSession::inspect_response` `sigil-mcp/src/session.rs:43`
-→ `validate_schema` `helpers.rs:80` → `truncate_output` `helpers.rs:7`
-→ kernel `process_text_segments` (provenance = `McpTool`)
-→ `compose_verdict` `helpers.rs:23` → `combine_taint` `session.rs:142`
-→ `update_history` `session.rs:127` → `McpInspection`.
-
-### F3 — multimodal fusion
-`MultimodalEngine::analyze` `sigil-multimodal/src/engine.rs:39`
-→ per-modality `detect_{vision,audio,video,code,document}` `detect.rs`
-→ kernel `process_text_segments` per channel content
-→ `audit_fusion` `fusion.rs:6` (fusion-boundary audit)
-→ `compose_modality_verdict` / `compose_cross_modal_verdict` /
-`fold_verdicts` / `authority_ceiling` `verdict.rs`
-→ `MultimodalAssessment`. Adapters feed channels via
-`channels_to_modal_inputs` `perception.rs` — verdicts stay in the kernel side.
-
-### F4 — Sigstore bundle verification
-`verify_bundle_with_trust` `sigil-sigstore/src/trust/verify.rs:7`
-→ `verify_bundle` `bundle_ops.rs:94` (signature→leaf-cert binding)
-→ `parse_cert` `fetch.rs:6` → `validate_chain` `chain.rs:8`
-→ `check_san_identity` `chain.rs:85` → `check_validity_at` `chain.rs:122`
-→ `verify_rekor_set` `rekor.rs:9` → `verify_inclusion_proof` `rekor.rs:45`
-(RFC 6962 domain-separated hashing) → `verify_rekor_entry_binding`
-`rekor.rs:122` (canonicalizedBody vs artifact digest + signature —
-GHSA-whqx-f9j3-ch6m class fix D-15).
-
-### F5 — error propagation
-Zig FFI `TokenizerError` → `sigil_core::error::Result` (thiserror typed)
-→ `anyhow::Result` at `cli/run.rs` boundary → `main.rs` exits 1.
-Library crates never use `anyhow`; CLI never exposes typed errors to callers.
-
-## patterns
-
-- Façade `lib.rs`/`mod.rs` re-exports only; implementation in sibling modules;
-  cross-module internals are `pub(crate)`, never `pub`.
-- Tests live in module-local `tests.rs` (`#[cfg(test)]`) plus `tests/` dirs for
-  attack proofs; no `#[cfg(test)]` blocks inside logic files.
-- Evidence path is uniform: `ScanReport` → `build_evidence` → optional
-  `ReceiptSigner` trait object (`sigil-core/src/signing.rs`) — Sigstore signer
-  is one implementation, not a special case.
-- Perception adapters produce `ExtractedChannel`s + `derived_from` lineage;
-  they never construct `Verdict`.
+- **F1 — Text admission (`sigil-core`):** `intake_text_segment` → provenance/taint → `process_graphemes` → `run_scan` (`detectors`, `dlp`, `override_grammar`, `terminal`, `perplexity`, `lfdd`) → `security_aware_merge` → `emit_output` / `decide_verdict` → `build_evidence` + optional `ReceiptSigner` (`p384` default or `aws-lc-p384`).
+- **F2 — MCP governance (`sigil-mcp`):** `register_tool` (JCS pin) → `inspect_tool_call` (schema + depth `<= 64` + core scan + taint gate) → `inspect_response` (schema + truncate + core scan + monotonic `TaintLabel`).
+- **F3 — Multimodal & perception (`sigil-perception` → `sigil-multimodal`):** pinned extractors + model-view preprocessor profiles emit `ExtractedChannel`s + `consumed` digests (zero `Verdict` in perception) → `MultimodalEngine::analyze` fuses modalities & clamps ceiling (`RIC-R-7`, `RIC-R-8`, `RIC-RET-1..3`).
+- **F4 — Session evidence & trust (`sigil-session` / `sigil-grpc` / Go / Python):** `TrustSnapshot` signed k-of-n via DSSE (`SignedTrustSnapshot`) + `FileHighWaterMarkStore` → `SignedSessionReceipt` (`sigil-session-receipt-v2`) / in-toto DSSE envelope verified offline identically across Rust, Go, and Python.
 
 ## invariants
 
 | ID | Claim | Check | Status |
 |---|---|---|---|
-| INV-M1 | zero `.unwrap()` outside tests | `! grep -rn '\.unwrap()' crates/*/src --include='*.rs' \| grep -vE 'tests?\.rs\|tests?_'` | verified |
-| INV-M2 | every .rs file ≤ 500 LOC | `find crates -name '*.rs' \| xargs wc -l \| awk '$1>500'` empty | verified |
-| INV-M3 | kernel imports no network/async deps | `! grep -E 'reqwest\|ureq\|tokio\|hyper' crates/sigil-core/Cargo.toml` | verified |
-| INV-M4 | perception adapters emit no Verdict | `! grep -rn 'Verdict::' crates/sigil-perception/src/` | verified |
-| INV-M5 | Critical severity → Deny verdict | `grep -A2 'Severity::Critical' crates/sigil-core/src/emit.rs` shows `Verdict::Deny` | verified |
-| INV-M6 | nothing depends on cli/server crates | `grep -l 'sigil-cli\|sigil-server' crates/*/Cargo.toml` = none | verified |
-| INV-M7 | contract docs ↔ scorecard sync | `python3 scripts/check_contracts.py` exits 0 | verified |
-| INV-M8 | extracted channels carry `derived_from` | `grep -rn derived_from crates/sigil-multimodal/src/perception.rs` non-empty | verified |
-| INV-M9 | same input+policy → same findings order (determinism) | `manual` — `detect_rare_patterns` sorts by `byte_range` + dedups before return (`lfdd.rs:100`) | manual |
-
-## discrepancies
-
-| ID | Claimed | Actual | Evidence | Severity | Disposition |
-|---|---|---|---|---|---|
-| D-A | `sigil-server` = "gRPC/HTTP microservice + MCP proxy" | lib-only `SigilSidecar` facade, no bin, no transport deps | `SIGIL-SPEC.md:369` vs `crates/sigil-server/src/lib.rs:41`; `Cargo.toml` has no `[[bin]]` or tonic/axum | medium | **resolved** — transport descoped (E1 decision): façade stays library-only; spec table updated |
-| D-B | `pysigil` = "Python bindings (PyO3)" | ctypes over the Zig shared library | `SIGIL-SPEC.md:368` vs `bindings/python/sigil_tiktoken/__init__.py` (`import ctypes`) | low | **resolved** — spec corrected; ctypes kept by decision (E3) |
-| D-C | `sigil.wasm` deliverable | no wasm target, feature, or build config anywhere | `SIGIL-SPEC.md:366` — now shipped via `scripts/build_wasm.sh` (E2) | low | **resolved** |
-| D-D | `libsigil` C ABI shared library | only `bindings/c/sigil_tiktoken.h` (header for the Zig tokenizer); no cdylib `crate-type` | `SIGIL-SPEC.md:365` — now shipped via `crates/sigil-ffi` cdylib (E2) | low | **resolved** |
-| D-E | README crate list covers workspace | omitted `sigil-vt` (perception/sigstore already listed) | `README.md` list vs `Cargo.toml` members (11 crates) | low | **resolved** — `sigil-vt` row added |
-| D-F | `verify_bundle_with_trust` documented 6-step verification | doc comment restored — `trust/verify.rs` now documents the full 9-step path (incl. SCT step added by A5) | `crates/sigil-sigstore/src/trust/verify.rs:9-22` | low | **resolved** |
-| D-G | `.gitignore` covers ccc index | fixed — `/.cocoindex_code/*.db` ignored | `.gitignore:24-26` | low | **resolved** |
-| D-H | TRAJECTORY references live paths | the flagged refs (`audio.rs` etc.) are historical narrative *describing the split*, not live-path claims | `docs/TRAJECTORY.md:105-107` | low | **resolved** — narrative context, no fix needed |
-
-## do_not_touch
-
-- `zig/tiktoken/` + `crates/sigil-core/src/tokenizer_ffi.rs` + `build.rs` —
-  unsafe C ABI + Zig build coupling; changes need both sides coordinated.
-- `crates/sigil-sigstore/src/trust/rekor.rs` — RFC 6962 domain-separated
-  hashing (0x00 leaf / 0x01 node prefixes); a silent change breaks proof
-  verification against the real Rekor log.
-- `crates/sigil-core/src/scan/helpers.rs` — `luhn_valid`, `looks_like_base64`
-  thresholds are tuned security gates, not utilities.
-- `crates/sigil-core/src/merge.rs` — merge-boundary suppression is a security
-  invariant (INV-006 family); reordering changes verdicts.
-- `bench/` corpora + manifests + baselines — pin regression thresholds;
-  editing a baseline changes the meaning of `BENCHMARK_MAX_REGRESSION_PCT`.
-
-## open_questions
-
-- ~~Is `sigil-server` transport (gRPC/HTTP/MCP proxy) planned or descoped?~~
-  **Resolved (E1):** descoped — façade stays library-only; CLI stdio-JSON +
-  libsigil + wasm are the deployment surfaces; spec table updated.
-- ~~TUF trust root embedded snapshot vs online refresh~~
-  **Resolved (A3):** embedded snapshot only — freshness via reviewable
-  `sigstore-trust-root` version bumps, not a live-update surface.
-- ~~Coverage vs ≥80% target~~ **Resolved (C1):** workspace at
-  ~85% lines / ~86% regions; CI floor ratcheted 70→80. Residual gaps:
-  sigstore network paths (not offline-testable).
-- Evidence persistence lands on `EvidenceSink<R>` + `JsonlEvidenceSink`
-  (append-only JSONL) in `sigil-core/src/sink.rs`, shared by
-  `EvidenceBundle` (engine, fail-closed) and `McpEvidenceRecord`
-  (`McpSession::with_evidence_sink`, fail-closed). `sigil-mcp::sink`
-  re-exports the surface. Open: non-JSONL backends (riegeli-rs candidate)
-  and retry/backoff policy for transient sink failures (LIVE-006 text).
-- Python binding is ctypes; is PyO3 a planned migration or a stale spec claim?
+| INV-M1 | zero `mod.rs` files in `crates/*/src` | `find crates/*/src -name 'mod.rs'` empty | verified |
+| INV-M2 | every production `.rs` file < 500 LOC | `find crates/*/src -name '*.rs' ! -name 'tests.rs' ! -name '*_tests.rs' ! -name 'tests_*.rs' ! -path '*/tests/*' \| xargs wc -l \| awk '$1>=500'` empty | verified |
+| INV-M3 | `sigil-core` pure kernel (`forbid(unsafe_code)`, zero `std::fs`/`process`/`net`) | `python3 scripts/check_contracts.py` | verified |
+| INV-M4 | perception adapters emit no `Verdict` | `! rg 'Verdict::' crates/sigil-perception/src/` | verified |
+| INV-M5 | functions `<= 50` lines workspace-wide | `cargo clippy --workspace --all-targets -- -D warnings` (`clippy::too_many_lines`) | verified |
+| INV-M6 | contract docs, QA scorecard, & doc links in sync | `python3 scripts/check_contracts.py && python3 scripts/check_docs_links.py` | verified |
+| INV-M7 | 3-language session verification parity | `python3 scripts/verify_cross_lang_session.py` | verified |

@@ -75,3 +75,14 @@ def test_post_close_guard() -> None:
         tok.decode([1])
     with pytest.raises(SigilTokenizerError, match="closed"):
         tok.special_token_id("<|endoftext|>")
+
+
+def test_top_level_sdk_exports() -> None:
+    import sigil_tiktoken
+
+    assert sigil_tiktoken.__version__ == "0.5.0"
+    assert sigil_tiktoken.canonicalize_json({"b": 2, "a": 1}) == '{"a":1,"b":2}'
+    assert callable(sigil_tiktoken.verify_direct)
+    assert callable(sigil_tiktoken.verify_dsse)
+    assert callable(sigil_tiktoken.verify_signed_trust_snapshot)
+    assert sigil_tiktoken.VerificationReport is sigil_tiktoken.session_verify.VerificationReport

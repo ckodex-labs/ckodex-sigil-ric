@@ -1,4 +1,4 @@
-"""Python bindings for the SIGIL tokenizer."""
+"""Python SDK for SIGIL tokenizer bindings and offline v2 session verification."""
 
 from __future__ import annotations
 
@@ -7,6 +7,17 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
+
+from . import session_verify
+from .session_verify import (
+    VerificationReport,
+    canonicalize_json,
+    verify_direct,
+    verify_dsse,
+    verify_signed_trust_snapshot,
+)
+
+__version__ = "0.5.0"
 
 
 class SigilTokenizerError(RuntimeError):
@@ -324,4 +335,16 @@ class Tokenizer:
         return int(out_id.value)
 
 
-__all__ = ["SigilTokenizerError", "TokenSpan", "Tokenizer", "library_version"]
+__all__ = [
+    "SigilTokenizerError",
+    "TokenSpan",
+    "Tokenizer",
+    "VerificationReport",
+    "__version__",
+    "canonicalize_json",
+    "library_version",
+    "session_verify",
+    "verify_direct",
+    "verify_dsse",
+    "verify_signed_trust_snapshot",
+]

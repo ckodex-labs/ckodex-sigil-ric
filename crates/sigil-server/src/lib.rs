@@ -3,21 +3,21 @@
 //! This crate provides a sidecar-style composition layer across SIGIL-core,
 //! SIGIL-MCP, SIGIL-PROBE, SIGIL-M, and SIGIL-S.
 
-use sigil_core::{
+pub use sigil_core::{
     Vocab,
     engine::Sigil,
     policy::Policy,
     signing::{ReceiptSigner, sha384_hex},
     sink::EvidenceSink,
-    types::{EvidenceBundle, InputAssessment, Provenance, SigilOutput, TextSegment},
+    types::{EvidenceBundle, InputAssessment, Provenance, SigilOutput, TextSegment, Verdict},
 };
-use sigil_mcp::{
+pub use sigil_mcp::{
     McpGate, McpInspection, McpScanConfig, McpSession, McpToolCallInspection, ResponseSchema,
     TaintLabel, ToolDefinition, ToolRegistrationOutcome, canonical_json,
 };
-use sigil_multimodal::{ModalInput, MultimodalAssessment, MultimodalEngine};
-use sigil_probe::{BaselineProfile, HealthReport, ProbeConfig, ProbeEngine, ProbeSample};
-use sigil_s::{CompositeVerdict, SentinelModel, SentinelVerdict, compose_with_sigil};
+pub use sigil_multimodal::{ModalInput, Modality, MultimodalAssessment, MultimodalEngine};
+pub use sigil_probe::{BaselineProfile, HealthReport, ProbeConfig, ProbeEngine, ProbeSample};
+pub use sigil_s::{CompositeVerdict, SentinelModel, SentinelVerdict, compose_with_sigil};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -60,6 +60,46 @@ impl Default for SidecarConfig {
             receipt_signer: None,
             evidence_sink: None,
         }
+    }
+}
+
+impl SidecarConfig {
+    /// Override the active kernel security policy.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Override the tokenizer vocabulary used across kernel, MCP, and multimodal gates.
+    #[must_use]
+    pub fn with_vocab(mut self, vocab: Vocab) -> Self {
+        self.vocab = vocab;
+        self
+    }
+
+    /// Override MCP scanner configuration.
+    #[must_use]
+    pub fn with_mcp_config(mut self, mcp: McpScanConfig) -> Self {
+        self.mcp = mcp;
+        self
+    }
+
+    /// Attach a receipt signer (`EcdsaP384Signer` or `AwsLcP384Signer`) to emitted evidence.
+    #[must_use]
+    pub fn with_receipt_signer(mut self, signer: Arc<dyn ReceiptSigner>) -> Self {
+        self.receipt_signer = Some(signer);
+        self
+    }
+
+    /// Attach a fail-closed append-only evidence sink to kernel inspection calls.
+    #[must_use]
+    pub fn with_evidence_sink(
+        mut self,
+        sink: Arc<Mutex<dyn EvidenceSink<EvidenceBundle> + Send>>,
+    ) -> Self {
+        self.evidence_sink = Some(sink);
+        self
     }
 }
 

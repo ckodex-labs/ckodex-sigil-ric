@@ -57,13 +57,33 @@ Set `SIGIL_TIKTOKEN_LIB` to point at a custom shared library path if the package
 - `verify_signed_trust_snapshot(envelope_json, trust_root_policy)` (k-of-n root threshold verification)
 - `canonicalize_json(value)` / `canonicalize_json_bytes(raw)` (restricted RFC 8785 JCS profile)
 
+```python
+from sigil_tiktoken import (
+    Tokenizer,
+    __version__,
+    library_version,
+    verify_direct,
+    verify_dsse,
+    verify_signed_trust_snapshot,
+)
+```
+
 Signature verification requires the `verify` extra (`cryptography>=41`):
 
 ```python
-from sigil_tiktoken.session_verify import verify_direct, verify_dsse, verify_signed_trust_snapshot
+from sigil_tiktoken import verify_direct, verify_dsse, verify_signed_trust_snapshot
 
 report = verify_direct(receipt_json, artifact_bytes, expected_binding, trust_snapshot, now_unix=1700000500)
 assert report.disposition == "accept"
+```
+
+CLI usage (`python3 -m sigil_tiktoken.session_verify` or installed `sigil-verify-session` script):
+
+```bash
+python3 -m sigil_tiktoken.session_verify verify-snapshot \
+  --file snapshot.signed.json --trust-root trust_root.json
+python3 -m sigil_tiktoken.session_verify verify-receipt \
+  --receipt receipt.json --artifact artifact.txt --trust-snapshot snapshot.json
 ```
 
 ## Running Tests

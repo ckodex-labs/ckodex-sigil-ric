@@ -302,3 +302,16 @@ fn sidecar_inspect_segments_tracks_per_segment_provenance() {
             .any(|a| a.provenance == Provenance::Retrieval)
     );
 }
+
+#[test]
+fn sidecar_config_builders_and_reexports_work() {
+    let cfg = SidecarConfig::default()
+        .with_policy(crate::Policy::default())
+        .with_vocab(crate::Vocab::tiktoken("cl100k_base"))
+        .with_mcp_config(crate::McpScanConfig::default())
+        .with_receipt_signer(test_signer());
+    let sidecar = SigilSidecar::new(cfg).expect("sidecar builder");
+    let out = sidecar.inspect_text("hello builder sdk").expect("scan");
+    assert!(matches!(out.assessment.verdict, crate::Verdict::Allow));
+    assert!(out.receipt.signature.is_some());
+}

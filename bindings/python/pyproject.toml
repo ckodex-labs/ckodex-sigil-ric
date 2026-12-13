@@ -16,5 +16,8 @@ authors = [
 [project.optional-dependencies]
 verify = ["cryptography>=41"]
 
+[project.scripts]
+sigil-verify-session = "sigil_tiktoken.session_verify.__main__:main"
+
 [tool.setuptools.packages.find]
 include = ["sigil_tiktoken*"]
