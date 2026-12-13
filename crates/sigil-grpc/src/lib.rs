@@ -17,5 +17,9 @@ pub mod proto {
     tonic::include_proto!("sigil.session.v1");
 }
 
-pub use server::{MAX_MESSAGE_BYTES, ServeError, ensure_loopback, serve};
-pub use service::SessionEvidence;
+pub use server::{
+    DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION, DEFAULT_MAX_CONCURRENT_STREAMS,
+    DEFAULT_REQUEST_TIMEOUT, MAX_MESSAGE_BYTES, ServeError, ServerConfig, ensure_loopback, serve,
+    serve_with_config, serve_with_shutdown,
+};
+pub use service::{Clock, DEFAULT_IDEMPOTENCY_CAPACITY, SessionEvidence};

@@ -3,16 +3,20 @@
 
 use crate::jcs::CanonicalError;
 use crate::receipt::{
-    ArtifactRole, AttemptOutcome, DIGEST_ALGORITHM, EvidenceBasis, ParentKind,
+    ArtifactRole, AttemptOutcome, DIGEST_ALGORITHM, EvidenceClaim, EvidenceKind, ParentKind,
     SESSION_RECEIPT_VERSION, SESSION_SIGNING_DOMAIN, SessionReceiptBody,
 };
 
 /// Upper bound for tenant, session, turn and attempt identifiers.
 pub const MAX_ID_LEN: usize = 128;
-/// Upper bound for model and runtime identity strings.
+/// Upper bound for model, runtime, verifier, and caller identity strings.
 pub const MAX_IDENTITY_LEN: usize = 256;
+/// Upper bound for the number of evidence claims in one attempt outcome.
+pub const MAX_EVIDENCE_CLAIMS: usize = 32;
 /// Length of a lowercase SHA-384 hex digest.
 const SHA384_HEX_LEN: usize = 96;
+/// Length of a lowercase SHA-256 hex digest (used for `spki_key_id`).
+const SHA256_HEX_LEN: usize = 64;
 
 /// Why a receipt cannot be issued or does not hold together.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -55,14 +59,14 @@ pub fn validate_outcome(outcome: &AttemptOutcome) -> Result<()> {
         check_digest("representation_receipt_digest", digest)?;
     }
     check_lineage(outcome)?;
-    check_evidence_basis(outcome.evidence_basis)
+    check_evidence_claims(&outcome.evidence_claims)
 }
 
-/// Check the fixed header fields and the outcome of a body.
+/// Check the fixed header fields, key bindings, and the outcome of a body.
 ///
 /// # Errors
 /// Returns the first rule the body breaks.
-pub(crate) fn validate_body(body: &SessionReceiptBody) -> Result<()> {
+pub fn validate_body(body: &SessionReceiptBody) -> Result<()> {
     if body.receipt_version != SESSION_RECEIPT_VERSION {
         return Err(invalid("receipt_version", "unsupported version"));
     }
@@ -71,6 +75,12 @@ pub(crate) fn validate_body(body: &SessionReceiptBody) -> Result<()> {
     }
     if body.digest_algorithm != DIGEST_ALGORITHM {
         return Err(invalid("digest_algorithm", "must be sha384"));
+    }
+    check_identity("signature_algorithm", &body.signature_algorithm)?;
+    check_id("key_id", &body.key_id)?;
+    check_sha256_hex("spki_key_id", &body.spki_key_id)?;
+    if let Some(caller) = &body.caller_identity {
+        check_identity("caller_identity", caller)?;
     }
     check_digest("artifact_digest", &body.artifact_digest)?;
     validate_outcome(&body.attempt)
@@ -102,15 +112,35 @@ fn check_identity(field: &'static str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_digest(field: &'static str, value: &str) -> Result<()> {
+fn check_lower_hex(
+    field: &'static str,
+    value: &str,
+    len: usize,
+    reason: &'static str,
+) -> Result<()> {
     let lower_hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    if value.len() != SHA384_HEX_LEN || !value.bytes().all(lower_hex) {
-        return Err(invalid(
-            field,
-            "must be 96 lowercase hex characters (SHA-384)",
-        ));
+    if value.len() != len || !value.bytes().all(lower_hex) {
+        return Err(invalid(field, reason));
     }
     Ok(())
+}
+
+fn check_digest(field: &'static str, value: &str) -> Result<()> {
+    check_lower_hex(
+        field,
+        value,
+        SHA384_HEX_LEN,
+        "must be 96 lowercase hex characters (SHA-384)",
+    )
+}
+
+fn check_sha256_hex(field: &'static str, value: &str) -> Result<()> {
+    check_lower_hex(
+        field,
+        value,
+        SHA256_HEX_LEN,
+        "must be 64 lowercase hex characters (SHA-256)",
+    )
 }
 
 fn check_lineage(outcome: &AttemptOutcome) -> Result<()> {
@@ -130,24 +160,23 @@ fn check_lineage(outcome: &AttemptOutcome) -> Result<()> {
 /// This slice can only stand behind what the gateway observed. Provider
 /// signatures, runtime attestation and watermark detection have no verifier
 /// yet, so claiming them is refused rather than signed on trust.
-fn check_evidence_basis(basis: EvidenceBasis) -> Result<()> {
-    if basis.provider_signature_verified {
-        return Err(SessionReceiptError::UnsupportedEvidenceBasis(
-            "provider_signature_verified",
-        ));
-    }
-    if basis.local_runtime_attested {
-        return Err(SessionReceiptError::UnsupportedEvidenceBasis(
-            "local_runtime_attested",
-        ));
-    }
-    if basis.watermark_signal_only {
-        return Err(SessionReceiptError::UnsupportedEvidenceBasis(
-            "watermark_signal_only",
-        ));
-    }
-    if !basis.gateway_observed {
+fn check_evidence_claims(claims: &[EvidenceClaim]) -> Result<()> {
+    if claims.is_empty() {
         return Err(SessionReceiptError::MissingEvidenceBasis);
+    }
+    if claims.len() > MAX_EVIDENCE_CLAIMS {
+        return Err(invalid("evidence_claims", "at most 32 claims allowed"));
+    }
+    for claim in claims {
+        if claim.kind != EvidenceKind::GatewayObserved {
+            return Err(SessionReceiptError::UnsupportedEvidenceBasis(
+                claim.kind.as_str(),
+            ));
+        }
+        check_identity("evidence_claims.verifier_id", &claim.verifier_id)?;
+        if let Some(digest) = &claim.result_digest {
+            check_digest("evidence_claims.result_digest", digest)?;
+        }
     }
     Ok(())
 }

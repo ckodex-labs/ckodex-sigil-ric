@@ -1,21 +1,42 @@
-//! Session receipt issue and offline verification, end to end in-process.
-//!
-//! These tests pin the evidence contract the session gateway relies on: a
-//! changed byte or a swapped receipt is rejected, signatures stay in their own
-//! domain, unsupported evidence claims are refused at issue time, and trust
-//! state is reported rather than assumed.
+//! Session receipt v2 issue, signed trust snapshots, and offline verification.
 
 use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner, receipt_message, sha384_hex};
 use sigil_session::{
-    ArtifactRole, AttemptOutcome, Disposition, EvidenceBasis, ExpectedBinding, Freshness,
-    ParentKind, ParentRef, Rejection, RevocationStatus, SESSION_SIGNING_DOMAIN,
-    SessionReceiptError, SignedSessionReceipt, TerminalStatus, TrustError, TrustSnapshot,
-    TrustedKey, issue_session_receipt, signing_message, verify_session_receipt,
+    ArtifactRole, AttemptOutcome, Disposition, EvidenceClaim, EvidenceKind, ExpectedBinding,
+    FileHighWaterMarkStore, Freshness, HighWaterMarkStore, ParentKind, ParentRef, Rejection,
+    RevocationStatus, RootTrustKey, SESSION_RECEIPT_VERSION, SESSION_SIGNING_DOMAIN,
+    SessionReceiptError, SignedSessionReceipt, SignedTrustSnapshot, TerminalStatus, TrustError,
+    TrustRootPolicy, TrustSnapshot, TrustTier, TrustedKey, issue_session_receipt, signing_message,
+    spki_key_id, spki_key_id_for_signer, verify_session_receipt,
 };
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const ISSUED_AT: u64 = 1_000;
 const NOW: u64 = 1_500;
 const MAX_AGE: u64 = 3_600;
+const EXPIRES_AT: u64 = 10_000;
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new() -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sigil-session-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 fn signer(seed: u8) -> EcdsaP384Signer {
     EcdsaP384Signer::from_private_key_bytes(&[seed; 48]).expect("valid scalar")
@@ -24,17 +45,33 @@ fn signer(seed: u8) -> EcdsaP384Signer {
 fn trusted(signer: &EcdsaP384Signer, revocation: RevocationStatus) -> TrustedKey {
     TrustedKey {
         key_id: signer.key_id(),
+        spki_key_id: spki_key_id_for_signer(signer).expect("spki"),
+        algorithm: signer.algorithm(),
         public_key: signer.public_key_pem().expect("pem"),
         revocation,
+        valid_from_unix: 500,
+        valid_until_unix: Some(10_000),
+        revoked_at_unix: (revocation == RevocationStatus::Revoked).then_some(1_200),
     }
 }
 
 fn snapshot(keys: Vec<TrustedKey>) -> TrustSnapshot {
     TrustSnapshot {
         snapshot_id: "snap-1".into(),
+        version: 1,
         issued_at_unix: ISSUED_AT,
+        expires_unix: EXPIRES_AT,
         max_age_secs: MAX_AGE,
         keys,
+    }
+}
+
+fn gateway_claim() -> EvidenceClaim {
+    EvidenceClaim {
+        kind: EvidenceKind::GatewayObserved,
+        verifier_id: "gateway-node-1".into(),
+        result_digest: None,
+        tier: TrustTier::Affirming,
     }
 }
 
@@ -51,10 +88,7 @@ fn outcome(attempt_id: &str) -> AttemptOutcome {
         terminal_status: TerminalStatus::Completed,
         parent: None,
         representation_receipt_digest: None,
-        evidence_basis: EvidenceBasis {
-            gateway_observed: true,
-            ..EvidenceBasis::default()
-        },
+        evidence_claims: vec![gateway_claim()],
     }
 }
 
@@ -68,13 +102,28 @@ fn expect_attempt(attempt_id: &str) -> ExpectedBinding {
 }
 
 fn issue(outcome: AttemptOutcome, artifact: &[u8], key: &EcdsaP384Signer) -> SignedSessionReceipt {
-    issue_session_receipt(outcome, artifact, ISSUED_AT, key).expect("issued")
+    let spki = spki_key_id_for_signer(key).expect("spki");
+    issue_session_receipt(
+        outcome,
+        artifact,
+        ISSUED_AT,
+        key,
+        &spki,
+        Some("spiffe://sigil.local/gateway".into()),
+    )
+    .expect("issued")
 }
 
 #[test]
 fn test_verify_issued_receipt_accepts_with_good_current_trust() {
     let key = signer(7);
     let receipt = issue(outcome("attempt-1"), b"model output", &key);
+    assert_eq!(receipt.body.receipt_version, SESSION_RECEIPT_VERSION);
+    assert_eq!(receipt.body.signing_domain, SESSION_SIGNING_DOMAIN);
+    assert_eq!(
+        receipt.body.caller_identity.as_deref(),
+        Some("spiffe://sigil.local/gateway")
+    );
     let report = verify_session_receipt(
         &receipt,
         b"model output",
@@ -89,11 +138,25 @@ fn test_verify_issued_receipt_accepts_with_good_current_trust() {
         report.reasons
     );
     assert!(report.signature_valid && report.artifact_matches);
-    assert_eq!(report.revocation, Some(RevocationStatus::Good));
-    assert_eq!(report.freshness, Freshness::Current);
     assert_eq!(
-        report.receipt_digest,
-        Some(receipt.digest().expect("digest"))
+        report.spki_key_id,
+        spki_key_id_for_signer(&key).expect("spki")
+    );
+    assert_eq!(report.trust_snapshot_version, 1);
+    assert_eq!(report.freshness, Freshness::Current);
+}
+
+#[test]
+fn test_spki_key_id_matches_across_pem_and_sec1_hex() {
+    let key = signer(7);
+    let from_pem = spki_key_id(&key.public_key_pem().expect("pem")).expect("pem spki");
+    let from_hex = spki_key_id(&key.verification_key_hex()).expect("hex spki");
+    assert_eq!(from_pem, from_hex);
+    assert_eq!(from_pem.len(), 64);
+    assert!(
+        from_pem
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     );
 }
 
@@ -117,9 +180,7 @@ fn test_verify_changed_artifact_byte_rejects() {
 fn test_verify_swapped_receipt_rejects() {
     let key = signer(7);
     let trust = snapshot(vec![trusted(&key, RevocationStatus::Good)]);
-    let _first = issue(outcome("attempt-1"), b"first output", &key);
     let second = issue(outcome("attempt-2"), b"second output", &key);
-    // The verifier holds attempt-1's bytes but was handed attempt-2's receipt.
     let report = verify_session_receipt(
         &second,
         b"first output",
@@ -202,6 +263,93 @@ fn test_verify_reports_stale_snapshot_and_unknown_revocation_explicitly() {
 }
 
 #[test]
+fn test_verify_does_not_suppress_trust_or_window_rejections_alongside_hard_failures() {
+    let key = signer(7);
+    let receipt = issue(outcome("attempt-1"), b"bytes", &key);
+    let mut entry = trusted(&key, RevocationStatus::Good);
+    entry.valid_until_unix = Some(1_200);
+    let stale_and_expired_key = verify_session_receipt(
+        &receipt,
+        b"wrong-bytes",
+        &ExpectedBinding::default(),
+        &snapshot(vec![entry.clone()]),
+        ISSUED_AT + MAX_AGE + 1,
+    );
+    assert!(
+        stale_and_expired_key
+            .reasons
+            .contains(&Rejection::ArtifactMismatch)
+    );
+    assert!(
+        stale_and_expired_key
+            .reasons
+            .contains(&Rejection::TrustNotCurrent)
+    );
+    assert!(
+        stale_and_expired_key
+            .reasons
+            .contains(&Rejection::KeyExpired)
+    );
+
+    let expired_snap = verify_session_receipt(
+        &receipt,
+        b"wrong-bytes",
+        &ExpectedBinding::default(),
+        &snapshot(vec![entry]),
+        EXPIRES_AT + 1,
+    );
+    assert!(expired_snap.reasons.contains(&Rejection::ArtifactMismatch));
+    assert!(expired_snap.reasons.contains(&Rejection::TrustExpired));
+}
+
+#[test]
+fn test_verify_rejects_algorithm_and_key_id_mismatches() {
+    let key = signer(7);
+    let other = signer(9);
+    let trust = snapshot(vec![trusted(&key, RevocationStatus::Good)]);
+    let mut alg_tamper = issue(outcome("attempt-1"), b"bytes", &key);
+    alg_tamper.body.signature_algorithm = "ml-dsa-65".into();
+    let r1 = verify_session_receipt(
+        &alg_tamper,
+        b"bytes",
+        &ExpectedBinding::default(),
+        &trust,
+        NOW,
+    );
+    assert!(r1.reasons.contains(&Rejection::AlgorithmMismatch));
+
+    let mut spki_tamper = issue(outcome("attempt-1"), b"bytes", &key);
+    spki_tamper.body.spki_key_id = spki_key_id_for_signer(&other).expect("spki");
+    let r2 = verify_session_receipt(
+        &spki_tamper,
+        b"bytes",
+        &ExpectedBinding::default(),
+        &trust,
+        NOW,
+    );
+    assert!(r2.reasons.contains(&Rejection::KeyIdMismatch));
+
+    let bad_spki = issue_session_receipt(
+        outcome("attempt-1"),
+        b"bytes",
+        ISSUED_AT,
+        &key,
+        &spki_key_id_for_signer(&other).expect("spki"),
+        None,
+    )
+    .expect("issued");
+    let r3 = verify_session_receipt(
+        &bad_spki,
+        b"bytes",
+        &ExpectedBinding::default(),
+        &trust,
+        NOW,
+    );
+    assert!(r3.signature_valid);
+    assert!(r3.reasons.contains(&Rejection::KeyIdMismatch));
+}
+
+#[test]
 fn test_representation_receipt_signature_never_verifies_as_session_receipt() {
     let key = signer(7);
     let mut receipt = issue(outcome("attempt-1"), b"bytes", &key);
@@ -223,18 +371,24 @@ fn test_representation_receipt_signature_never_verifies_as_session_receipt() {
 #[test]
 fn test_issue_refuses_evidence_claims_without_a_verifier() {
     let key = signer(7);
+    let spki = spki_key_id_for_signer(&key).expect("spki");
     let mut claim = outcome("attempt-1");
-    claim.evidence_basis.provider_signature_verified = true;
+    claim.evidence_claims = vec![EvidenceClaim {
+        kind: EvidenceKind::ProviderSignatureVerified,
+        verifier_id: "provider-1".into(),
+        result_digest: None,
+        tier: TrustTier::Affirming,
+    }];
     assert_eq!(
-        issue_session_receipt(claim, b"bytes", ISSUED_AT, &key),
+        issue_session_receipt(claim, b"bytes", ISSUED_AT, &key, &spki, None),
         Err(SessionReceiptError::UnsupportedEvidenceBasis(
             "provider_signature_verified"
         ))
     );
-    let mut silent = outcome("attempt-1");
-    silent.evidence_basis.gateway_observed = false;
+    let mut empty = outcome("attempt-1");
+    empty.evidence_claims.clear();
     assert_eq!(
-        issue_session_receipt(silent, b"bytes", ISSUED_AT, &key),
+        issue_session_receipt(empty, b"bytes", ISSUED_AT, &key, &spki, None),
         Err(SessionReceiptError::MissingEvidenceBasis)
     );
 }
@@ -245,8 +399,9 @@ fn test_derivative_links_to_original_artifact_and_needs_that_link() {
     let original = issue(outcome("attempt-1"), b"original", &key);
     let mut derived = outcome("attempt-1");
     derived.artifact_role = ArtifactRole::Derivative;
+    let spki = spki_key_id_for_signer(&key).expect("spki");
     assert!(matches!(
-        issue_session_receipt(derived.clone(), b"thumbnail", ISSUED_AT, &key),
+        issue_session_receipt(derived.clone(), b"thumbnail", ISSUED_AT, &key, &spki, None),
         Err(SessionReceiptError::Lineage(_))
     ));
     derived.parent = Some(ParentRef {
@@ -309,7 +464,7 @@ fn test_receipt_json_round_trips_and_refuses_unknown_fields() {
 }
 
 #[test]
-fn test_trust_snapshot_refuses_key_id_that_does_not_match_key() {
+fn test_trust_snapshot_checks_key_ids_and_preserves_serde_error_details() {
     let good = signer(7);
     let other = signer(9);
     let mut entry = trusted(&good, RevocationStatus::Good);
@@ -319,4 +474,194 @@ fn test_trust_snapshot_refuses_key_id_that_does_not_match_key() {
         TrustSnapshot::from_json(&json),
         Err(TrustError::KeyIdMismatch(other.key_id()))
     );
+    let err = TrustSnapshot::from_json(br#"{"snapshot_id": 42}"#).expect_err("malformed");
+    assert!(matches!(err, TrustError::Malformed(ref msg) if !msg.is_empty()));
+}
+
+#[test]
+fn test_snapshot_expiry_and_per_key_validity_windows() {
+    let key = signer(7);
+    let receipt = issue(outcome("attempt-1"), b"bytes", &key);
+    let mut entry = trusted(&key, RevocationStatus::Good);
+    entry.valid_from_unix = 1_100;
+    entry.valid_until_unix = Some(1_600);
+    let snap = snapshot(vec![entry]);
+
+    let early = verify_session_receipt(
+        &receipt,
+        b"bytes",
+        &ExpectedBinding::default(),
+        &snap,
+        1_099,
+    );
+    assert_eq!(early.reasons, vec![Rejection::KeyNotYetValid]);
+    let start = verify_session_receipt(
+        &receipt,
+        b"bytes",
+        &ExpectedBinding::default(),
+        &snap,
+        1_100,
+    );
+    assert_eq!(start.disposition, Disposition::Accept);
+    let end = verify_session_receipt(
+        &receipt,
+        b"bytes",
+        &ExpectedBinding::default(),
+        &snap,
+        1_600,
+    );
+    assert_eq!(end.disposition, Disposition::Accept);
+    let late = verify_session_receipt(
+        &receipt,
+        b"bytes",
+        &ExpectedBinding::default(),
+        &snap,
+        1_601,
+    );
+    assert_eq!(late.reasons, vec![Rejection::KeyExpired]);
+}
+
+#[test]
+fn test_signed_trust_snapshot_k_of_n_deduplicates_key_ids() {
+    let k = signer(7);
+    let r1 = signer(10);
+    let r2 = signer(11);
+    let r3 = signer(12);
+    let policy = TrustRootPolicy {
+        threshold: 2,
+        root_keys: [&r1, &r2, &r3]
+            .into_iter()
+            .map(|r| RootTrustKey {
+                key_id: r.key_id(),
+                algorithm: r.algorithm(),
+                public_key: r.public_key_pem().expect("pem"),
+            })
+            .collect(),
+    };
+    let snap = snapshot(vec![trusted(&k, RevocationStatus::Good)]);
+    let dup = SignedTrustSnapshot::sign(&snap, &[&r1, &r1]).expect("signed");
+    assert_eq!(
+        dup.verify(&policy),
+        Err(TrustError::ThresholdNotMet {
+            required: 2,
+            verified: 1
+        })
+    );
+    let valid = SignedTrustSnapshot::sign(&snap, &[&r1, &r3]).expect("signed");
+    assert_eq!(valid.verify(&policy), Ok(snap));
+}
+
+#[test]
+fn test_hwm_store_enforces_monotonic_version_and_prevents_unverified_poisoning() {
+    let dir = TestDir::new();
+    let hwm = FileHighWaterMarkStore::new(dir.0.join("hwm.json"));
+    assert_eq!(hwm.current(), Ok(None));
+    let k = signer(7);
+    let r1 = signer(10);
+    let rogue = signer(99);
+    let policy = TrustRootPolicy {
+        threshold: 1,
+        root_keys: vec![RootTrustKey {
+            key_id: r1.key_id(),
+            algorithm: r1.algorithm(),
+            public_key: r1.public_key_pem().expect("pem"),
+        }],
+    };
+    let mut s2 = snapshot(vec![trusted(&k, RevocationStatus::Good)]);
+    s2.version = 2;
+    let signed_v2 = SignedTrustSnapshot::sign(&s2, &[&r1]).expect("sign v2");
+    assert_eq!(signed_v2.verify_with_hwm(&policy, &hwm), Ok(s2.clone()));
+    assert_eq!(signed_v2.verify_with_hwm(&policy, &hwm), Ok(s2));
+
+    let mut s99 = snapshot(vec![trusted(&k, RevocationStatus::Good)]);
+    s99.version = 99;
+    let forged = SignedTrustSnapshot::sign(&s99, &[&rogue]).expect("sign rogue");
+    assert!(matches!(
+        forged.verify_with_hwm(&policy, &hwm),
+        Err(TrustError::ThresholdNotMet { .. })
+    ));
+    assert_eq!(hwm.current(), Ok(Some(2)));
+
+    let s1 = snapshot(vec![trusted(&k, RevocationStatus::Good)]);
+    let signed_v1 = SignedTrustSnapshot::sign(&s1, &[&r1]).expect("sign v1");
+    assert_eq!(
+        signed_v1.verify_with_hwm(&policy, &hwm),
+        Err(TrustError::RollbackDetected {
+            current: 2,
+            candidate: 1
+        })
+    );
+}
+
+#[test]
+fn test_rejection_detail_exposes_all_structured_codes() {
+    let cases = [
+        (
+            Rejection::InvalidBody(SessionReceiptError::Encoding),
+            "invalid_body",
+        ),
+        (Rejection::UnknownKey, "unknown_key"),
+        (Rejection::SignatureInvalid, "signature_invalid"),
+        (Rejection::ArtifactMismatch, "artifact_mismatch"),
+        (Rejection::BindingMismatch("attempt_id"), "binding_mismatch"),
+        (Rejection::KeyRevoked, "key_revoked"),
+        (Rejection::KeyNotYetValid, "key_not_yet_valid"),
+        (Rejection::KeyExpired, "key_expired"),
+        (Rejection::TrustExpired, "trust_expired"),
+        (Rejection::TrustNotCurrent, "trust_not_current"),
+        (Rejection::TrustRollback, "trust_rollback"),
+        (Rejection::AlgorithmMismatch, "algorithm_mismatch"),
+        (Rejection::KeyIdMismatch, "key_id_mismatch"),
+    ];
+    for (rejection, expected_code) in cases {
+        let detail = rejection.to_detail();
+        assert_eq!(detail.code, expected_code);
+        assert!(!detail.detail.is_empty());
+    }
+}
+
+#[test]
+fn test_signed_snapshot_rejects_wrong_payload_type_tamper_and_bad_policy() {
+    let k = signer(7);
+    let r1 = signer(10);
+    let policy = TrustRootPolicy {
+        threshold: 1,
+        root_keys: vec![RootTrustKey {
+            key_id: r1.key_id(),
+            algorithm: r1.algorithm(),
+            public_key: r1.public_key_pem().expect("pem"),
+        }],
+    };
+    let snap = snapshot(vec![trusted(&k, RevocationStatus::Good)]);
+    let mut signed = SignedTrustSnapshot::sign(&snap, &[&r1]).expect("signed");
+    signed.payload_type = "application/json".into();
+    assert!(matches!(
+        signed.verify(&policy),
+        Err(TrustError::InvalidPayloadType(_))
+    ));
+
+    let zero_threshold = TrustRootPolicy {
+        threshold: 0,
+        root_keys: policy.root_keys.clone(),
+    };
+    assert!(matches!(
+        zero_threshold.check(),
+        Err(TrustError::InvalidPolicy(_))
+    ));
+
+    let spki = spki_key_id_for_signer(&k).expect("spki");
+    assert!(matches!(
+        issue_session_receipt(
+            outcome("attempt-1"),
+            b"bytes",
+            ISSUED_AT,
+            &k,
+            &spki,
+            Some("bad caller with space".into()),
+        ),
+        Err(SessionReceiptError::InvalidField {
+            field: "caller_identity",
+            ..
+        })
+    ));
 }

@@ -1,12 +1,13 @@
 //! Offline verification of session receipts.
 //!
-//! Hard failures (bad body, unknown key, bad signature, changed bytes, wrong
-//! binding, revoked key) always reject. Only when none of them apply does the
-//! trust state (revocation status and snapshot freshness) decide.
+//! Hard failures (bad body, algorithm/key-id mismatch, unknown key, bad
+//! signature, changed bytes, wrong binding, revoked/invalid-window key,
+//! expired trust) always reject. Trust-state and freshness rejections are
+//! always reported in `reasons` without being suppressed by other failures.
 
 use crate::receipt::{AttemptOutcome, SignedSessionReceipt};
 use crate::sign::signing_message;
-use crate::trust::{Freshness, RevocationStatus, TrustSnapshot, TrustedKey};
+use crate::trust::{Freshness, KeyValidity, RevocationStatus, TrustSnapshot, TrustedKey};
 use crate::validate::{SessionReceiptError, validate_body};
 use sigil_core::signing::{
     ReceiptSignature, sha384_hex, verify_receipt_signature_inline_returning_key_id,
@@ -28,6 +29,13 @@ pub enum Disposition {
     Reject,
 }
 
+/// Structured machine-readable rejection code + human detail.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RejectionDetail {
+    pub code: &'static str,
+    pub detail: String,
+}
+
 /// One reason for rejection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rejection {
@@ -37,22 +45,66 @@ pub enum Rejection {
     ArtifactMismatch,
     BindingMismatch(&'static str),
     KeyRevoked,
-    /// Revocation status or snapshot freshness did not meet [`trust_disposition`].
+    KeyNotYetValid,
+    KeyExpired,
+    TrustExpired,
+    /// Revocation status (`Unknown`) or snapshot freshness (`Stale` / `NotYetValid`).
     TrustNotCurrent,
+    TrustRollback,
+    AlgorithmMismatch,
+    KeyIdMismatch,
 }
 
 impl Rejection {
     /// Stable machine-readable code.
     #[must_use]
-    pub fn code(&self) -> String {
+    pub const fn code(&self) -> &'static str {
         match self {
-            Self::InvalidBody(error) => format!("invalid_body: {error}"),
-            Self::UnknownKey => "unknown_key".to_string(),
-            Self::SignatureInvalid => "signature_invalid".to_string(),
-            Self::ArtifactMismatch => "artifact_mismatch".to_string(),
-            Self::BindingMismatch(field) => format!("binding_mismatch: {field}"),
-            Self::KeyRevoked => "key_revoked".to_string(),
-            Self::TrustNotCurrent => "trust_not_current".to_string(),
+            Self::InvalidBody(_) => "invalid_body",
+            Self::UnknownKey => "unknown_key",
+            Self::SignatureInvalid => "signature_invalid",
+            Self::ArtifactMismatch => "artifact_mismatch",
+            Self::BindingMismatch(_) => "binding_mismatch",
+            Self::KeyRevoked => "key_revoked",
+            Self::KeyNotYetValid => "key_not_yet_valid",
+            Self::KeyExpired => "key_expired",
+            Self::TrustExpired => "trust_expired",
+            Self::TrustNotCurrent => "trust_not_current",
+            Self::TrustRollback => "trust_rollback",
+            Self::AlgorithmMismatch => "algorithm_mismatch",
+            Self::KeyIdMismatch => "key_id_mismatch",
+        }
+    }
+
+    /// Structured code and detail for diagnostics and transport mapping.
+    #[must_use]
+    pub fn to_detail(&self) -> RejectionDetail {
+        let detail = match self {
+            Self::InvalidBody(error) => error.to_string(),
+            Self::UnknownKey => "signing key is not in the trust snapshot".to_string(),
+            Self::SignatureInvalid => "receipt signature did not verify".to_string(),
+            Self::ArtifactMismatch => "artifact digest does not match receipt".to_string(),
+            Self::BindingMismatch(field) => (*field).to_string(),
+            Self::KeyRevoked => "signing key is revoked in trust snapshot".to_string(),
+            Self::KeyNotYetValid => "signing key is not yet valid at evaluation time".to_string(),
+            Self::KeyExpired => "signing key is expired at evaluation time".to_string(),
+            Self::TrustExpired => "trust snapshot has expired".to_string(),
+            Self::TrustNotCurrent => {
+                "trust snapshot or key revocation status is not current and good".to_string()
+            }
+            Self::TrustRollback => {
+                "trust snapshot version is below the rollback high-water mark".to_string()
+            }
+            Self::AlgorithmMismatch => {
+                "signature algorithm does not match receipt body or trusted key".to_string()
+            }
+            Self::KeyIdMismatch => {
+                "key_id or spki_key_id does not match receipt signature or trusted key".to_string()
+            }
+        };
+        RejectionDetail {
+            code: self.code(),
+            detail,
         }
     }
 }
@@ -62,7 +114,9 @@ impl Rejection {
 pub struct VerificationReport {
     pub receipt_digest: Option<String>,
     pub key_id: String,
+    pub spki_key_id: String,
     pub trust_snapshot_id: String,
+    pub trust_snapshot_version: u64,
     pub signature_valid: bool,
     pub artifact_matches: bool,
     pub binding_mismatches: Vec<&'static str>,
@@ -100,6 +154,7 @@ pub fn verify_session_receipt(
     }
     let message = signing_message(&receipt.body).ok();
     let key = snapshot.key(&receipt.signature.key_id);
+    check_key_bindings(&mut reasons, receipt, key);
     let signature_valid = signature_holds(message.as_deref(), &receipt.signature, key);
     match key {
         None => reasons.push(Rejection::UnknownKey),
@@ -114,26 +169,72 @@ pub fn verify_session_receipt(
     reasons.extend(
         binding_mismatches
             .iter()
-            .map(|field| Rejection::BindingMismatch(field)),
+            .map(|f| Rejection::BindingMismatch(f)),
     );
-    let revocation = key.map(|trusted| trusted.revocation);
     let freshness = snapshot.freshness(now_unix);
-    apply_trust_state(&mut reasons, revocation, freshness);
+    apply_trust_state(&mut reasons, key, freshness, now_unix);
+    build_report(
+        receipt,
+        snapshot,
+        message,
+        signature_valid,
+        artifact_matches,
+        binding_mismatches,
+        key.map(|k| k.revocation),
+        freshness,
+        reasons,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_report(
+    receipt: &SignedSessionReceipt,
+    snapshot: &TrustSnapshot,
+    message: Option<Vec<u8>>,
+    signature_valid: bool,
+    artifact_matches: bool,
+    binding_mismatches: Vec<&'static str>,
+    revocation: Option<RevocationStatus>,
+    freshness: Freshness,
+    reasons: Vec<Rejection>,
+) -> VerificationReport {
+    let disposition = if reasons.is_empty() {
+        Disposition::Accept
+    } else {
+        Disposition::Reject
+    };
     VerificationReport {
         receipt_digest: message.map(|bytes| sha384_hex(&bytes)),
         key_id: receipt.signature.key_id.clone(),
+        spki_key_id: receipt.body.spki_key_id.clone(),
         trust_snapshot_id: snapshot.snapshot_id.clone(),
+        trust_snapshot_version: snapshot.version,
         signature_valid,
         artifact_matches,
         binding_mismatches,
         revocation,
         freshness,
-        disposition: if reasons.is_empty() {
-            Disposition::Accept
-        } else {
-            Disposition::Reject
-        },
+        disposition,
         reasons,
+    }
+}
+
+fn check_key_bindings(
+    reasons: &mut Vec<Rejection>,
+    receipt: &SignedSessionReceipt,
+    key: Option<&TrustedKey>,
+) {
+    let alg_matches = receipt.body.signature_algorithm == receipt.signature.algorithm
+        && key.is_none_or(|trusted| receipt.body.signature_algorithm == trusted.algorithm);
+    if !alg_matches {
+        reasons.push(Rejection::AlgorithmMismatch);
+    }
+    let key_id_matches = receipt.body.key_id == receipt.signature.key_id
+        && key.is_none_or(|trusted| {
+            receipt.body.key_id == trusted.key_id && receipt.body.spki_key_id == trusted.spki_key_id
+        });
+    if !key_id_matches {
+        reasons.push(Rejection::KeyIdMismatch);
     }
 }
 
@@ -165,16 +266,28 @@ fn binding_mismatches(attempt: &AttemptOutcome, expected: &ExpectedBinding) -> V
 
 fn apply_trust_state(
     reasons: &mut Vec<Rejection>,
-    revocation: Option<RevocationStatus>,
+    key: Option<&TrustedKey>,
     freshness: Freshness,
+    now_unix: u64,
 ) {
-    let Some(revocation) = revocation else {
-        return; // unknown key already rejected
+    match freshness {
+        Freshness::Expired => reasons.push(Rejection::TrustExpired),
+        Freshness::Stale | Freshness::NotYetValid => reasons.push(Rejection::TrustNotCurrent),
+        Freshness::Current => {}
+    }
+    let Some(trusted) = key else {
+        return;
     };
-    if revocation == RevocationStatus::Revoked {
-        reasons.push(Rejection::KeyRevoked);
-    } else if reasons.is_empty() && trust_disposition(revocation, freshness) == Disposition::Reject
-    {
-        reasons.push(Rejection::TrustNotCurrent);
+    match trusted.revocation {
+        RevocationStatus::Revoked => reasons.push(Rejection::KeyRevoked),
+        RevocationStatus::Unknown if !reasons.contains(&Rejection::TrustNotCurrent) => {
+            reasons.push(Rejection::TrustNotCurrent);
+        }
+        RevocationStatus::Unknown | RevocationStatus::Good => {}
+    }
+    match trusted.validity_at(now_unix) {
+        KeyValidity::NotYetValid => reasons.push(Rejection::KeyNotYetValid),
+        KeyValidity::Expired => reasons.push(Rejection::KeyExpired),
+        KeyValidity::Valid => {}
     }
 }

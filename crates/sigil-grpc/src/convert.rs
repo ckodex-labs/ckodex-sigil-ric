@@ -3,8 +3,9 @@
 
 use crate::proto;
 use sigil_session::{
-    ArtifactRole, AttemptOutcome, Disposition, EvidenceBasis, ExpectedBinding, Freshness,
-    ParentKind, ParentRef, RevocationStatus, TerminalStatus, VerificationReport,
+    ArtifactRole, AttemptOutcome, Disposition, EvidenceClaim, EvidenceKind, ExpectedBinding,
+    Freshness, ParentKind, ParentRef, Rejection, RevocationStatus, TerminalStatus, TrustTier,
+    VerificationReport,
 };
 
 /// A request field that does not map to a domain value.
@@ -19,6 +20,11 @@ pub struct MappingError(pub &'static str);
 pub fn outcome_from_request(
     request: &proto::IssueSessionReceiptRequest,
 ) -> Result<AttemptOutcome, MappingError> {
+    let evidence_claims = request
+        .evidence_claims
+        .iter()
+        .map(evidence_claim)
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(AttemptOutcome {
         tenant_id: request.tenant_id.clone(),
         session_id: request.session_id.clone(),
@@ -31,10 +37,7 @@ pub fn outcome_from_request(
         terminal_status: terminal_status(request.terminal_status)?,
         parent: request.parent.as_ref().map(parent_ref).transpose()?,
         representation_receipt_digest: request.representation_receipt_digest.clone(),
-        evidence_basis: request
-            .evidence_basis
-            .map(evidence_basis)
-            .unwrap_or_default(),
+        evidence_claims,
     })
 }
 
@@ -54,11 +57,7 @@ pub fn expected_from_request(request: &proto::VerifySessionReceiptRequest) -> Ex
 pub fn response_from_report(report: &VerificationReport) -> proto::VerifySessionReceiptResponse {
     proto::VerifySessionReceiptResponse {
         disposition: disposition(report.disposition) as i32,
-        reasons: report
-            .reasons
-            .iter()
-            .map(sigil_session::Rejection::code)
-            .collect(),
+        reasons: report.reasons.iter().map(rejection).collect(),
         signature_valid: report.signature_valid,
         artifact_matches: report.artifact_matches,
         binding_mismatches: report
@@ -71,6 +70,16 @@ pub fn response_from_report(report: &VerificationReport) -> proto::VerifySession
         trust_snapshot_id: report.trust_snapshot_id.clone(),
         trust_freshness: freshness(report.freshness) as i32,
         receipt_digest: report.receipt_digest.clone().unwrap_or_default(),
+        spki_key_id: report.spki_key_id.clone(),
+        trust_snapshot_version: report.trust_snapshot_version,
+    }
+}
+
+fn rejection(reason: &Rejection) -> proto::Rejection {
+    let detail = reason.to_detail();
+    proto::Rejection {
+        code: detail.code.to_string(),
+        detail: detail.detail,
     }
 }
 
@@ -105,12 +114,34 @@ fn parent_ref(parent: &proto::ParentRef) -> Result<ParentRef, MappingError> {
     })
 }
 
-fn evidence_basis(basis: proto::EvidenceBasis) -> EvidenceBasis {
-    EvidenceBasis {
-        provider_signature_verified: basis.provider_signature_verified,
-        gateway_observed: basis.gateway_observed,
-        local_runtime_attested: basis.local_runtime_attested,
-        watermark_signal_only: basis.watermark_signal_only,
+fn evidence_claim(claim: &proto::EvidenceClaim) -> Result<EvidenceClaim, MappingError> {
+    Ok(EvidenceClaim {
+        kind: evidence_kind(claim.kind)?,
+        verifier_id: claim.verifier_id.clone(),
+        result_digest: claim.result_digest.clone(),
+        tier: trust_tier(claim.tier)?,
+    })
+}
+
+fn evidence_kind(raw: i32) -> Result<EvidenceKind, MappingError> {
+    match proto::EvidenceKind::try_from(raw) {
+        Ok(proto::EvidenceKind::ProviderSignatureVerified) => {
+            Ok(EvidenceKind::ProviderSignatureVerified)
+        }
+        Ok(proto::EvidenceKind::GatewayObserved) => Ok(EvidenceKind::GatewayObserved),
+        Ok(proto::EvidenceKind::LocalRuntimeAttested) => Ok(EvidenceKind::LocalRuntimeAttested),
+        Ok(proto::EvidenceKind::WatermarkSignalOnly) => Ok(EvidenceKind::WatermarkSignalOnly),
+        _ => Err(MappingError("evidence_claims.kind")),
+    }
+}
+
+fn trust_tier(raw: i32) -> Result<TrustTier, MappingError> {
+    match proto::TrustTier::try_from(raw) {
+        Ok(proto::TrustTier::Affirming) => Ok(TrustTier::Affirming),
+        Ok(proto::TrustTier::Warning) => Ok(TrustTier::Warning),
+        Ok(proto::TrustTier::Contraindicated) => Ok(TrustTier::Contraindicated),
+        Ok(proto::TrustTier::None) => Ok(TrustTier::None),
+        _ => Err(MappingError("evidence_claims.tier")),
     }
 }
 
@@ -135,5 +166,6 @@ fn freshness(value: Freshness) -> proto::TrustFreshness {
         Freshness::Current => proto::TrustFreshness::Current,
         Freshness::Stale => proto::TrustFreshness::Stale,
         Freshness::NotYetValid => proto::TrustFreshness::NotYetValid,
+        Freshness::Expired => proto::TrustFreshness::Expired,
     }
 }

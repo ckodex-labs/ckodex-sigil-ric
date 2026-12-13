@@ -1,4 +1,4 @@
-//! Session receipts for SIGIL.
+//! Session receipts for SIGIL (v2).
 //!
 //! A session receipt records what one inference attempt produced: the
 //! session, turn and attempt, the retained artifact bytes (by digest), the
@@ -6,7 +6,7 @@
 //! the attempt ended. SIGIL signs and verifies these receipts. It does not own
 //! sessions and does not authorise tool actions.
 //!
-//! Session receipts sign in their own domain (`sigil-session-receipt-v1`),
+//! Session receipts sign in their own domain (`sigil-session-receipt-v2`),
 //! separate from representation receipts (`sigil-receipt-v2`), so a signature
 //! made for one kind can never verify as the other. The signed bytes are the
 //! domain label, a newline, and the RFC 8785 (JCS) encoding of the body. A
@@ -14,7 +14,8 @@
 //! session outcome.
 //!
 //! Verification is offline: the verifier takes a separately provisioned
-//! [`TrustSnapshot`] and never trusts a key carried by the receipt.
+//! [`TrustSnapshot`] (verified via [`SignedTrustSnapshot`] and
+//! [`HighWaterMarkStore`]) and never trusts a key carried by the receipt.
 
 mod jcs;
 mod receipt;
@@ -25,14 +26,21 @@ mod verify;
 
 pub use jcs::{CanonicalError, canonicalize};
 pub use receipt::{
-    ArtifactRole, AttemptOutcome, DIGEST_ALGORITHM, EvidenceBasis, ParentKind, ParentRef,
-    SESSION_RECEIPT_VERSION, SESSION_SIGNING_DOMAIN, SessionReceiptBody, SignedSessionReceipt,
-    TerminalStatus,
+    ArtifactRole, AttemptOutcome, DIGEST_ALGORITHM, EvidenceClaim, EvidenceKind, ParentKind,
+    ParentRef, SESSION_RECEIPT_VERSION, SESSION_SIGNING_DOMAIN, SessionReceiptBody,
+    SignedSessionReceipt, TerminalStatus, TrustTier,
 };
 pub use sign::{issue_session_receipt, signing_message};
-pub use trust::{Freshness, RevocationStatus, TrustError, TrustSnapshot, TrustedKey};
-pub use validate::{MAX_ID_LEN, MAX_IDENTITY_LEN, SessionReceiptError, validate_outcome};
+pub use trust::{
+    FileHighWaterMarkStore, Freshness, HighWaterMarkStore, KeyValidity, RevocationStatus,
+    RootTrustKey, SignedTrustSnapshot, SnapshotSignature, TRUST_SNAPSHOT_PAYLOAD_TYPE, TrustError,
+    TrustRootPolicy, TrustSnapshot, TrustedKey, spki_key_id, spki_key_id_for_signer,
+};
+pub use validate::{
+    MAX_EVIDENCE_CLAIMS, MAX_ID_LEN, MAX_IDENTITY_LEN, SessionReceiptError, validate_body,
+    validate_outcome,
+};
 pub use verify::{
-    Disposition, ExpectedBinding, Rejection, VerificationReport, trust_disposition,
-    verify_session_receipt,
+    Disposition, ExpectedBinding, Rejection, RejectionDetail, VerificationReport,
+    trust_disposition, verify_session_receipt,
 };
