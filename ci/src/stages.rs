@@ -265,8 +265,8 @@ pub async fn reports(client: &Query) -> Result<()> {
 }
 
 /// Release artifacts for the engine's own platform, exported to ./dist/:
-/// `sigil-<version>-<triple>.tar.gz` (sigil-cli, libsigil static and shared,
-/// the C header, licences, README, changelog) and its `.sha384`. The archive
+/// `sigil-<version>-<triple>.tar.gz` (sigil-cli, sigil-session-server, libsigil
+/// static and shared, the C header, licences, README, changelog) and its `.sha384`. The archive
 /// is byte-stable for a commit: sorted entries, fixed owner, mtime from
 /// SOURCE_DATE_EPOCH, gzip without a timestamp. Signing and provenance are
 /// not done here; the release workflow does them keylessly with the
@@ -317,16 +317,17 @@ const BUF_IMAGE: &str = "bufbuild/buf:1.76.0";
 const RELEASE_BUILD: &str = r#"set -eu
 ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 triple=$(rustc -vV | sed -n 's/^host: //p')
-cargo build --release --locked -p sigil-cli -p sigil-ffi
+cargo build --release --locked -p sigil-cli -p sigil-grpc -p sigil-ffi
 scripts/build_ffi_shared.sh
 name="sigil-$ver-$triple"
 d="/stage/$name"
 mkdir -p "$d/bin" "$d/lib" "$d/include" /dist
-cp target/release/sigil-cli "$d/bin/"
-strip "$d/bin/sigil-cli"
+cp target/release/sigil-cli target/release/sigil-session-server "$d/bin/"
+strip "$d/bin/sigil-cli" "$d/bin/sigil-session-server"
 cp target/release/libsigil.a target/release/libsigil.so "$d/lib/"
 cp bindings/c/sigil_tiktoken.h "$d/include/"
 cp LICENSE LICENSE-APACHE README.md CHANGELOG.md "$d/"
 "$d/bin/sigil-cli" --version
+"$d/bin/sigil-session-server" --help >/dev/null
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH"   -C /stage -cf - "$name" | gzip -n -9 > "/dist/$name.tar.gz"
 (cd /dist && sha384sum "$name.tar.gz" > "$name.tar.gz.sha384")"#;

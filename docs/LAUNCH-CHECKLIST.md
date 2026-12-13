@@ -59,6 +59,11 @@ python3 scripts/render_burn_in_report.py \
 - `cargo clippy --workspace --all-targets -- -D warnings` passes
 - Zig tokenizer builds in both static and shared modes
 - `scripts/check_contracts.py` passes
+- `scripts/check_docs_links.py` passes
+- `cargo deny check advisories bans sources` passes
+- `buf lint` on `crates/sigil-grpc/proto` passes
+- `scripts/build_wasm.sh` builds and validates `sigil.wasm`
+- `scripts/verify_cross_lang_session.py` 3-language live interop passes
 - `docs/QA-SCORECARD.md` renders cleanly in CI
 
 ### Security and contract boundaries
@@ -71,6 +76,11 @@ python3 scripts/render_burn_in_report.py \
 - `crates/sigil-multimodal/tests/attack_proofs.rs` passes
 - `crates/sigil-probe/tests/attack_proofs.rs` passes
 - `crates/sigil-s/tests/composition.rs` passes
+- `crates/sigil-session/tests/session_receipt.rs` passes
+- `crates/sigil-grpc/tests/grpc_session_evidence.rs` passes
+- `crates/sigil-cli/tests/cli_trust.rs` passes
+- `crates/sigil-cli/tests/cli_mcp_call.rs` passes
+- `crates/sigil-vt/tests/hostile_vt.rs` passes
 - `crates/sigil-cli/tests/cli_integration.rs` passes
 - Sentinel composition never weakens a core `Deny`
 - MCP and multimodal layers remain fail-closed under schema drift and taint accumulation

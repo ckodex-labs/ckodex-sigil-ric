@@ -25,7 +25,7 @@ Each release carries:
 
 | File | What it is |
 |---|---|
-| `sigil-<version>-<arch>-unknown-linux-gnu.tar.gz` | `sigil-cli`, `libsigil.a` and `libsigil.so`, the C header, licences, README and changelog, for x86_64 and aarch64 Linux (glibc 2.35 or later, built in `rust:1.88-bookworm`) |
+| `sigil-<version>-<arch>-unknown-linux-gnu.tar.gz` | `sigil-cli`, `sigil-session-server`, `libsigil.a` and `libsigil.so`, the C header, licences, README and changelog, for x86_64 and aarch64 Linux (glibc 2.35 or later, built in `rust:1.88-bookworm`) |
 | `SHA384SUMS`, `SHA256SUMS` | checksums of the archives (and, for SHA-256, the SBOM) |
 | `sigil-<version>.cdx.json` | CycloneDX SBOM of the source tree (syft) |
 | `*.sigstore.json` | a Sigstore bundle per file: signature, certificate and transparency-log proof |
@@ -85,4 +85,4 @@ this release does not pin by digest.
 SIGIL's Qwen2-VL interpreter needs Qwen2-VL-2B's tokenizer and processor
 files. They are not redistributed; fetch them from their original repository
 (`docs/reference-models/QWEN2-VL-2B.md`). No macOS or Windows binaries are
-published yet; build from source with `cargo build --release -p sigil-cli`.
+published yet; build from source with `cargo build --release -p sigil-cli -p sigil-grpc`.

@@ -71,20 +71,25 @@ isolation, MCP tool governance, fuzzing/hardening, and CLI/FFI polish.
     (`inspect_tool_call`, `McpToolCallInspection`, `MAX_TOOL_ARG_DEPTH = 64`
     fail-closed depth guard), and monotonic cross-tool IFC `TaintLabel`
     tracking.
-  - `sigil-server`: `SigilSidecar` / `SidecarConfig` wiring optional
-    `receipt_signer` and `evidence_sink` across `inspect_text`,
-    `inspect_segments`, `register_mcp_tool`, `inspect_mcp_tool_call`,
-    `inspect_mcp_response`, `mcp_taint_labels`, and `inspect_multimodal`.
-  - `sigil-cli`: `trust`, `verify-session-receipt`, and `doctor` commands;
-    `--explain` and additive `checks[]`/`reasons[]` diagnostics
-    (`VerificationCheck`, `VerificationReason`, `CheckStatus`) across
-    `verify-receipt`, `verify-attestation`, `lease-verify`, and
-    `envelope-verify`.
-  - WASM & FFI: `sigil.wasm` (`scripts/build_wasm.sh`, `wasm32-freestanding`
-    reactor with `page_allocator` and safe `zig_tiktoken_alloc` /
-    `zig_tiktoken_free`), `libsigil` (`sigil_version`), Python package
-    metadata (`bindings/python/pyproject.toml`), and Go module packaging
-    (`bindings/go/tiktoken`).
+  - `sigil-server`: `SigilSidecar` / `SidecarConfig` (`with_policy`, `with_vocab`,
+    `with_mcp_config`, `with_receipt_signer`, `with_evidence_sink` builders)
+    across `inspect_text`, `inspect_segments`, `register_mcp_tool`,
+    `inspect_mcp_tool_call`, `inspect_mcp_response`, `mcp_taint_labels`, and
+    `inspect_multimodal`.
+  - `sigil-cli`: `trust`, `verify-session-receipt` (`--dsse` / `--explain`),
+    `doctor`, and pre-invocation `mcp --tool-name` / `--tool-def` /
+    `--call-args` / `--arguments` tool-call gating; `--explain` and additive
+    `checks[]`/`reasons[]` diagnostics (`VerificationCheck`,
+    `VerificationReason`, `CheckStatus`) across `verify-receipt`,
+    `verify-attestation`, `lease-verify`, and `envelope-verify`.
+  - Release packaging & WASM / FFI: bundled `sigil-session-server` alongside
+    `sigil-cli` in Linux release archives (`ci/src/stages.rs`), `sigil.wasm`
+    (`scripts/build_wasm.sh`, `wasm32-freestanding` reactor with
+    `page_allocator` and safe `zig_tiktoken_alloc` / `zig_tiktoken_free`),
+    `libsigil` (`sigil_version`), Python package metadata
+    (`bindings/python/pyproject.toml` with top-level `session_verify` exports
+    and `sigil-verify-session` entrypoint), and Go module packaging
+    (`bindings/go/tiktoken`, `cmd/sigil-verify-session`).
 
 ### Changed & Fixed
 

@@ -69,7 +69,7 @@ publish SHA-384 sums:
 
 ```sh
 sha384sum --check SHA384SUMS
-gh attestation verify sigil-0.4.0-x86_64-unknown-linux-gnu.tar.gz --repo ckodex-labs/ckodex-sigil-ric
+gh attestation verify sigil-0.5.0-x86_64-unknown-linux-gnu.tar.gz --repo ckodex-labs/ckodex-sigil-ric
 ```
 
 The full procedure, including `cosign verify-blob`, is in
@@ -285,7 +285,7 @@ For native Zig targets and cross-compilation, the build pipeline integrates with
 The attack classes and the tests that block them are listed in
 [docs/QA-SCORECARD.md](./docs/QA-SCORECARD.md). Verification gates include:
 
-- `cargo nextest run --workspace`: **928 tests, 0 failures** (`327` additional `aws-lc-p384` tests under `--features aws-lc-p384`).
+- `cargo nextest run --workspace`: **933 tests, 0 failures** (`327` `aws-lc-p384` tests under `--features aws-lc-p384`).
 - `cargo clippy --workspace --all-targets -- -D warnings`, with functions held
   to 50 lines (`clippy.toml`) and zero `mod.rs` files.
 - `cargo-deny` dependency/advisory/source gate (`deny.toml`), `buf lint`,

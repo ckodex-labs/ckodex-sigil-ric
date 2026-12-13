@@ -5,6 +5,11 @@ items = [
   { id = "cargo-clippy", kind = "command", label = "cargo clippy --workspace --all-targets -- -D warnings passes", command = "cargo clippy --workspace --all-targets -- -D warnings" },
   { id = "zig-static-shared", kind = "command", label = "Zig tokenizer builds in static and shared modes", command = "zig build-lib -O ReleaseSafe -fPIC -fcompiler-rt -fno-stack-check -femit-bin=/tmp/libzig_tiktoken.a zig/tiktoken/src/lib.zig && zig build-lib -dynamic -O ReleaseSafe -fPIC -fcompiler-rt -fno-stack-check -femit-bin=/tmp/libzig_tiktoken.so zig/tiktoken/src/lib.zig" },
   { id = "check-contracts", kind = "command", label = "scripts/check_contracts.py passes", command = "python3 scripts/check_contracts.py" },
+  { id = "check-docs-links", kind = "command", label = "scripts/check_docs_links.py passes", command = "python3 scripts/check_docs_links.py" },
+  { id = "cargo-deny", kind = "command", label = "cargo deny advisories, bans, and sources pass", command = "cargo deny --offline check advisories bans sources" },
+  { id = "buf-lint", kind = "command", label = "gRPC protobuf schema lints cleanly with buf", command = "cd crates/sigil-grpc/proto && buf lint" },
+  { id = "wasm-reactor", kind = "command", label = "wasm32-freestanding reactor module builds and validates", command = "bash scripts/build_wasm.sh" },
+  { id = "cross-lang-interop", kind = "command", label = "3-language live session-evidence interop (Rust, Go, Python) passes", command = "python3 scripts/verify_cross_lang_session.py" },
   { id = "scorecard-render", kind = "file", label = "docs/QA-SCORECARD.md renders cleanly in CI", path = "scripts/render_qa_scorecard.py" },
   { id = "contracts-test", kind = "file", label = "crates/sigil-core/tests/contracts.rs passes", path = "crates/sigil-core/tests/contracts.rs" },
   { id = "attack-proofs-core", kind = "file", label = "crates/sigil-core/tests/attack_proofs.rs passes", path = "crates/sigil-core/tests/attack_proofs.rs" },
@@ -14,6 +19,11 @@ items = [
   { id = "attack-proofs-multimodal", kind = "file", label = "crates/sigil-multimodal/tests/attack_proofs.rs passes", path = "crates/sigil-multimodal/tests/attack_proofs.rs" },
   { id = "attack-proofs-probe", kind = "file", label = "crates/sigil-probe/tests/attack_proofs.rs passes", path = "crates/sigil-probe/tests/attack_proofs.rs" },
   { id = "composition-sigil-s", kind = "file", label = "crates/sigil-s/tests/composition.rs passes", path = "crates/sigil-s/tests/composition.rs" },
+  { id = "session-receipt-tests", kind = "file", label = "crates/sigil-session/tests/session_receipt.rs passes", path = "crates/sigil-session/tests/session_receipt.rs" },
+  { id = "grpc-session-tests", kind = "file", label = "crates/sigil-grpc/tests/grpc_session_evidence.rs passes", path = "crates/sigil-grpc/tests/grpc_session_evidence.rs" },
+  { id = "cli-trust-tests", kind = "file", label = "crates/sigil-cli/tests/cli_trust.rs passes", path = "crates/sigil-cli/tests/cli_trust.rs" },
+  { id = "cli-mcp-call-tests", kind = "file", label = "crates/sigil-cli/tests/cli_mcp_call.rs passes", path = "crates/sigil-cli/tests/cli_mcp_call.rs" },
+  { id = "vt-hostile-tests", kind = "file", label = "crates/sigil-vt/tests/hostile_vt.rs passes", path = "crates/sigil-vt/tests/hostile_vt.rs" },
   { id = "cli-integration", kind = "file", label = "crates/sigil-cli/tests/cli_integration.rs passes (verdict exit codes, stdin, flag validation)", path = "crates/sigil-cli/tests/cli_integration.rs" },
 ]
 
