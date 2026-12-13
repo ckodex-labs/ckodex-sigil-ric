@@ -967,13 +967,180 @@ test "wasm safe alloc and free handles zero, null, and roundtrip" {
     zig_tiktoken_free(null, 0);
     zig_tiktoken_free(null, 32);
 
-    const ptr = zig_tiktoken_alloc(64) orelse return error.OutOfMemory;
-    const slice = ptr[0..64];
-    @memset(slice, 0xA5);
-    try std.testing.expectEqual(@as(u8, 0xA5), slice[0]);
-    try std.testing.expectEqual(@as(u8, 0xA5), slice[63]);
-
+    const ptr64 = zig_tiktoken_alloc(64) orelse return error.OutOfMemory;
+    const slice64 = ptr64[0..64];
+    @memset(slice64, 0xA5);
+    try std.testing.expectEqual(@as(u8, 0xA5), slice64[0]);
+    try std.testing.expectEqual(@as(u8, 0xA5), slice64[63]);
     // Zero length free is a safe no-op; actual free releases the buffer.
-    zig_tiktoken_free(ptr, 0);
-    zig_tiktoken_free(ptr, 64);
+    zig_tiktoken_free(ptr64, 0);
+    zig_tiktoken_free(ptr64, 64);
+
+    const ptr1024 = zig_tiktoken_alloc(1024) orelse return error.OutOfMemory;
+    const slice1024 = ptr1024[0..1024];
+    for (slice1024, 0..) |*byte, idx| {
+        byte.* = @truncate(idx *% 31 +% 7);
+    }
+    for (slice1024, 0..) |byte, idx| {
+        try std.testing.expectEqual(@as(u8, @truncate(idx *% 31 +% 7)), byte);
+    }
+    zig_tiktoken_free(ptr1024, 1024);
+}
+
+test "malformed and truncated utf8 returns InvalidUtf8 across all families" {
+    const encodings = [_][]const u8{ "gpt2", "cl100k_base", "o200k_base" };
+    const bad_inputs = [_][]const u8{
+        "\xff",
+        "\xc3",
+        "\xe2\x82",
+        "\xf0\x9f\x98",
+        "\xc0\xaf",
+        "\xe0\x80\xaf",
+        "\xf0\x80\x80\xaf",
+        "valid prefix \xff valid suffix",
+    };
+
+    for (encodings) |enc| {
+        var tokenizer = try Tokenizer.init(std.testing.allocator, enc);
+        defer tokenizer.deinit();
+
+        var handle: ?*Tokenizer = null;
+        try std.testing.expectEqual(code(.ok), zig_tiktoken_open(enc.ptr, enc.len, &handle));
+        defer zig_tiktoken_close(handle);
+
+        for (bad_inputs) |bad| {
+            try std.testing.expectError(
+                error.InvalidUtf8,
+                tokenizer.encodeOrdinaryAlloc(std.testing.allocator, bad),
+            );
+            try std.testing.expectError(
+                error.InvalidUtf8,
+                tokenizer.encodePieceAlloc(std.testing.allocator, bad, 0),
+            );
+
+            var tok_buf = TokenBuffer{ .items = null, .len = 0 };
+            try std.testing.expectEqual(
+                code(.invalid_utf8),
+                zig_tiktoken_encode_ordinary(handle, bad.ptr, bad.len, &tok_buf),
+            );
+            try std.testing.expectEqual(@as(?[*]TokenSpan, null), tok_buf.items);
+            try std.testing.expectEqual(@as(usize, 0), tok_buf.len);
+            try std.testing.expectEqual(
+                code(.invalid_utf8),
+                zig_tiktoken_encode_piece(handle, bad.ptr, bad.len, &tok_buf),
+            );
+            try std.testing.expectEqual(@as(?[*]TokenSpan, null), tok_buf.items);
+            try std.testing.expectEqual(@as(usize, 0), tok_buf.len);
+        }
+    }
+}
+
+test "unknown encoding and empty or single ascii across families" {
+    const unknown = "unknown_encoding_name";
+    var bad_handle: ?*Tokenizer = null;
+    try std.testing.expectEqual(
+        code(.unknown_encoding),
+        zig_tiktoken_open(unknown.ptr, unknown.len, &bad_handle),
+    );
+    try std.testing.expectEqual(@as(?*Tokenizer, null), bad_handle);
+    try std.testing.expectError(
+        error.UnknownEncoding,
+        Tokenizer.init(std.testing.allocator, unknown),
+    );
+
+    const encodings = [_][]const u8{ "gpt2", "cl100k_base", "o200k_base" };
+    for (encodings) |enc| {
+        var handle: ?*Tokenizer = null;
+        try std.testing.expectEqual(code(.ok), zig_tiktoken_open(enc.ptr, enc.len, &handle));
+        defer zig_tiktoken_close(handle);
+
+        var empty_buf = TokenBuffer{ .items = null, .len = 0 };
+        try std.testing.expectEqual(code(.ok), zig_tiktoken_encode_ordinary(handle, "", 0, &empty_buf));
+        try std.testing.expectEqual(@as(usize, 0), empty_buf.len);
+        zig_tiktoken_free_tokens(handle, &empty_buf);
+
+        var single_buf = TokenBuffer{ .items = null, .len = 0 };
+        try std.testing.expectEqual(code(.ok), zig_tiktoken_encode_ordinary(handle, "a", 1, &single_buf));
+        defer zig_tiktoken_free_tokens(handle, &single_buf);
+        try std.testing.expectEqual(@as(usize, 1), single_buf.len);
+        try std.testing.expectEqual(@as(usize, 0), single_buf.items.?[0].start);
+        try std.testing.expectEqual(@as(usize, 1), single_buf.items.?[0].end);
+    }
+}
+
+test "large repeated tokenizable input roundtrips across families" {
+    const chunk = "the quick brown fox jumps over 12345 lazy dogs!\n";
+    const repeats: usize = 200; // 200 * 48 = 9,600 bytes (> 8 KiB)
+    const large = try std.testing.allocator.alloc(u8, chunk.len * repeats);
+    defer std.testing.allocator.free(large);
+    for (0..repeats) |i| {
+        @memcpy(large[i * chunk.len .. (i + 1) * chunk.len], chunk);
+    }
+
+    const encodings = [_][]const u8{ "gpt2", "cl100k_base", "o200k_base" };
+    for (encodings) |enc| {
+        var handle: ?*Tokenizer = null;
+        try std.testing.expectEqual(code(.ok), zig_tiktoken_open(enc.ptr, enc.len, &handle));
+        defer zig_tiktoken_close(handle);
+
+        var large_buf = TokenBuffer{ .items = null, .len = 0 };
+        try std.testing.expectEqual(
+            code(.ok),
+            zig_tiktoken_encode_ordinary(handle, large.ptr, large.len, &large_buf),
+        );
+        defer zig_tiktoken_free_tokens(handle, &large_buf);
+        try std.testing.expect(large_buf.len > 0);
+        const spans = large_buf.items.?[0..large_buf.len];
+        try std.testing.expectEqual(@as(usize, 0), spans[0].start);
+        try std.testing.expectEqual(large.len, spans[spans.len - 1].end);
+
+        const ids = try std.testing.allocator.alloc(u32, spans.len);
+        defer std.testing.allocator.free(ids);
+        for (spans, 0..) |span, idx| {
+            ids[idx] = span.token_id;
+        }
+        var decoded = ByteBuffer{ .items = null, .len = 0 };
+        try std.testing.expectEqual(
+            code(.ok),
+            zig_tiktoken_decode_bytes(handle, ids.ptr, ids.len, &decoded),
+        );
+        defer zig_tiktoken_free_bytes(handle, &decoded);
+        try std.testing.expectEqualSlices(u8, large, decoded.items.?[0..decoded.len]);
+    }
+}
+
+test "o200k_harmony special token lookup" {
+    const enc = "o200k_harmony";
+    var tokenizer = try Tokenizer.init(std.testing.allocator, enc);
+    defer tokenizer.deinit();
+
+    try std.testing.expectEqual(@as(?u32, 199998), tokenizer.specialIdForName("<|startoftext|>"));
+    try std.testing.expectEqual(@as(?u32, 200013), tokenizer.specialIdForName("<|reserved_200013|>"));
+    try std.testing.expectEqual(@as(?u32, 201087), tokenizer.specialIdForName("<|reserved_201087|>"));
+    try std.testing.expectEqual(@as(?u32, null), tokenizer.specialIdForName("<|reserved_201088|>"));
+
+    var handle: ?*Tokenizer = null;
+    try std.testing.expectEqual(code(.ok), zig_tiktoken_open(enc.ptr, enc.len, &handle));
+    defer zig_tiktoken_close(handle);
+
+    const cases = [_]struct { name: []const u8, id: u32 }{
+        .{ .name = "<|startoftext|>", .id = 199998 },
+        .{ .name = "<|reserved_200013|>", .id = 200013 },
+        .{ .name = "<|reserved_201087|>", .id = 201087 },
+    };
+    for (cases) |c| {
+        var out_id: u32 = 0;
+        try std.testing.expectEqual(
+            code(.ok),
+            zig_tiktoken_special_token_id(handle, c.name.ptr, c.name.len, &out_id),
+        );
+        try std.testing.expectEqual(c.id, out_id);
+    }
+
+    var missing_id: u32 = 0;
+    const oob = "<|reserved_201088|>";
+    try std.testing.expectEqual(
+        code(.token_not_found),
+        zig_tiktoken_special_token_id(handle, oob.ptr, oob.len, &missing_id),
+    );
 }

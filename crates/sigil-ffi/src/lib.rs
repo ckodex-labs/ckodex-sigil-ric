@@ -86,6 +86,8 @@ unsafe extern "C" {
         name_len: usize,
         out_id: *mut u32,
     ) -> c_int;
+    fn zig_tiktoken_alloc(len: usize) -> *mut u8;
+    fn zig_tiktoken_free(ptr: *mut u8, len: usize);
 }
 
 /// Pin every ABI symbol into the cdylib's export table. Referencing each
@@ -94,7 +96,7 @@ unsafe extern "C" {
 #[allow(unsafe_code, reason = "C ABI export: the symbol name is the contract")]
 #[unsafe(no_mangle)]
 pub extern "C" fn sigil_ffi_pin() -> usize {
-    let fns: [*const (); 9] = [
+    let fns: [*const (); 11] = [
         zig_tiktoken_open as *const (),
         zig_tiktoken_close as *const (),
         zig_tiktoken_encode_ordinary as *const (),
@@ -104,6 +106,8 @@ pub extern "C" fn sigil_ffi_pin() -> usize {
         zig_tiktoken_decode_bytes as *const (),
         zig_tiktoken_free_bytes as *const (),
         zig_tiktoken_special_token_id as *const (),
+        zig_tiktoken_alloc as *const (),
+        zig_tiktoken_free as *const (),
     ];
     // Without black_box, LLVM proves the contents unread and drops the
     // relocations — the archive members are never pulled and nothing is
@@ -118,4 +122,24 @@ pub extern "C" fn sigil_ffi_pin() -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn sigil_version() -> *const c_char {
     concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const c_char
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CStr;
+
+    #[test]
+    #[allow(
+        unsafe_code,
+        reason = "reads the static NUL-terminated version string returned by sigil_version"
+    )]
+    fn ffi_pin_and_version_are_valid() {
+        assert_ne!(sigil_ffi_pin(), 0);
+        let ptr = sigil_version();
+        assert!(!ptr.is_null());
+        // SAFETY: `sigil_version` returns a static NUL-terminated C string literal.
+        let version = unsafe { CStr::from_ptr(ptr) };
+        assert_eq!(version.to_str().expect("valid utf-8 version"), "0.5.0");
+    }
 }
