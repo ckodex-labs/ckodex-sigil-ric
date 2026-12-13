@@ -10,13 +10,13 @@ it implements; `docs/RIC-SPEC.md` §10 has the specification's own changelog.
 
 ## [0.5.0] - 2026-12-13
 
-Waves 1–5 kernel purity, v2 session receipts and gRPC evidence service,
-multi-language offline verifiers, P-384 cryptographic backend isolation, MCP
-tool governance, and CLI/FFI hardening.
+Waves 1–7 kernel purity, v2 session receipts and gRPC evidence service,
+multi-language offline verifiers and CLI interop, P-384 cryptographic backend
+isolation, MCP tool governance, fuzzing/hardening, and CLI/FFI polish.
 
 ### Added
 
-- **Session receipts v2 & offline verifiers (`sigil-session`, `bindings/go/sessionverify`, `bindings/python/sigil_tiktoken/session_verify.py`):**
+- **Session receipts v2 & offline verifiers (`sigil-session`, `bindings/go/sessionverify`, `bindings/python/sigil_tiktoken/session_verify/`):**
   - Signed v2 session receipts (`SignedSessionReceipt`, `SessionReceiptBody`,
     `AttemptOutcome`, `EvidenceClaim`, `EvidenceKind`, `TrustTier`) in domain
     `sigil-session-receipt-v2` using restricted RFC 8785 JCS canonicalization
@@ -32,9 +32,15 @@ tool governance, and CLI/FFI hardening.
     rollback protection and snapshot/key validity windows
     ([`docs/SESSION-VERIFICATION-SPEC.md`](./docs/SESSION-VERIFICATION-SPEC.md)).
   - Standalone offline v2 verifiers in Go (`VerifyDirect`, `VerifyDSSE`,
-    `VerifySignedTrustSnapshot`) and Python (`verify_direct`, `verify_dsse`,
-    `verify_signed_trust_snapshot`) verified against
-    `tests/fixtures/session/v2_vectors.json`.
+    `VerifySignedTrustSnapshot`, `bindings/go/cmd/sigil-verify-session`, and
+    stdlib `fuzz_test.go`) and Python (`verify_direct`, `verify_dsse`,
+    `verify_signed_trust_snapshot`, `python3 -m sigil_tiktoken.session_verify`)
+    verified against `tests/fixtures/session/v2_vectors.json` and
+    `scripts/verify_cross_lang_session.py`.
+  - Standalone `cargo-fuzz` harness (`fuzz/fuzz_targets/*.rs`: 6 targets)
+    covering core scan, VT scanner, session JCS/verify, delegation JCS,
+    image/audio, and PDF parsers, plus `scripts/check_docs_links.py` for
+    Markdown relative-link verification.
 - **gRPC session evidence service (`sigil-grpc`, `sigil-session-server`):**
   - `sigil.session.v1.SessionEvidenceService` (`IssueSessionReceipt`
     `IDEMPOTENT`, `VerifySessionReceipt` `NO_SIDE_EFFECTS`) with bounded
@@ -62,8 +68,9 @@ tool governance, and CLI/FFI hardening.
     forged role-tag firewall coverage for ChatML, Llama 3, Gemma, and Mistral.
   - `sigil-mcp`: tool definition pinning (`ToolDefinition`, `ToolPinStore`,
     `ToolRegistrationOutcome`), pre-invocation argument inspection
-    (`inspect_tool_call`, `McpToolCallInspection`), and monotonic cross-tool
-    IFC `TaintLabel` tracking.
+    (`inspect_tool_call`, `McpToolCallInspection`, `MAX_TOOL_ARG_DEPTH = 64`
+    fail-closed depth guard), and monotonic cross-tool IFC `TaintLabel`
+    tracking.
   - `sigil-server`: `SigilSidecar` / `SidecarConfig` wiring optional
     `receipt_signer` and `evidence_sink` across `inspect_text`,
     `inspect_segments`, `register_mcp_tool`, `inspect_mcp_tool_call`,

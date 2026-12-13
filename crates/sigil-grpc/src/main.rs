@@ -1,9 +1,10 @@
 //! `sigil-session-server`: serve session evidence on loopback or mTLS.
 //!
-//! The signing key is an unencrypted PKCS#8 P-384 PEM file held by this
-//! process, outside the model process. The trust snapshot is a DSSE-signed,
-//! versioned, expiring bundle verified against `--trust-root` with a rollback
-//! high-water mark persisted in `--state-dir`.
+//! The signing key is a PKCS#8 P-384 PEM file (plaintext or PBES2-encrypted
+//! via `--signing-key-passphrase-file`) held by this process, outside the model
+//! process. The trust snapshot is a DSSE-signed, versioned, expiring bundle
+//! verified against `--trust-root` with a rollback high-water mark persisted
+//! in `--state-dir`.
 
 use anyhow::{Context as _, bail};
 use clap::{Parser, ValueEnum};
@@ -37,7 +38,9 @@ enum CryptoBackend {
 }
 
 #[derive(Parser)]
-#[command(about = "Issue and verify SIGIL session receipts over gRPC (loopback only)")]
+#[command(
+    about = "Issue and verify SIGIL session receipts over gRPC (loopback plaintext or non-loopback mTLS + peer authz)"
+)]
 struct Args {
     #[arg(long, default_value = "127.0.0.1:50061")]
     listen: SocketAddr,

@@ -247,29 +247,32 @@ content it cannot tie to such a receipt at `observe` (RIC-SPEC §4.3).
 
 | Crate | Purpose |
 | --- | --- |
-| `crates/sigil-core` | Text normalization, byte token mapping, detectors, and ECDSA P-384 receipts |
-| `crates/sigil-mcp` | Model Context Protocol content security gate for tool outputs |
+| `crates/sigil-core` | Pure `#![forbid(unsafe_code)]` kernel: text normalization, detectors, delegation v2, and ECDSA P-384 receipts |
+| `crates/sigil-tokenizer` | Safe Rust FFI wrapper (`RwLock` handle cache) and single `links = "zig_tiktoken"` static build boundary |
+| `crates/sigil-mcp` | Model Context Protocol content security gate for tool definitions, arguments, and responses |
 | `crates/sigil-probe` | Tokenizer health metrics, drift measurement, and canary probes |
-| `crates/sigil-multimodal` | Cross-modal taint tracking and fusion boundary validation |
-| `crates/sigil-perception` | Adapters for audio, images, video, documents, and code |
-| `crates/sigil-sigstore` | Sigstore keyless signing and Fulcio certificate validation |
+| `crates/sigil-multimodal` | Cross-modal taint tracking, parallel modality scan, and fusion boundary validation |
+| `crates/sigil-perception` | Adapters for audio, images, video, documents, code, and VLM reference tokenization |
+| `crates/sigil-sigstore` | Sigstore keyless signing, `aws-lc-rs` ECDSA verification, and Fulcio/Rekor validation |
+| `crates/sigil-session` | Offline v2 session receipts, restricted JCS, DSSE projection, and k-of-n trust snapshot verification |
+| `crates/sigil-grpc` | Bounded gRPC `SessionEvidenceService` server, mTLS/authz, hot-reload, health, and telemetry |
 | `crates/sigil-s` | Semantic companion layer for composite model verdicts |
 | `crates/sigil-server` | Local sidecar daemon and service interfaces |
-| `crates/sigil-ffi` | C ABI exports, shared library compilation, and WebAssembly bindings |
+| `crates/sigil-ffi` | C ABI exports, shared library compilation (`libsigil`), and native bindings support |
 | `crates/sigil-vt` | Terminal escape analyzer and sliding window repaint detector |
-| `crates/sigil-cli` | Command line operator interface, CI runner, and benchmarks |
+| `crates/sigil-cli` | Command line operator interface, trust/doctor tooling, CI runner, and benchmarks |
 
 ## Cross-language bindings
 
-SIGIL includes bindings for multiple runtimes:
+SIGIL includes bindings and offline verifiers for multiple runtimes:
 
-- **Zig**: static and shared libraries under `zig/tiktoken/src/lib.zig`.
-- **Python**: ctypes wrapper under `bindings/python/benchmark.py`.
-- **Go**: cgo wrapper under `bindings/go/cmd/sigil-bench`.
-- **C ABI**: dynamic library build under `crates/sigil-ffi`.
-- **WebAssembly**: standalone wasm module targeting `wasm32-freestanding`.
+- **Zig**: static, shared, and WebAssembly (`wasm32-freestanding`) builds under `zig/tiktoken/src/lib.zig`.
+- **Python**: `ctypes` wrapper (`bindings/python/pyproject.toml`) and `sigil_tiktoken.session_verify` offline v2 verifier package (`python3 -m sigil_tiktoken.session_verify`).
+- **Go**: `cgo` wrapper (`bindings/go/tiktoken`), offline v2 verifier (`bindings/go/sessionverify`), and verifier CLI (`bindings/go/cmd/sigil-verify-session`).
+- **C ABI**: stable header (`bindings/c/sigil_tiktoken.h`) and shared library (`crates/sigil-ffi` / `libsigil`).
+- **WebAssembly**: standalone wasm reactor (`zig/tiktoken/zig-out/sigil.wasm` via `scripts/build_wasm.sh`).
 
-All bindings maintain byte-for-byte tokenization parity with the core Rust engine.
+All tokenizer bindings maintain byte-for-byte parity with the core Rust engine, and the Go and Python session verifiers match `sigil-session` against `tests/fixtures/session/v2_vectors.json`.
 
 ## Containerized builds and CI pipeline
 
@@ -280,19 +283,16 @@ For native Zig targets and cross-compilation, the build pipeline integrates with
 ## Verification and test coverage
 
 The attack classes and the tests that block them are listed in
-[docs/QA-SCORECARD.md](./docs/QA-SCORECARD.md). On every push:
+[docs/QA-SCORECARD.md](./docs/QA-SCORECARD.md). Verification gates include:
 
-- `cargo test --workspace`: 591 tests, 0 failures, in the Dagger CI image
-  (Linux) with real Tesseract and ffmpeg.
+- `cargo nextest run --workspace`: **928 tests, 0 failures** (`327` additional `aws-lc-p384` tests under `--features aws-lc-p384`).
 - `cargo clippy --workspace --all-targets -- -D warnings`, with functions held
-  to 50 lines (`clippy.toml`).
-- Line coverage gate of 80 % (`cargo llvm-cov`); 89.91 % (17,105 of 19,025
-  lines) at the 0.4.0 release.
-- Conformance vectors CV-RIC-001 to CV-RIC-040 (`docs/RIC-CONTRACT.md`),
-  detector findings mapped to MITRE ATLAS and ATT&CK, and terminal-escape
-  conformance against ghostty.
-
-Reproduce any lane locally with Dagger:
+  to 50 lines (`clippy.toml`) and zero `mod.rs` files.
+- `cargo-deny` dependency/advisory/source gate (`deny.toml`), `buf lint`,
+  `scripts/check_contracts.py`, and `scripts/check_docs_links.py`.
+- Standalone `cargo-fuzz` harness (`fuzz/fuzz_targets/*.rs`: 6 targets) and
+  Go `sessionverify` stdlib fuzz tests (`bindings/go/sessionverify/fuzz_test.go`).
+- Run `just verify-all` locally, or reproduce CI lanes with Dagger:
 
 ```sh
 dagger run cargo run --manifest-path ci/Cargo.toml -- all
@@ -302,7 +302,10 @@ dagger run cargo run --manifest-path ci/Cargo.toml -- all
 
 - [docs/RIC-SPEC.md](./docs/RIC-SPEC.md): the Representation Integrity Contract specification.
 - [docs/RIC-CONTRACT.md](./docs/RIC-CONTRACT.md): how SIGIL implements each rule, with its conformance vectors.
-- [docs/ADR-001-model-side-perception.md](./docs/ADR-001-model-side-perception.md) and [docs/ADR-002-kernel-io-and-tokenizer-extraction.md](./docs/ADR-002-kernel-io-and-tokenizer-extraction.md): architecture decisions.
+- [docs/CONTRACTS.md](./docs/CONTRACTS.md): crate boundaries and canonical public contracts.
+- [docs/SESSION-VERIFICATION-SPEC.md](./docs/SESSION-VERIFICATION-SPEC.md): offline v2 session-receipt and trust-snapshot verification specification.
+- [docs/KEY-ROTATION-RUNBOOK.md](./docs/KEY-ROTATION-RUNBOOK.md): signing key custody, snapshot signing, and hot-reload rotation runbook.
+- [docs/ADR-001-model-side-perception.md](./docs/ADR-001-model-side-perception.md), [docs/ADR-002-kernel-io-and-tokenizer-extraction.md](./docs/ADR-002-kernel-io-and-tokenizer-extraction.md), and [docs/ADR-003-p384-crypto-backend.md](./docs/ADR-003-p384-crypto-backend.md): architecture decisions.
 - [docs/THREAT-MODEL.md](./docs/THREAT-MODEL.md): trust boundaries, abuse paths and residual risks.
 - [docs/THREAT-MAPPING.md](./docs/THREAT-MAPPING.md): mapping to MITRE ATLAS techniques and mitigations.
 - [docs/PERCEPTION-ADAPTERS.md](./docs/PERCEPTION-ADAPTERS.md): perception adapters, profiles and their flags.

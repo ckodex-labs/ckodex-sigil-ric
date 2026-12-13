@@ -8,7 +8,7 @@ This document defines the stable interfaces and fail-closed boundaries for the S
 | --- | --- | --- |
 | `sigil-core` | Intake, normalization, scan, merge, emit, evidence, receipts, receipt signing, policy validation, tokenizer firewall | IO, `unsafe`, network, subprocesses, hidden fallbacks, mutable shared policy state, key material in `Policy` |
 | `sigil-tokenizer` | Safe Rust FFI wrapper (`RwLock` handle cache) and single `links = "zig_tiktoken"` static build boundary for `zig/tiktoken` (`#![allow(unsafe_code)]` scoped solely here) | Policy decisions, filesystem probing, mutating token semantics |
-| `sigil-mcp` | Pin tool definitions (`ToolDefinition` / `ToolPinStore`), inspect pre-invocation tool-call arguments (`inspect_tool_call`) and tool responses (`inspect_response`), enforce schema and token budgets, and track monotonic cross-tool IFC `TaintLabel`s | Trust tool definitions/arguments/outputs without inspection, allow rug-pull definition drift, or widen trust silently |
+| `sigil-mcp` | Pin tool definitions (`ToolDefinition` / `ToolPinStore`), inspect pre-invocation tool-call arguments (`inspect_tool_call`) and tool responses (`inspect_response`), enforce recursive depth caps (`MAX_TOOL_ARG_DEPTH = 64`), schema and token budgets, and track monotonic cross-tool IFC `TaintLabel`s | Trust tool definitions/arguments/outputs without inspection, allow rug-pull definition drift, or widen trust silently |
 | `sigil-probe` | Score drift and health, surface SHIELD trigger evidence | Execute model routing, modify core decisions |
 | `sigil-multimodal` | Fold modality-specific findings into a single assessment; audit fusion boundaries and derive the authority ceiling; own the `PerceptionAdapter` port and map channels to derived provenance | Let a weaker modality override a stronger one; let derived channels claim first-party authority; let adapters choose provenance |
 | `sigil-perception` | Decompose artifacts into text channels (image decode, EXIF inventory, pinned external OCR) | Emit provenance, severities, or verdicts; fetch network resources; execute model calls |
@@ -80,8 +80,8 @@ The primary public contracts are versioned Rust types and their serialized forms
 - `sigil.session.v1.SessionEvidenceService` (`IssueSessionReceipt` IDEMPOTENT, `VerifySessionReceipt` NO_SIDE_EFFECTS, `tonic-health`, `ServerConfig`, `ListenPolicy`, `PeerAuthzPolicy`, `TelemetryConfig`, `TelemetryRecorder`, `reload_trust_snapshot` — `crates/sigil-grpc/proto/sigil/session/v1/session_evidence.proto`)
 - `sigil-server` (`SigilSidecar`, `SidecarConfig` with redacted `Debug` + optional `receipt_signer`/`evidence_sink`, `inspect_text`, `inspect_segments`, `register_mcp_tool`, `inspect_mcp_tool_call`, `inspect_mcp_response`, `mcp_taint_labels`, `inspect_multimodal`)
 - CLI process contract (`sigil-cli`): exit codes `0` (OK), `1` (runtime/I/O/Flag/invalid verification), `2` (Deny via `--fail-on`), `64` (`EX_USAGE`); JSON error envelope (`schema_version: 1`) on `--format json` or piped `auto`; bounded file/stdin/inline-text/`perceive`/delegation JSON reads configurable via global `--max-input-bytes` (`1..=64 MiB`); lazy per-command context resolution; `--explain` structured `checks[]`/`reasons[]` output across `verify-receipt`, `verify-attestation`, `lease-verify`, and `envelope-verify`; `--encrypt-passphrase-file` / `--signing-key-passphrase-file` file-only passphrase custody; and `trust` / `verify-session-receipt` / `doctor` operator commands
-- Go standalone offline v2 session verifier (`bindings/go/sessionverify`): zero-external-dependency Go verifier (`VerifyDirect`, `VerifyDSSE`, `VerifySignedTrustSnapshot`, restricted UTF-16 JCS, P-384/SHA-384, `spki_key_id`) verified against `tests/fixtures/session/v2_vectors.json` and `docs/SESSION-VERIFICATION-SPEC.md`
-- Python standalone offline v2 session verifier (`bindings/python/sigil_tiktoken/session_verify.py`): stdlib + `cryptography` verifier (`verify_direct`, `verify_dsse`, `verify_signed_trust_snapshot`, restricted UTF-16 JCS, P-384/SHA-384, `spki_key_id`) verified against `tests/fixtures/session/v2_vectors.json` and `docs/SESSION-VERIFICATION-SPEC.md`
+- Go standalone offline v2 session verifier (`bindings/go/sessionverify`, `bindings/go/sessionverify/fuzz_test.go`, `bindings/go/cmd/sigil-verify-session`): zero-external-dependency Go verifier (`VerifyDirect`, `VerifyDSSE`, `VerifySignedTrustSnapshot`, restricted UTF-16 JCS, P-384/SHA-384, `spki_key_id`) verified against `tests/fixtures/session/v2_vectors.json` and `docs/SESSION-VERIFICATION-SPEC.md`
+- Python standalone offline v2 session verifier (`bindings/python/sigil_tiktoken/session_verify/`): stdlib + `cryptography` subpackage (`verify_direct`, `verify_dsse`, `verify_signed_trust_snapshot`, `python3 -m sigil_tiktoken.session_verify`, restricted UTF-16 JCS, P-384/SHA-384, `spki_key_id`) verified against `tests/fixtures/session/v2_vectors.json` and `docs/SESSION-VERIFICATION-SPEC.md`
 
 ## Contract rules
 
@@ -108,10 +108,10 @@ The primary public contracts are versioned Rust types and their serialized forms
 
 The contract is enforced by:
 
-- crate-level attack and property tests
+- crate-level attack, property, and standalone `fuzz/` parser/JCS harness targets (`fuzz/fuzz_targets/*.rs`)
 - tokenizer firewall tests for reserved special-token smuggling
-- ABI and binding smoke checks
+- ABI and binding smoke checks (including live 3-language session verification interop via `scripts/verify_cross_lang_session.py`)
 - benchmark regressions
 - CI gates for Rust, Zig, Python, and Go surfaces
 - reproducible Dagger build pipelines and [dagger-zig](https://github.com/MChorfa/dagger-zig) containerized verification for Zig targets
-- the repository contract sync check in `scripts/check_contracts.py`
+- the repository contract sync check in `scripts/check_contracts.py` and documentation link integrity check in `scripts/check_docs_links.py`

@@ -56,10 +56,12 @@ pub async fn fmt(client: &Query) -> Result<()> {
     Ok(())
 }
 
-/// python3 scripts/check_contracts.py
+/// python3 scripts/check_contracts.py && python3 scripts/check_docs_links.py
 pub async fn contracts(client: &Query) -> Result<()> {
     rust(client, MSRV)
-        .with_exec(sh("python3 scripts/check_contracts.py"))
+        .with_exec(sh(
+            "python3 scripts/check_contracts.py && python3 scripts/check_docs_links.py",
+        ))
         .sync()
         .await?;
     Ok(())
@@ -140,6 +142,7 @@ pub async fn bindings(client: &Query) -> Result<()> {
             "export SIGIL_TIKTOKEN_LIB=$PWD/zig/tiktoken/zig-out/lib/libzig_tiktoken.so \
              PYTHONPATH=$PWD/bindings/python && \
              python3 -m py_compile bindings/python/sigil_tiktoken/__init__.py \
+               bindings/python/sigil_tiktoken/session_verify/*.py \
                bindings/python/benchmark.py && \
              python3 bindings/python/benchmark.py --json --rounds 1 \
                --corpus bench/corpora/small.json",
@@ -153,7 +156,7 @@ pub async fn bindings(client: &Query) -> Result<()> {
              python3 bindings/python/benchmark.py --json --rounds 1 \
                --corpus bench/corpora/small.json",
         ))
-        .with_exec(sh("cd bindings/go && go test ./... && \
+        .with_exec(sh("cd bindings/go && go vet ./... && go test ./... && \
              go run ./cmd/sigil-bench --json --rounds 1 \
                --corpus ../../bench/corpora/small.json"))
         .sync()

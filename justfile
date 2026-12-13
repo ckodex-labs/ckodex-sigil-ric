@@ -21,6 +21,11 @@ test-quick:
 # Verify contract docs, QA scorecard, and sigil-core purity
 contracts:
     python3 scripts/check_contracts.py
+    python3 scripts/check_docs_links.py
+
+# Verify relative Markdown links across docs and READMEs
+docs-links:
+    python3 scripts/check_docs_links.py
 
 # Run supply-chain policy checks (cargo-deny)
 audit:
@@ -43,16 +48,20 @@ ffi:
     cargo build -p sigil-ffi --release
     bash scripts/build_ffi_shared.sh
 
-# Build Zig static archive and run Go binding & offline session-verifier tests
+# Build Zig static archive and run Go vet, binding, and session-verifier tests
 go-test:
     mkdir -p zig/tiktoken/zig-out/lib
     zig build-lib -O ReleaseSafe -fPIC -fcompiler-rt -fno-stack-check -femit-bin=zig/tiktoken/zig-out/lib/libzig_tiktoken.a zig/tiktoken/src/lib.zig
-    cd bindings/go && go test ./...
+    cd bindings/go && go vet ./... && go test ./...
 
 # Compile-check and run Python binding tests or smoke benchmark against libsigil
 py-test: ffi
-    python3 -m py_compile bindings/python/sigil_tiktoken/*.py bindings/python/benchmark.py
-    if [ -d bindings/python/tests ] && command -v pytest >/dev/null 2>&1; then PYTHONPATH="$PWD/bindings/python" pytest -v bindings/python/tests/; else PYTHONPATH="$PWD/bindings/python" python3 bindings/python/benchmark.py --json --rounds 1 --corpus bench/corpora/small.json >/dev/null; fi
+    PYTHONDONTWRITEBYTECODE=1 python3 -m py_compile bindings/python/sigil_tiktoken/*.py bindings/python/sigil_tiktoken/session_verify/*.py bindings/python/benchmark.py
+    if [ -d bindings/python/tests ] && command -v pytest >/dev/null 2>&1; then PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/bindings/python" pytest -p no:cacheprovider -v bindings/python/tests/; else PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/bindings/python" python3 bindings/python/benchmark.py --json --rounds 1 --corpus bench/corpora/small.json >/dev/null; fi
+
+# Run 3-language live session-evidence interoperability checks (Rust, Go, Python)
+interop:
+    python3 scripts/verify_cross_lang_session.py
 
 # Run the throughput benchmark preset in release mode
 bench-throughput:
@@ -63,4 +72,4 @@ dtig:
     dtig health --root . --fail-on-non-conformant
 
 # Run the full local verification suite
-verify-all: fmt clippy test test-aws-lc contracts audit buf wasm ffi go-test py-test dtig
+verify-all: fmt clippy test test-aws-lc contracts docs-links audit buf wasm ffi go-test py-test interop dtig
