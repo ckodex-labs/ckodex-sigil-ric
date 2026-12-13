@@ -7,14 +7,14 @@ This document defines the stable interfaces and fail-closed boundaries for the S
 | Layer | Responsibility | What it must not do |
 | --- | --- | --- |
 | `sigil-core` | Intake, normalization, scan, merge, emit, evidence, receipts, receipt signing, policy validation, tokenizer firewall | IO, `unsafe`, network, subprocesses, hidden fallbacks, mutable shared policy state, key material in `Policy` |
-| `sigil-tokenizer` | Safe Rust FFI wrapper and static build boundary for `zig/tiktoken` (`#![allow(unsafe_code)]` scoped solely here) | Policy decisions, filesystem probing, mutating token semantics |
+| `sigil-tokenizer` | Safe Rust FFI wrapper (`RwLock` handle cache) and single `links = "zig_tiktoken"` static build boundary for `zig/tiktoken` (`#![allow(unsafe_code)]` scoped solely here) | Policy decisions, filesystem probing, mutating token semantics |
 | `sigil-mcp` | Inspect tool responses, enforce schema and token budgets, accumulate cross-tool taint | Trust tool output without inspection, widen trust silently |
 | `sigil-probe` | Score drift and health, surface SHIELD trigger evidence | Execute model routing, modify core decisions |
 | `sigil-multimodal` | Fold modality-specific findings into a single assessment; audit fusion boundaries and derive the authority ceiling; own the `PerceptionAdapter` port and map channels to derived provenance | Let a weaker modality override a stronger one; let derived channels claim first-party authority; let adapters choose provenance |
 | `sigil-perception` | Decompose artifacts into text channels (image decode, EXIF inventory, pinned external OCR) | Emit provenance, severities, or verdicts; fetch network resources; execute model calls |
 | `sigil-sigstore` | Sigstore keyless signing: OIDC → Fulcio exchange → ephemeral P-384 signatures; optional Rekor upload; offline chain-of-trust + SCT + Rekor verification; upstream bundle interop | Sign without an OIDC identity; widen trust silently; accept a bundle without Rekor tlog evidence |
-| `sigil-session` | Session receipts for one inference attempt: validation, JCS encoding, signing in the `sigil-session-receipt-v1` domain with an existing `ReceiptSigner`, offline verification against a provisioned `TrustSnapshot` | Own sessions, order events, or authorise tool actions; trust a key carried by the receipt; sign evidence claims it has no verifier for (provider signature, runtime attestation, watermark) |
-| `sigil-grpc` | gRPC transport for session evidence (`sigil.session.v1.SessionEvidenceService`): proto mapping, status codes, loopback-only `sigil-session-server` | Hold validation or signing logic; listen on a non-loopback address while callers are unauthenticated; retain artifact bytes |
+| `sigil-session` | Session receipts v2 for one inference attempt: validation, JCS encoding, signing in the `sigil-session-receipt-v2` domain (binding `signature_algorithm`, `key_id`, `spki_key_id`, `caller_identity`, typed `EvidenceClaim`s), and offline verification against a `SignedTrustSnapshot` (k-of-n DSSE, expiry, per-key validity windows) + `HighWaterMarkStore` rollback guard | Own sessions, order events, or authorise tool actions; trust a key carried by the receipt; sign evidence claims it has no verifier for (provider signature, runtime attestation, watermark) |
+| `sigil-grpc` | gRPC transport for session evidence (`sigil.session.v1.SessionEvidenceService`): proto mapping, structured `Rejection` codes, bounded `IdempotencyCache`, `spawn_blocking` semaphore offloading, `tonic-health` + graceful shutdown, loopback-only `sigil-session-server` with startup trust validation | Hold validation or signing logic; listen on a non-loopback address while callers are unauthenticated; retain artifact bytes |
 | `sigil-s` | Produce a parallel semantic verdict and training signal | Downgrade a core deny into allow |
 | `sigil-ffi` | Produce `libsigil` (shared artifact) — re-export the `zig_tiktoken_*` C ABI from a Rust-built artifact | Add new ABI surface; change token semantics; thin Rust-side wrappers |
 | Bindings | Expose the tokenizer ABI to other languages | Reimplement policy logic or change token semantics |
@@ -74,9 +74,10 @@ The primary public contracts are versioned Rust types and their serialized forms
 - `RevocationRegistry`
 - `LeaseVerificationOutcome`
 - `EnvelopeVerificationOutcome`
-- `SignedSessionReceipt` / `SessionReceiptBody` / `AttemptOutcome` / `EvidenceBasis` (sigil-session, signing domain `sigil-session-receipt-v1`, RFC 8785 body)
-- `TrustSnapshot` / `VerificationReport` / `verify_session_receipt` (sigil-session — offline verification)
-- `sigil.session.v1.SessionEvidenceService` (sigil-grpc — `crates/sigil-grpc/proto/sigil/session/v1/session_evidence.proto`)
+- `SignedSessionReceipt` / `SessionReceiptBody` / `AttemptOutcome` / `EvidenceClaim` / `EvidenceKind` / `TrustTier` (sigil-session, signing domain `sigil-session-receipt-v2`, RFC 8785 body binding alg/key/SPKI-SHA-256/caller identity)
+- `TrustSnapshot` / `SignedTrustSnapshot` / `TrustRootPolicy` / `HighWaterMarkStore` / `FileHighWaterMarkStore` / `VerificationReport` / `RejectionDetail` / `verify_session_receipt` (sigil-session — offline verification)
+- `sigil.session.v1.SessionEvidenceService` (`IssueSessionReceipt` IDEMPOTENT, `VerifySessionReceipt` NO_SIDE_EFFECTS, `tonic-health`, `ServerConfig` — `crates/sigil-grpc/proto/sigil/session/v1/session_evidence.proto`)
+- CLI process contract (`sigil-cli`): exit codes `0` (OK), `1` (runtime/I/O/Flag/invalid verification), `2` (Deny via `--fail-on`), `64` (`EX_USAGE`); JSON error envelope (`schema_version: 1`) on `--format json` or piped `auto`; bounded file reads (`read_bounded_to_string`) and lazy per-command context resolution
 
 ## Contract rules
 
