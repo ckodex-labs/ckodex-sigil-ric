@@ -6,6 +6,8 @@ The Python binding uses `ctypes` and the SIGIL C ABI (`bindings/c/sigil_tiktoken
 
 ```bash
 pip install -e bindings/python
+# Include optional ECDSA P-384 verification dependency:
+pip install -e "bindings/python[verify]"
 ```
 
 ## Build the native library
@@ -45,3 +47,27 @@ with Tokenizer.open("cl100k_base") as tok:
 ```
 
 Set `SIGIL_TIKTOKEN_LIB` to point at a custom shared library path if the package is installed outside the workspace tree.
+
+## Offline Session Receipt Verification (`sigil_tiktoken.session_verify`)
+
+`sigil_tiktoken.session_verify` implements the SIGIL v2 offline verifier (`docs/SESSION-VERIFICATION-SPEC.md`) for:
+
+- `verify_direct(receipt_json, artifact_bytes, expected_binding, trust_snapshot, now_unix)`
+- `verify_dsse(envelope_json, artifact_bytes, expected_binding, trust_snapshot, now_unix)`
+- `verify_signed_trust_snapshot(envelope_json, trust_root_policy)` (k-of-n root threshold verification)
+- `canonicalize_json(value)` / `canonicalize_json_bytes(raw)` (restricted RFC 8785 JCS profile)
+
+Signature verification requires the `verify` extra (`cryptography>=41`):
+
+```python
+from sigil_tiktoken.session_verify import verify_direct, verify_dsse, verify_signed_trust_snapshot
+
+report = verify_direct(receipt_json, artifact_bytes, expected_binding, trust_snapshot, now_unix=1700000500)
+assert report.disposition == "accept"
+```
+
+## Running Tests
+
+```bash
+PYTHONPATH="$PWD/bindings/python" pytest -v bindings/python/tests/
+```

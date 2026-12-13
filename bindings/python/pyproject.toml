@@ -13,5 +13,8 @@ authors = [
     { name = "CKODEX Labs" },
 ]
 
+[project.optional-dependencies]
+verify = ["cryptography>=41"]
+
 [tool.setuptools.packages.find]
 include = ["sigil_tiktoken*"]
