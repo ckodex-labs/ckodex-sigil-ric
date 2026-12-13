@@ -70,7 +70,7 @@ receipts, or alter the binary at runtime.
 | T10 | Swapped tokenizer/vocab/component | `fingerprint_mismatch`, `consistency_shift` | AML.T0010, T1553 | Receipts bind identity | Covers drift, not a malicious-but-consistent component — **medium** |
 | T11 | Receipt/evidence forgery | `verify-receipt`, `verify-session-receipt`, attestation chain | T1553 | ECDSA P-384 (default pure-Rust RFC 6979 + opt-in `aws-lc-p384` per `docs/ADR-003-p384-crypto-backend.md`), PBES2 encrypted PKCS#8 passphrase-file custody (`docs/KEY-ROTATION-RUNBOOK.md`), Sigstore keyless, evidence JSONL, `SIGHUP` trust reload | Unsigned mode has no integrity — by design; external PKCS#11 HSM (`cryptoki`), SPIFFE workload SVIDs, and RFC 3161 post-expiry timestamps are unshipped external items — **medium** |
 | T12 | PII/credential exfil through model channel | `dlp_*` | AML.T0024 | Kind-tagged findings, ASCII word boundaries (`(?-u:\b)`) preventing trailing Unicode `\w` bypass, decoded-span DLP rescanning, redact action | Coverage bounded by pattern table — **medium** |
-| T13 | Resource exhaustion (huge inputs, decode bombs) | quarantine caps, page/frame caps | — | Kernel 1 MiB intake cap (`IntakePolicy::max_input_bytes`), CLI 64 MiB bounded file/stdin reads (`MAX_INPUT_BYTES`), bounded decode, `MAX_RENDER_PAGES=12`, 12-frame cap, PDF `MAX_PDF_NESTING_DEPTH=64` | Media/document paths above 1 MiB still buffer up to the CLI 64 MiB cap before perception adapters; recommended: `--max-input-bytes` — **medium** |
+| T13 | Resource exhaustion (huge inputs, decode bombs) | quarantine caps, page/frame caps | — | Kernel 1 MiB intake cap (`IntakePolicy::max_input_bytes`), CLI 64 MiB default / operator-configurable `--max-input-bytes` cap across file/stdin/`perceive` reads (`read_bounded_bytes` / `read_bounded_to_string`, exiting with JSON code `input_too_large`), bounded decode, `MAX_RENDER_PAGES=12`, 12-frame cap, PDF `MAX_PDF_NESTING_DEPTH=64` | Media/document paths configured above 1 MiB still buffer up to the active `--max-input-bytes` ceiling (`<= 64 MiB`) — **low** |
 | T14 | Hostile extractor bytes → pinned tool CVE | B3 edge | — | SHA-384 pin proves identity, not safety | Residual: run extractors under sandboxing (seccomp/Seatbelt) — **medium**, conditional on A2 |
 | T15 | Policy tampering / detector disable | B5 edge | — | none in-kernel | Operator trust per A1; recommended: policy signing or audit event on load — **low** |
 
@@ -93,11 +93,7 @@ alongside `techniques`.
 
 ## Recommended (not shipped)
 
-- **R1** — `--max-input-bytes` CLI flag and bounded perception-adapter
-  streaming for T13 (kernel intake defaults to 1 MiB via
-  `IntakePolicy::max_input_bytes` and CLI text/stdin reads are bounded to
-  64 MiB via `MAX_INPUT_BYTES`; perception inputs still buffer up to the
-  CLI cap).
+- **R1 (Shipped)** — `--max-input-bytes` global CLI cap (`1..=MAX_INPUT_BYTES`, default 64 MiB) enforcing fail-closed bounded reads (`read_bounded_bytes` / `read_bounded_to_string` / `read_stdin_with_limit`) across `scan`/`tokenize`, `tokenize-batch`, `decode-batch`, `mcp`, `sentinel`, `perceive`, `verify-receipt`, and `verify-attestation`. Remaining: true chunked/streaming media demuxing above 64 MiB if larger offline artifacts are ever required.
 - **R2** — extractor sandboxing guidance/wrappers for T14 (identity is
   pinned; the pinned binary may still have CVEs).
 - **R3** — signed/audited policy loads for T15.
