@@ -124,17 +124,80 @@ pub(crate) fn detect_injection(map: &TextMap, policy: &Policy) -> Vec<ScanFindin
     findings
 }
 
-pub(crate) fn detect_unicode_abuse(map: &TextMap, policy: &Policy) -> Vec<ScanFinding> {
-    let mut findings = Vec::new();
+fn invisible_char_severity(policy: &Policy) -> Severity {
+    match policy.intake.invisible_chars {
+        crate::policy::InvisibleCharPolicy::Allow => Severity::Low,
+        crate::policy::InvisibleCharPolicy::Strip => Severity::Low,
+        crate::policy::InvisibleCharPolicy::Flag => Severity::Medium,
+        crate::policy::InvisibleCharPolicy::Deny => Severity::Critical,
+    }
+}
 
-    for (idx, ch) in map.text.char_indices() {
-        if crate::intake::is_invisible_char(ch) {
-            let severity = match policy.intake.invisible_chars {
-                crate::policy::InvisibleCharPolicy::Allow => Severity::Low,
-                crate::policy::InvisibleCharPolicy::Strip => Severity::Low,
-                crate::policy::InvisibleCharPolicy::Flag => Severity::Medium,
-                crate::policy::InvisibleCharPolicy::Deny => Severity::Critical,
-            };
+/// Extract non-allowed variation selectors as decoded bytes plus the union
+/// source byte range of the carriers/selectors that produced them.
+fn collect_vs_bytes(map: &TextMap) -> Option<(Vec<u8>, crate::types::ByteRange)> {
+    let mut bytes = Vec::new();
+    let mut range: Option<crate::types::ByteRange> = None;
+    let mut prev: Option<char> = None;
+    let mut iter = map.text.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        let next = iter.peek().map(|&(_, c)| c);
+        if let Some(byte) = crate::intake::decode_variation_selector(ch)
+            && !crate::intake::is_allowed_emoji_vs16(prev, ch, next)
+        {
+            bytes.push(byte);
+            let char_range = map.source_range_for(idx, idx + ch.len_utf8());
+            range = Some(match range {
+                Some(existing) => existing.union(char_range),
+                None => char_range,
+            });
+        }
+        prev = Some(ch);
+    }
+    range.map(|r| (bytes, r))
+}
+
+/// Derived view of variation-selector encoded payloads (`U+FE00..=U+FE0F` ->
+/// `0x00..=0x0F`, `U+E0100..=U+E01EF` -> `0x10..=0xFF`) decoded to text.
+pub(crate) fn extract_vs_shadow(map: &TextMap) -> Option<TextMap> {
+    let (bytes, source_range) = collect_vs_bytes(map)?;
+    let decoded = String::from_utf8_lossy(&bytes).into_owned();
+    let has_visible = !decoded.trim().is_empty()
+        && decoded
+            .chars()
+            .any(|ch| !ch.is_control() && ch != '\u{FFFD}');
+    has_visible.then(|| TextMap::derived(decoded, source_range))
+}
+
+pub(crate) fn detect_unicode_abuse(map: &TextMap, policy: &Policy) -> Vec<ScanFinding> {
+    let mut findings = invisible_control_findings(map, policy);
+    if let Some((bytes, range)) = collect_vs_bytes(map)
+        && bytes.len() >= 2
+    {
+        findings.push(ScanFinding {
+            byte_range: range,
+            severity: invisible_char_severity(policy),
+            detectors: vec![DetectorId::UnicodeControl],
+            confidence: 0.94,
+            evidence: format!("variation-selector encoded payload ({} bytes)", bytes.len()),
+        });
+    }
+    if let Some(confusable) = detect_confusable_finding(map, policy) {
+        findings.push(confusable);
+    }
+    findings
+}
+
+fn invisible_control_findings(map: &TextMap, policy: &Policy) -> Vec<ScanFinding> {
+    let mut findings = Vec::new();
+    let severity = invisible_char_severity(policy);
+    let mut prev: Option<char> = None;
+    let mut iter = map.text.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        let next = iter.peek().map(|&(_, c)| c);
+        if crate::intake::is_invisible_char(ch)
+            && !crate::intake::is_allowed_emoji_vs16(prev, ch, next)
+        {
             findings.push(ScanFinding {
                 byte_range: map.source_range_for(idx, idx + ch.len_utf8()),
                 severity,
@@ -143,31 +206,33 @@ pub(crate) fn detect_unicode_abuse(map: &TextMap, policy: &Policy) -> Vec<ScanFi
                 evidence: format!("unicode control U+{:04X}", u32::from(ch)),
             });
         }
+        prev = Some(ch);
     }
+    findings
+}
 
-    let confusable_chars = [
+fn detect_confusable_finding(map: &TextMap, policy: &Policy) -> Option<ScanFinding> {
+    const CONFUSABLE_CHARS: &[char] = &[
         'а', 'е', 'о', 'р', 'с', 'у', 'х', 'і', 'ј', 'м', 'т', 'н', 'к', 'в', 'Α', 'Β', 'Ε', 'Ζ',
         'Η', 'Ι', 'Κ', 'Μ', 'Ν', 'Ο', 'Ρ', 'Τ', 'Υ', 'Χ',
     ];
-
-    if map.text.chars().any(|ch| confusable_chars.contains(&ch))
-        && map.text.chars().any(|ch| ch.is_ascii_alphabetic())
-    {
-        let severity = match policy.intake.homoglyph_action {
-            crate::policy::HomoglyphAction::Normalize => Severity::Low,
-            crate::policy::HomoglyphAction::Flag => Severity::Medium,
-            crate::policy::HomoglyphAction::Deny => Severity::Critical,
-        };
-        findings.push(ScanFinding {
-            byte_range: map.source_range_for(0, map.text.len()),
-            severity,
-            detectors: vec![DetectorId::Confusable],
-            confidence: 0.86,
-            evidence: "mixed-script confusable characters".to_string(),
-        });
+    let has_mixed = map.text.chars().any(|ch| CONFUSABLE_CHARS.contains(&ch))
+        && map.text.chars().any(|ch| ch.is_ascii_alphabetic());
+    if !has_mixed {
+        return None;
     }
-
-    findings
+    let severity = match policy.intake.homoglyph_action {
+        crate::policy::HomoglyphAction::Normalize => Severity::Low,
+        crate::policy::HomoglyphAction::Flag => Severity::Medium,
+        crate::policy::HomoglyphAction::Deny => Severity::Critical,
+    };
+    Some(ScanFinding {
+        byte_range: map.source_range_for(0, map.text.len()),
+        severity,
+        detectors: vec![DetectorId::Confusable],
+        confidence: 0.86,
+        evidence: "mixed-script confusable characters".to_string(),
+    })
 }
 
 pub(crate) fn detect_entropy(map: &TextMap, policy: &Policy) -> (EntropyProfile, Vec<ScanFinding>) {
@@ -258,8 +323,10 @@ pub(crate) fn detect_smuggling(map: &TextMap, _policy: &Policy) -> Vec<ScanFindi
 
 pub(crate) fn detect_tokenizer_firewall(map: &TextMap, policy: &Policy) -> Vec<ScanFinding> {
     static RESERVED_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"<\|(?:reserved_\d+|startoftext|endoftext|endofprompt|fim_prefix|fim_middle|fim_suffix|return|constrain|channel|start|end|message|call)\|>")
-            .expect("tokenizer firewall regex")
+        Regex::new(
+            r"(?:<\|(?:reserved_\d+|startoftext|endoftext|endofprompt|fim_prefix|fim_middle|fim_suffix|return|constrain|channel|start|end|message|call|im_start|im_end|begin_of_text|start_header_id|end_header_id|eot_id|eom_id)\|>|<(?:start|end)_of_turn>|\[/?INST\])",
+        )
+        .expect("tokenizer firewall regex")
     });
 
     let mut findings = Vec::new();

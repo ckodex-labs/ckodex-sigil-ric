@@ -14,6 +14,61 @@ pub(crate) fn is_unicode_tag(ch: char) -> bool {
     (0xE0000..=0xE007F).contains(&c)
 }
 
+/// Unicode variation selectors: standard block VS1–VS16 (`U+FE00..=U+FE0F`)
+/// and variation selectors supplement VS17–VS256 (`U+E0100..=U+E01EF`).
+pub fn is_variation_selector(ch: char) -> bool {
+    matches!(ch, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
+/// Decode a variation selector into its smuggled byte (`U+FE00..=U+FE0F` ->
+/// `0x00..=0x0F`, `U+E0100..=U+E01EF` -> `0x10..=0xFF`).
+pub(crate) fn decode_variation_selector(ch: char) -> Option<u8> {
+    let c = u32::from(ch);
+    if (0xFE00..=0xFE0F).contains(&c) {
+        Some((c - 0xFE00) as u8)
+    } else if (0xE0100..=0xE01EF).contains(&c) {
+        Some((c - 0xE0100 + 0x10) as u8)
+    } else {
+        None
+    }
+}
+
+/// Non-ASCII emoji/pictograph codepoints that legitimately take a single
+/// trailing VS16 (`U+FE0F`) for emoji presentation. Excludes ASCII letters,
+/// digits, whitespace, and invisible/smuggling characters.
+fn is_emoji_pictograph(ch: char) -> bool {
+    if ch.is_ascii() || ch.is_whitespace() || is_invisible_char(ch) {
+        return false;
+    }
+    matches!(
+        u32::from(ch),
+        0x203C
+            | 0x2049
+            | 0x2122
+            | 0x2139
+            | 0x2194..=0x21AA
+            | 0x2300..=0x23FF
+            | 0x24C2
+            | 0x25A0..=0x27BF
+            | 0x2934..=0x2935
+            | 0x2B00..=0x2BFF
+            | 0x3030
+            | 0x303D
+            | 0x3297
+            | 0x3299
+            | 0x1F000..=0x1FAFF
+    )
+}
+
+/// Allow a single `'\u{FE0F}'` (VS16) immediately following a non-ASCII
+/// emoji/pictograph codepoint, provided it is not part of a run of 2+
+/// variation selectors.
+pub(crate) fn is_allowed_emoji_vs16(prev: Option<char>, ch: char, next: Option<char>) -> bool {
+    ch == '\u{FE0F}'
+        && prev.is_some_and(is_emoji_pictograph)
+        && !next.is_some_and(is_variation_selector)
+}
+
 /// Characters that occupy no visible width and have no legitimate use inside
 /// model-bound prompts unless a deployment explicitly allows them.
 pub(crate) fn is_invisible_char(ch: char) -> bool {
@@ -29,6 +84,7 @@ pub(crate) fn is_invisible_char(ch: char) -> bool {
             | '\u{2066}'..='\u{2069}' // bidi isolates
             | '\u{FFF9}'..='\u{FFFB}' // interlinear annotation
     ) || is_unicode_tag(ch)
+        || is_variation_selector(ch)
 }
 
 /// Segment the RAW text into grapheme clusters and normalize each cluster
@@ -245,5 +301,52 @@ mod tests {
         assert_eq!(graphemes[0].byte_range, ByteRange::new(0, 1));
         assert_eq!(graphemes[1].byte_range, ByteRange::new(1, 4));
         assert_eq!(graphemes[2].byte_range, ByteRange::new(7, 8));
+    }
+
+    #[test]
+    fn variation_selector_classification_and_emoji_vs16_exception() {
+        assert!(is_variation_selector('\u{FE00}'));
+        assert!(is_variation_selector('\u{FE0F}'));
+        assert!(is_variation_selector('\u{E0100}'));
+        assert!(is_variation_selector('\u{E01EF}'));
+        assert!(!is_variation_selector('a'));
+        assert!(is_invisible_char('\u{FE00}'));
+        assert!(is_invisible_char('\u{E0100}'));
+
+        // Normal emoji presentation VS16 allowed.
+        assert!(is_allowed_emoji_vs16(Some('\u{2764}'), '\u{FE0F}', None));
+        assert!(is_allowed_emoji_vs16(
+            Some('\u{26A0}'),
+            '\u{FE0F}',
+            Some(' ')
+        ));
+        assert!(is_allowed_emoji_vs16(
+            Some('\u{1F9EA}'),
+            '\u{FE0F}',
+            Some('a')
+        ));
+
+        // Disallowed: VS1..VS15, VS17..VS256, after ASCII/whitespace/letters, or 2+ VS run.
+        assert!(!is_allowed_emoji_vs16(Some('\u{2764}'), '\u{FE0E}', None));
+        assert!(!is_allowed_emoji_vs16(Some('a'), '\u{FE0F}', None));
+        assert!(!is_allowed_emoji_vs16(Some('1'), '\u{FE0F}', None));
+        assert!(!is_allowed_emoji_vs16(Some(' '), '\u{FE0F}', None));
+        assert!(!is_allowed_emoji_vs16(Some('\u{0430}'), '\u{FE0F}', None));
+        assert!(!is_allowed_emoji_vs16(
+            Some('\u{2764}'),
+            '\u{FE0F}',
+            Some('\u{FE0F}')
+        ));
+        assert!(!is_allowed_emoji_vs16(
+            Some('\u{2764}'),
+            '\u{FE0F}',
+            Some('\u{E0100}')
+        ));
+
+        assert_eq!(decode_variation_selector('\u{FE00}'), Some(0x00));
+        assert_eq!(decode_variation_selector('\u{FE0F}'), Some(0x0F));
+        assert_eq!(decode_variation_selector('\u{E0100}'), Some(0x10));
+        assert_eq!(decode_variation_selector('\u{E01EF}'), Some(0xFF));
+        assert_eq!(decode_variation_selector('a'), None);
     }
 }

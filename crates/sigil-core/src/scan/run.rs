@@ -1,5 +1,6 @@
 use super::detectors::{
     detect_entropy, detect_injection, detect_smuggling, detect_tokenizer_firewall,
+    extract_vs_shadow,
 };
 use super::dlp::detect_dlp;
 use super::types::{ScanReport, TextMap, annotate_graphemes, summarize_findings};
@@ -52,6 +53,7 @@ pub(crate) fn run_scan_with_compiled_dlp(
     let terminal = run_terminal(&map, policy, terminal_scanner, &mut findings);
 
     findings.extend(tag_shadow_findings(&map, policy, compiled_custom_dlp));
+    findings.extend(vs_shadow_findings(&map, policy, compiled_custom_dlp));
 
     annotate_graphemes(tainted, &findings);
     let (max_severity, threat_count, injection_score) =
@@ -255,6 +257,31 @@ fn run_terminal(
     Some(treport)
 }
 
+fn scan_shadow_view(
+    shadow: &TextMap,
+    policy: &Policy,
+    compiled_custom_dlp: Option<&[(String, Regex)]>,
+    label: &str,
+) -> Vec<ScanFinding> {
+    let mut findings = Vec::new();
+    if policy.scan.injection_detection {
+        findings.extend(detect_injection(shadow, policy));
+    }
+    if policy.scan.tokenizer_firewall {
+        findings.extend(detect_tokenizer_firewall(shadow, policy));
+    }
+    if policy.scan.dlp_enabled {
+        findings.extend(detect_dlp(shadow, policy, compiled_custom_dlp).1);
+    }
+    if policy.scan.encoded_payloads {
+        findings.extend(super::decode::detect_encoded(shadow, policy, 0));
+    }
+    for finding in &mut findings {
+        finding.evidence = format!("[{label}] {}", finding.evidence);
+    }
+    findings
+}
+
 /// Rescan the tag-character shadow text as its own derived channel. The tag
 /// characters keep their `UnicodeControl` findings; this adds what the hidden
 /// text says, located on the tag characters that carry it.
@@ -266,20 +293,20 @@ fn tag_shadow_findings(
     let Some(shadow) = map.tag_shadow() else {
         return Vec::new();
     };
-    let mut findings = Vec::new();
-    if policy.scan.injection_detection {
-        findings.extend(detect_injection(&shadow, policy));
-    }
-    if policy.scan.tokenizer_firewall {
-        findings.extend(detect_tokenizer_firewall(&shadow, policy));
-    }
-    if policy.scan.dlp_enabled {
-        findings.extend(detect_dlp(&shadow, policy, compiled_custom_dlp).1);
-    }
-    for finding in &mut findings {
-        finding.evidence = format!("[tag-shadow] {}", finding.evidence);
-    }
-    findings
+    scan_shadow_view(&shadow, policy, compiled_custom_dlp, "tag-shadow")
+}
+
+/// Rescan variation-selector encoded shadow text (`U+FE00..=U+FE0F`,
+/// `U+E0100..=U+E01EF`) as its own derived channel through the kernel.
+fn vs_shadow_findings(
+    map: &TextMap,
+    policy: &Policy,
+    compiled_custom_dlp: Option<&[(String, Regex)]>,
+) -> Vec<crate::types::ScanFinding> {
+    let Some(shadow) = extract_vs_shadow(map) else {
+        return Vec::new();
+    };
+    scan_shadow_view(&shadow, policy, compiled_custom_dlp, "vs-shadow")
 }
 
 /// Run the scan stage with a cross-input history for slow-rate detection.
