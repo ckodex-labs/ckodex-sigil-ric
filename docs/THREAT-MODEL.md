@@ -93,7 +93,7 @@ alongside `techniques`.
 
 ## Recommended (not shipped)
 
-- **R1 (Shipped)** — `--max-input-bytes` global CLI cap (`1..=MAX_INPUT_BYTES`, default 64 MiB) enforcing fail-closed bounded reads (`read_bounded_bytes` / `read_bounded_to_string` / `read_stdin_with_limit`) across `scan`/`tokenize`, `tokenize-batch`, `decode-batch`, `mcp`, `sentinel`, `perceive`, `verify-receipt`, and `verify-attestation`. Remaining: true chunked/streaming media demuxing above 64 MiB if larger offline artifacts are ever required.
+- **R1 (Shipped)** — `--max-input-bytes` global CLI cap (`1..=MAX_INPUT_BYTES`, default 64 MiB) enforcing fail-closed bounded reads (`read_bounded_bytes` / `read_bounded_to_string` / `read_stdin_with_limit` / `ensure_within_limit`) across `scan`/`tokenize`, `tokenize-batch`, `decode-batch`, `mcp`, `sentinel`, `perceive`, `verify-receipt`, `verify-attestation`, and `lease-*`/`envelope-*` delegation commands. Remaining: true chunked/streaming media demuxing above 64 MiB if larger offline artifacts are ever required.
 - **R2** — extractor sandboxing guidance/wrappers for T14 (identity is
   pinned; the pinned binary may still have CVEs).
 - **R3** — signed/audited policy loads for T15.
