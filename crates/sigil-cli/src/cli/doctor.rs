@@ -1,5 +1,5 @@
 use crate::cli::helpers::{
-    MAX_INPUT_BYTES, MAX_KEY_BYTES, MAX_POLICY_BYTES, load_policy, read_bounded_to_string,
+    MAX_INPUT_BYTES, MAX_POLICY_BYTES, load_p384_signer, load_policy, read_bounded_to_string,
 };
 use crate::cli::trust::{freshness_str, looks_like_signed_snapshot, unix_now_secs};
 use anyhow::{Result, anyhow};
@@ -44,12 +44,13 @@ pub fn run_doctor_checks(
     vocab_name: &str,
     policy_path: Option<&PathBuf>,
     signing_key_path: Option<&PathBuf>,
+    passphrase_file: Option<&PathBuf>,
     cmd: &DoctorCommand,
 ) -> DoctorOutcome {
     let mut checks = Vec::new();
     checks.push(check_vocab_canary(vocab_name));
     checks.push(check_policy(policy_path));
-    let (key_check, signer) = check_signing_key(signing_key_path);
+    let (key_check, signer) = check_signing_key(signing_key_path, passphrase_file);
     checks.push(key_check);
     let now_unix = cmd.now_unix.unwrap_or_else(unix_now_secs);
     checks.push(check_trust(cmd, signer.as_ref(), now_unix));
@@ -100,23 +101,27 @@ fn check_policy(policy_path: Option<&PathBuf>) -> DoctorCheck {
     }
 }
 
-fn check_signing_key(signing_key_path: Option<&PathBuf>) -> (DoctorCheck, Option<EcdsaP384Signer>) {
+fn check_signing_key(
+    signing_key_path: Option<&PathBuf>,
+    passphrase_file: Option<&PathBuf>,
+) -> (DoctorCheck, Option<EcdsaP384Signer>) {
     let Some(path) = signing_key_path else {
         return (
             skip("signing_key", "no --signing-key provided".to_string()),
             None,
         );
     };
-    match load_and_check_signing_key(path) {
+    match load_and_check_signing_key(path, passphrase_file) {
         Ok((signer, detail)) => (pass("signing_key", detail), Some(signer)),
         Err(err) => (fail("signing_key", format!("{err:#}")), None),
     }
 }
 
-fn load_and_check_signing_key(path: &Path) -> Result<(EcdsaP384Signer, String)> {
-    let pem = read_bounded_to_string(path, MAX_KEY_BYTES, "signing key")?;
-    let signer = EcdsaP384Signer::from_pkcs8_pem(&pem)
-        .map_err(|_| anyhow!("invalid PKCS#8 PEM signing key in {}", path.display()))?;
+fn load_and_check_signing_key(
+    path: &Path,
+    passphrase_file: Option<&PathBuf>,
+) -> Result<(EcdsaP384Signer, String)> {
+    let signer = load_p384_signer(path, passphrase_file)?;
     check_unix_0600(path)?;
     let spki_id = spki_key_id_for_signer(&signer)?;
     Ok((

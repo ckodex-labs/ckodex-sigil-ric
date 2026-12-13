@@ -190,6 +190,7 @@ struct GlobalOpts<'a> {
     policy: Option<&'a std::path::PathBuf>,
     vocab: &'a str,
     signing_key: Option<&'a std::path::PathBuf>,
+    signing_key_passphrase_file: Option<&'a std::path::PathBuf>,
     sigstore_keyless: bool,
     evidence_log: Option<&'a std::path::PathBuf>,
     format: OutputFormat,
@@ -213,7 +214,11 @@ impl Context {
         }
         let actor = TokenizerActor::new(vocab.clone());
         let receipt_signer = if needs.signer {
-            resolve_receipt_signer(opts.signing_key, opts.sigstore_keyless)?
+            resolve_receipt_signer(
+                opts.signing_key,
+                opts.signing_key_passphrase_file,
+                opts.sigstore_keyless,
+            )?
         } else {
             None
         };
@@ -236,10 +241,16 @@ impl Context {
 
 fn resolve_receipt_signer(
     signing_key: Option<&std::path::PathBuf>,
+    passphrase_file: Option<&std::path::PathBuf>,
     sigstore_keyless: bool,
 ) -> Result<Option<Arc<dyn ReceiptSigner>>> {
+    if signing_key.is_none() && passphrase_file.is_some() {
+        return Err(anyhow!(
+            "--signing-key-passphrase-file requires --signing-key"
+        ));
+    }
     if let Some(key_path) = signing_key {
-        load_signing_key(Some(key_path))
+        load_signing_key_with_passphrase(Some(key_path), passphrase_file)
     } else if sigstore_keyless {
         let signer: Arc<dyn ReceiptSigner> = Arc::new(
             SigstoreKeylessSigner::new(&OidcSource::Ambient, false)
@@ -260,6 +271,7 @@ fn dispatch(cli: Cli) -> Result<()> {
         policy: cli.policy.as_ref(),
         vocab: &cli.vocab,
         signing_key: cli.signing_key.as_ref(),
+        signing_key_passphrase_file: cli.signing_key_passphrase_file.as_ref(),
         sigstore_keyless: cli.sigstore_keyless,
         evidence_log: cli.evidence_log.as_ref(),
         format: cli.format,
@@ -274,17 +286,27 @@ fn dispatch(cli: Cli) -> Result<()> {
         }
         Commands::Telemetry(command) => bench::telemetry(&command),
         Commands::VerifyReceipt(command) => proof::verify_receipt(printer, &command),
-        Commands::Attest(command) => proof::attest(printer, &command),
+        Commands::Attest(command) => {
+            proof::attest(printer, &command, opts.signing_key_passphrase_file)
+        }
         Commands::VerifyAttestation(command) => proof::verify_attestation(printer, &command),
         Commands::LeaseVerify(command) => proof::lease_verify(printer, &command),
         Commands::EnvelopeVerify(command) => proof::envelope_verify(printer, &command),
         Commands::LeaseRevoke(command) => proof::lease_revoke(printer, &command),
         Commands::LeaseCreate(command) => {
-            let signer = resolve_receipt_signer(opts.signing_key, opts.sigstore_keyless)?;
+            let signer = resolve_receipt_signer(
+                opts.signing_key,
+                opts.signing_key_passphrase_file,
+                opts.sigstore_keyless,
+            )?;
             proof::lease_create(printer, signer.as_deref(), &command)
         }
         Commands::EnvelopeCreate(command) => {
-            let signer = resolve_receipt_signer(opts.signing_key, opts.sigstore_keyless)?;
+            let signer = resolve_receipt_signer(
+                opts.signing_key,
+                opts.signing_key_passphrase_file,
+                opts.sigstore_keyless,
+            )?;
             proof::envelope_create(printer, signer.as_deref(), &command)
         }
         other => dispatch_with_context(&opts, other),
@@ -322,7 +344,7 @@ fn dispatch_with_context(opts: &GlobalOpts<'_>, command: Commands) -> Result<()>
         }
         Commands::Trust(c) => {
             let ctx = Context::resolve_for(opts, ContextNeeds::default())?;
-            trust::trust(ctx.printer, &c)
+            trust::trust(ctx.printer, &c, opts.signing_key_passphrase_file)
         }
         Commands::VerifySessionReceipt(c) => {
             let ctx = Context::resolve_for(opts, ContextNeeds::default())?;
@@ -335,6 +357,7 @@ fn dispatch_with_context(opts: &GlobalOpts<'_>, command: Commands) -> Result<()>
                 &ctx.vocab_name,
                 opts.policy,
                 opts.signing_key,
+                opts.signing_key_passphrase_file,
                 &c,
             )
         }

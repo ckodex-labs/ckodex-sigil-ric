@@ -22,10 +22,14 @@ pub struct Cli {
     /// Tokenizer vocab to run under.
     #[arg(long, default_value = "cl100k_base", global = true)]
     pub vocab: String,
-    /// Unencrypted PKCS#8 PEM private key. When present, every emitted
+    /// PKCS#8 PEM private key (unencrypted, or encrypted with
+    /// `--signing-key-passphrase-file`). When present, every emitted
     /// receipt is signed with the corresponding ECDSA P-384 key.
     #[arg(long, global = true)]
     pub signing_key: Option<PathBuf>,
+    /// Passphrase file for an encrypted PKCS#8 PEM `--signing-key` (never read from env).
+    #[arg(long, global = true)]
+    pub signing_key_passphrase_file: Option<PathBuf>,
     /// Sigstore keyless signing: exchange the ambient OIDC token
     /// (SIGSTORE_ID_TOKEN) at Fulcio for a short-lived certificate and sign
     /// every receipt with the ephemeral key. Mutually exclusive with
@@ -399,7 +403,7 @@ pub struct AttestCommand {
     /// JSON file containing a receipt (bare, SigilOutput, or CLI envelope).
     #[arg(long)]
     pub receipt: PathBuf,
-    /// Unencrypted PKCS#8 PEM private key to sign the DSSE envelope.
+    /// PKCS#8 PEM private key (unencrypted, or encrypted with global `--signing-key-passphrase-file`).
     #[arg(long)]
     pub signing_key: PathBuf,
     /// Inline hex-encoded SEC1 point or SPKI PEM public key that signed the
@@ -432,12 +436,15 @@ pub struct VerifyAttestationCommand {
 
 #[derive(clap::Args, Debug)]
 pub struct KeygenCommand {
-    /// Output path for the unencrypted PKCS#8 PEM private key.
+    /// Output path for the PKCS#8 PEM private key.
     #[arg(long)]
     pub out_private: PathBuf,
     /// Output path for the SPKI PEM public key.
     #[arg(long)]
     pub out_public: PathBuf,
+    /// Encrypt `--out-private` as PBES2 PKCS#8 PEM using the passphrase from this file.
+    #[arg(long)]
+    pub encrypt_passphrase_file: Option<PathBuf>,
     /// Finish interrupted transaction or orphan-fence cleanup without rotating keys.
     #[arg(long, default_value_t = false)]
     pub recover_only: bool,

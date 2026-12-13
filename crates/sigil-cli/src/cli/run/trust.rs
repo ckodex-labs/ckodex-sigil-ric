@@ -5,13 +5,17 @@ use crate::cli::trust::{
     TrustCommand, TrustSubcommand, VerifySessionReceiptCommand,
     render_session_receipt_verification, render_trust_inspect, render_trust_sign,
     render_trust_snapshot, render_trust_verify, trust_add_key_command, trust_init_command,
-    trust_inspect_command, trust_revoke_command, trust_sign_command, trust_verify_command,
-    verify_session_receipt_command,
+    trust_inspect_command, trust_revoke_command, trust_sign_command_with_passphrase,
+    trust_verify_command, verify_session_receipt_command,
 };
 use anyhow::Result;
 use std::path::PathBuf;
 
-pub(super) fn trust(printer: Printer, command: &TrustCommand) -> Result<()> {
+pub(super) fn trust(
+    printer: Printer,
+    command: &TrustCommand,
+    passphrase_file: Option<&PathBuf>,
+) -> Result<()> {
     match &command.action {
         TrustSubcommand::Init(cmd) => {
             let outcome = trust_init_command(cmd)?;
@@ -26,7 +30,7 @@ pub(super) fn trust(printer: Printer, command: &TrustCommand) -> Result<()> {
             printer.emit(&outcome, render_trust_snapshot)
         }
         TrustSubcommand::Sign(cmd) => {
-            let outcome = trust_sign_command(cmd)?;
+            let outcome = trust_sign_command_with_passphrase(cmd, passphrase_file)?;
             printer.emit(&outcome, render_trust_sign)
         }
         TrustSubcommand::Inspect(cmd) => {
@@ -57,9 +61,16 @@ pub(super) fn doctor(
     vocab_name: &str,
     policy_path: Option<&PathBuf>,
     signing_key_path: Option<&PathBuf>,
+    passphrase_file: Option<&PathBuf>,
     command: &DoctorCommand,
 ) -> Result<()> {
-    let outcome = run_doctor_checks(vocab_name, policy_path, signing_key_path, command);
+    let outcome = run_doctor_checks(
+        vocab_name,
+        policy_path,
+        signing_key_path,
+        passphrase_file,
+        command,
+    );
     printer.emit(&outcome, render_doctor)?;
     exit_unless_valid(outcome.healthy);
     Ok(())

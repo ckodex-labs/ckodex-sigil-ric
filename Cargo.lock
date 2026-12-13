@@ -2500,11 +2500,18 @@ dependencies = [
 name = "sigil-core"
 version = "0.5.0"
 dependencies = [
+ "aes",
  "aho-corasick",
+ "aws-lc-rs",
  "base64",
+ "cbc",
+ "cipher",
+ "der",
  "fancy-regex",
  "getrandom 0.2.17",
+ "hmac",
  "p384",
+ "pem-rfc7468",
  "rand 0.8.8",
  "rayon",
  "regex",
@@ -2520,6 +2527,7 @@ dependencies = [
  "unicode-security",
  "unicode-segmentation",
  "x509-cert",
+ "zeroize",
 ]
 
 [[package]]
@@ -2540,6 +2548,7 @@ dependencies = [
  "p384",
  "prost",
  "protox",
+ "serde",
  "serde_json",
  "sha2",
  "sigil-core",
@@ -2553,6 +2562,7 @@ dependencies = [
  "tonic-prost-build",
  "tower",
  "x509-cert",
+ "zeroize",
 ]
 
 [[package]]
@@ -2571,6 +2581,7 @@ dependencies = [
 name = "sigil-multimodal"
 version = "0.5.0"
 dependencies = [
+ "rayon",
  "serde",
  "serde_json",
  "sha2",

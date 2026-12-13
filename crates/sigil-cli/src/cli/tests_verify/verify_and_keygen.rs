@@ -352,4 +352,10 @@ mod keygen_signing_tests {
         let inside_lock_dir = dir.path().join(".sigil-locks").join("bad.pem");
         assert!(keygen_command(&kg(priv_p, inside_lock_dir)).is_err());
     }
+
+    #[test]
+    fn clap_cli_definition_is_valid() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
 }

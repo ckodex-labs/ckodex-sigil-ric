@@ -80,7 +80,7 @@ pub struct TrustSignCommand {
     /// Path to an unsigned TrustSnapshot JSON file.
     #[arg(long)]
     pub snapshot: PathBuf,
-    /// Unencrypted PKCS#8 PEM root signing key (repeatable for k-of-n signing).
+    /// PKCS#8 PEM root signing key (repeatable for k-of-n signing).
     #[arg(long = "signing-key", required = true)]
     pub signing_key: Vec<PathBuf>,
     /// Output path for the SignedTrustSnapshot DSSE JSON envelope.

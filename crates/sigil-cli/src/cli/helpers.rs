@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 pub const MAX_POLICY_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_KEY_BYTES: u64 = 256 * 1024;
+pub const MAX_PASSPHRASE_BYTES: u64 = 4096;
 pub const MAX_SCHEMA_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -135,16 +136,51 @@ pub fn inline_key_path_hint(inline: Option<&str>, file_flag: &str) -> Option<Str
     }
 }
 
+/// Read a passphrase from a bounded regular file, trimming trailing line endings.
+pub fn read_passphrase_file(path: &std::path::Path) -> Result<String> {
+    let mut raw = read_bounded_to_string(path, MAX_PASSPHRASE_BYTES, "passphrase file")?;
+    while raw.ends_with(['\r', '\n']) {
+        raw.pop();
+    }
+    if raw.is_empty() {
+        return Err(anyhow!("passphrase file {} is empty", path.display()));
+    }
+    Ok(raw)
+}
+
+/// Load an `EcdsaP384Signer` from PKCS#8 PEM with optional passphrase file.
+pub fn load_p384_signer(
+    path: &std::path::Path,
+    passphrase_file: Option<&PathBuf>,
+) -> Result<EcdsaP384Signer> {
+    let pem = read_bounded_to_string(path, MAX_KEY_BYTES, "signing key")?;
+    let passphrase = passphrase_file
+        .map(|p| read_passphrase_file(p))
+        .transpose()?;
+    EcdsaP384Signer::from_pkcs8_pem_with_passphrase(&pem, passphrase.as_deref()).map_err(|_| {
+        anyhow!(
+            "invalid or encrypted PKCS#8 PEM signing key in {} (check format or --signing-key-passphrase-file)",
+            path.display()
+        )
+    })
+}
+
 /// Load the `--signing-key` PEM file into a shared signer, if provided.
 pub fn load_signing_key(
     path: Option<&PathBuf>,
 ) -> Result<Option<std::sync::Arc<dyn ReceiptSigner>>> {
+    load_signing_key_with_passphrase(path, None)
+}
+
+/// Load the `--signing-key` PEM file with an optional passphrase file.
+pub fn load_signing_key_with_passphrase(
+    path: Option<&PathBuf>,
+    passphrase_file: Option<&PathBuf>,
+) -> Result<Option<std::sync::Arc<dyn ReceiptSigner>>> {
     let Some(path) = path else {
         return Ok(None);
     };
-    let pem = read_bounded_to_string(path, MAX_KEY_BYTES, "signing key")?;
-    let signer = EcdsaP384Signer::from_pkcs8_pem(&pem)
-        .map_err(|_| anyhow!("invalid PKCS#8 PEM signing key in {}", path.display()))?;
+    let signer = load_p384_signer(path, passphrase_file)?;
     Ok(Some(std::sync::Arc::new(signer)))
 }
 

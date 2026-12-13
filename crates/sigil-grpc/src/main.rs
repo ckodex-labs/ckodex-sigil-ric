@@ -6,21 +6,35 @@
 //! high-water mark persisted in `--state-dir`.
 
 use anyhow::{Context as _, bail};
-use clap::Parser;
-use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner as _};
+use clap::{Parser, ValueEnum};
+use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner};
 use sigil_grpc::{
     ListenPolicy, MtlsConfig, PeerAuthzPolicy, ServerConfig, SessionEvidence, TelemetryConfig,
-    TelemetryRecorder, serve_with_config, validate_listen_policy, validate_startup_trust,
+    TelemetryRecorder, serve_with_config, validate_listen_policy, validate_startup_trust_signer,
     write_prometheus_snapshot,
 };
-use sigil_session::{FileHighWaterMarkStore, SignedTrustSnapshot, TrustRootPolicy};
-use std::fs;
+use sigil_session::{
+    FileHighWaterMarkStore, SignedTrustSnapshot, TrustRootPolicy, TrustSnapshot,
+    spki_key_id_for_signer,
+};
+use std::fs::{self, File};
+use std::io::Read as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+use zeroize::Zeroizing;
+
+const MAX_KEY_PEM_BYTES: u64 = 256 * 1024;
+const MAX_PASSPHRASE_BYTES: u64 = 4096;
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum CryptoBackend {
+    PureRust,
+    AwsLc,
+}
 
 #[derive(Parser)]
 #[command(about = "Issue and verify SIGIL session receipts over gRPC (loopback only)")]
@@ -29,6 +43,12 @@ struct Args {
     listen: SocketAddr,
     #[arg(long)]
     signing_key: PathBuf,
+    /// Optional passphrase file for an encrypted PKCS#8 PEM `--signing-key`.
+    #[arg(long)]
+    signing_key_passphrase_file: Option<PathBuf>,
+    /// P-384 cryptographic backend (`pure-rust` default, or `aws-lc` when built with `aws-lc-p384`).
+    #[arg(long, value_enum, default_value_t = CryptoBackend::PureRust)]
+    crypto_backend: CryptoBackend,
     #[arg(long)]
     trust_snapshot: PathBuf,
     #[arg(long)]
@@ -71,6 +91,8 @@ async fn main() -> anyhow::Result<()> {
         .map_or(0, |d| d.as_secs());
     let mut startup = load_startup_state(
         &args.signing_key,
+        args.signing_key_passphrase_file.as_deref(),
+        args.crypto_backend,
         &args.trust_snapshot,
         &args.trust_root,
         &args.state_dir,
@@ -187,16 +209,94 @@ fn load_security_config(args: &Args) -> anyhow::Result<(ListenPolicy, Option<Pee
     }
 }
 
+fn read_bounded_secret(
+    path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> anyhow::Result<Zeroizing<String>> {
+    let file = File::open(path).with_context(|| format!("opening {label} {}", path.display()))?;
+    let meta = file.metadata().with_context(|| format!("stat {label}"))?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        bail!(
+            "{label} {} must be a regular file <= {max_bytes} bytes",
+            path.display()
+        );
+    }
+    let mut buf = Zeroizing::new(Vec::new());
+    file.take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("reading {label}"))?;
+    if buf.len() > usize::try_from(max_bytes).unwrap_or(usize::MAX) {
+        bail!("{label} {} exceeds {max_bytes} bytes", path.display());
+    }
+    String::from_utf8(std::mem::take(&mut *buf))
+        .map(Zeroizing::new)
+        .with_context(|| format!("{label} {} is not valid UTF-8", path.display()))
+}
+
+fn read_passphrase_file(path: Option<&Path>) -> anyhow::Result<Option<Zeroizing<String>>> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let mut raw = read_bounded_secret(path, MAX_PASSPHRASE_BYTES, "passphrase file")?;
+    while raw.ends_with(['\r', '\n']) {
+        raw.pop();
+    }
+    if raw.is_empty() {
+        bail!("passphrase file {} is empty", path.display());
+    }
+    Ok(Some(raw))
+}
+
+fn load_signer(
+    signing_key_path: &Path,
+    passphrase_file: Option<&Path>,
+    backend: CryptoBackend,
+) -> anyhow::Result<(Arc<dyn ReceiptSigner>, String)> {
+    let pem = read_bounded_secret(signing_key_path, MAX_KEY_PEM_BYTES, "signing key")?;
+    let pass = read_passphrase_file(passphrase_file)?;
+    let pass_ref = pass.as_deref().map(String::as_str);
+    match backend {
+        CryptoBackend::PureRust => {
+            let signer = EcdsaP384Signer::from_pkcs8_pem_with_passphrase(&pem, pass_ref)
+                .context("signing key failed PKCS#8 P-384 loading (check key format or --signing-key-passphrase-file)")?;
+            let spki = spki_key_id_for_signer(&signer).context("deriving signing key SPKI id")?;
+            Ok((Arc::new(signer), spki))
+        }
+        CryptoBackend::AwsLc => load_aws_lc_signer(&pem, pass_ref),
+    }
+}
+
+#[cfg(feature = "aws-lc-p384")]
+fn load_aws_lc_signer(
+    pem: &str,
+    pass: Option<&str>,
+) -> anyhow::Result<(Arc<dyn ReceiptSigner>, String)> {
+    let signer = sigil_core::AwsLcP384Signer::from_pkcs8_pem_with_passphrase(pem, pass)
+        .context("signing key failed aws-lc PKCS#8 P-384 loading")?;
+    let spki = sigil_session::spki_key_id_for_aws_lc_signer(&signer)
+        .context("deriving aws-lc signing key SPKI id")?;
+    Ok((Arc::new(signer), spki))
+}
+
+#[cfg(not(feature = "aws-lc-p384"))]
+fn load_aws_lc_signer(
+    _pem: &str,
+    _pass: Option<&str>,
+) -> anyhow::Result<(Arc<dyn ReceiptSigner>, String)> {
+    bail!("--crypto-backend aws-lc requires building sigil-grpc with `--features aws-lc-p384`")
+}
+
 fn load_startup_state(
     signing_key_path: &Path,
+    passphrase_file: Option<&Path>,
+    backend: CryptoBackend,
     trust_snapshot_path: &Path,
     trust_root_path: &Path,
     state_dir: &Path,
     now_unix: u64,
 ) -> anyhow::Result<StartupState> {
-    let pem = fs::read_to_string(signing_key_path).context("reading signing key")?;
-    let signer = EcdsaP384Signer::from_pkcs8_pem(&pem)
-        .context("signing key is not an unencrypted PKCS#8 P-384 key")?;
+    let (signer, spki_key_id) = load_signer(signing_key_path, passphrase_file, backend)?;
     let policy = TrustRootPolicy::from_json(
         &fs::read(trust_root_path).context("reading trust root policy")?,
     )
@@ -206,14 +306,14 @@ fn load_startup_state(
     )
     .context("parsing signed trust snapshot")?;
     let hwm = FileHighWaterMarkStore::new(state_dir.join("trust_snapshot_hwm.json"));
-    let trust = signed_snap
+    let trust: TrustSnapshot = signed_snap
         .verify_with_hwm(&policy, &hwm)
         .context("verifying signed trust snapshot")?;
-    validate_startup_trust(&signer, &trust, now_unix).map_err(|e| anyhow::anyhow!(e))?;
+    validate_startup_trust_signer(signer.as_ref(), &spki_key_id, &trust, now_unix)
+        .map_err(|e| anyhow::anyhow!(e))?;
     let (signer_key_id, snapshot_id, snapshot_version) =
         (signer.key_id(), trust.snapshot_id.clone(), trust.version);
-    let service = SessionEvidence::from_p384(Arc::new(signer), Arc::new(trust))
-        .context("deriving signing key SPKI id")?;
+    let service = SessionEvidence::new(signer, spki_key_id, Arc::new(trust));
     Ok(StartupState {
         service,
         signer_key_id,
@@ -308,214 +408,4 @@ async fn shutdown_signal() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use sigil_grpc::MemoryEventSink;
-    use sigil_session::{RevocationStatus, TrustSnapshot, TrustedKey, spki_key_id_for_signer};
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    struct TestDir(PathBuf);
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    fn temp_dir() -> TestDir {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "sigil-main-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&dir).expect("dir");
-        TestDir(dir)
-    }
-
-    fn signer(seed: u8) -> EcdsaP384Signer {
-        EcdsaP384Signer::from_private_key_bytes(&[seed; 48]).expect("scalar")
-    }
-
-    fn write_fixture(
-        dir: &Path,
-        signing: &EcdsaP384Signer,
-        snap_key: &EcdsaP384Signer,
-        root: &EcdsaP384Signer,
-        version: u64,
-        rev: RevocationStatus,
-    ) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
-        let (k, r, s, st) = (
-            dir.join("signing.pem"),
-            dir.join("trust_root.json"),
-            dir.join("snap.json"),
-            dir.join("state"),
-        );
-        fs::write(&k, signing.to_pkcs8_pem().expect("pem")).expect("key");
-        let policy = TrustRootPolicy {
-            threshold: 1,
-            root_keys: vec![sigil_session::RootTrustKey {
-                key_id: root.key_id(),
-                algorithm: root.algorithm(),
-                public_key: root.public_key_pem().expect("pem"),
-            }],
-        };
-        fs::write(&r, serde_json::to_vec(&policy).expect("policy")).expect("root");
-        let snap = TrustSnapshot {
-            snapshot_id: "snap-main".into(),
-            version,
-            issued_at_unix: 1_000,
-            expires_unix: 5_000,
-            max_age_secs: 3_600,
-            keys: vec![TrustedKey {
-                key_id: snap_key.key_id(),
-                spki_key_id: spki_key_id_for_signer(snap_key).expect("spki"),
-                algorithm: snap_key.algorithm(),
-                public_key: snap_key.public_key_pem().expect("pem"),
-                revocation: rev,
-                valid_from_unix: 900,
-                valid_until_unix: Some(5_000),
-                revoked_at_unix: None,
-            }],
-        };
-        fs::write(
-            &s,
-            SignedTrustSnapshot::sign(&snap, &[root])
-                .expect("sign")
-                .to_json()
-                .expect("json"),
-        )
-        .expect("snap");
-        (k, s, r, st)
-    }
-
-    #[test]
-    fn startup_succeeds_and_refuses_invalid_or_rollback() {
-        let dir = temp_dir();
-        let (key, other, root) = (signer(7), signer(8), signer(99));
-        let (k, s2, r, st) = write_fixture(&dir.0, &key, &key, &root, 2, RevocationStatus::Good);
-        assert!(load_startup_state(&k, &s2, &r, &st, 5_001).is_err());
-        assert!(load_startup_state(&k, &s2, &r, &st, 999).is_err());
-        assert!(load_startup_state(&k, &s2, &r, &st, 1_500).is_ok());
-        for (snap_k, v, rev) in [
-            (&key, 1, RevocationStatus::Good),
-            (&key, 3, RevocationStatus::Revoked),
-            (&other, 3, RevocationStatus::Good),
-        ] {
-            let (_, s, _, _) = write_fixture(&dir.0, &key, snap_k, &root, v, rev);
-            assert!(load_startup_state(&k, &s, &r, &st, 1_500).is_err());
-        }
-    }
-
-    #[test]
-    fn security_and_telemetry_config_validation() {
-        let dir = temp_dir();
-        let mut args = Args {
-            listen: "127.0.0.1:50061".parse().expect("addr"),
-            signing_key: dir.0.join("k.pem"),
-            trust_snapshot: dir.0.join("s.json"),
-            trust_root: dir.0.join("r.json"),
-            state_dir: dir.0.join("st"),
-            tls_cert: None,
-            tls_key: None,
-            tls_client_ca: None,
-            authz_policy: None,
-            log_json: false,
-            metrics: false,
-            metrics_snapshot_path: None,
-            trust_reload_interval_secs: 0,
-        };
-        assert!(matches!(
-            load_security_config(&args).expect("loopback"),
-            (ListenPolicy::LoopbackPlaintext, None)
-        ));
-        assert_eq!(
-            load_telemetry_config(&args).expect("off"),
-            (TelemetryConfig::default(), None)
-        );
-        args.metrics_snapshot_path = Some(dir.0.join("m.prom"));
-        assert!(load_telemetry_config(&args).is_err());
-        (args.metrics, args.log_json) = (true, true);
-        assert!(load_telemetry_config(&args).is_ok());
-        args.authz_policy = Some(dir.0.join("authz.json"));
-        assert!(load_security_config(&args).is_err());
-        (args.authz_policy, args.tls_cert) = (None, Some(dir.0.join("cert.pem")));
-        assert!(load_security_config(&args).is_err());
-        (args.tls_key, args.tls_client_ca) =
-            (Some(dir.0.join("key.pem")), Some(dir.0.join("ca.pem")));
-        assert!(load_security_config(&args).is_err());
-        for f in ["cert.pem", "key.pem", "ca.pem"] {
-            fs::write(dir.0.join(f), f.as_bytes()).expect("pem");
-        }
-        let authz_path = dir.0.join("authz.json");
-        fs::write(&authz_path, br#"{"peers":{"spiffe://sigil.local/gw":{"can_issue":true,"can_verify":true,"tenants":["tenant-a"]}}}"#).expect("authz");
-        args.authz_policy = Some(authz_path);
-        let (policy, authz) = load_security_config(&args).expect("mtls");
-        assert!(matches!(policy, ListenPolicy::MutualTls(_)) && authz.is_some());
-        let non_loopback: SocketAddr = "0.0.0.0:50061".parse().expect("addr");
-        assert!(
-            validate_listen_policy(non_loopback, &policy).is_ok()
-                && validate_listen_policy(non_loopback, &ListenPolicy::LoopbackPlaintext).is_err()
-        );
-    }
-
-    #[test]
-    fn cli_flags_parse() {
-        let argv = "sigil-session-server --signing-key k.pem --trust-snapshot s.json --trust-root r.json --state-dir st --log-json --metrics --metrics-snapshot-path m.prom --trust-reload-interval-secs 30";
-        let parsed = Args::try_parse_from(argv.split_whitespace()).expect("cli parse");
-        assert_eq!(
-            (
-                parsed.trust_reload_interval_secs,
-                parsed.log_json,
-                parsed.metrics
-            ),
-            (30, true, true)
-        );
-        assert_eq!(parsed.metrics_snapshot_path, Some(PathBuf::from("m.prom")));
-    }
-
-    #[test]
-    fn disk_reload_updates_snapshot_and_keeps_active_on_error() {
-        let dir = temp_dir();
-        let (key, root) = (signer(7), signer(99));
-        let (k, s2, r, st) = write_fixture(&dir.0, &key, &key, &root, 2, RevocationStatus::Good);
-        let startup = load_startup_state(&k, &s2, &r, &st, 1_500).expect("startup");
-        let sink = Arc::new(MemoryEventSink::new());
-        let cfg = TelemetryConfig {
-            json_logs: true,
-            metrics_enabled: true,
-        };
-        let service = startup
-            .service
-            .with_clock(Arc::new(|| 1_500))
-            .with_telemetry(Arc::new(TelemetryRecorder::new(cfg, sink.clone())));
-        let metrics_file = dir.0.join("prom/metrics.prom");
-        let (_, s3, _, _) = write_fixture(&dir.0, &key, &key, &root, 3, RevocationStatus::Good);
-        let mut target = ReloadTarget {
-            service: service.clone(),
-            signer_key_id: startup.signer_key_id,
-            trust_snapshot: s3.clone(),
-            trust_root: r,
-            state_dir: st,
-            metrics_path: Some(metrics_file.clone()),
-        };
-        reload_trust_from_disk(&target);
-        assert_eq!(service.trust_snapshot().version, 3);
-        assert!(
-            fs::read_to_string(&metrics_file)
-                .expect("prom")
-                .contains("sigil_grpc_trust_reload_total{outcome=\"ok\"} 1")
-        );
-        fs::write(&s3, b"{not json").expect("corrupt");
-        target.trust_snapshot = s3;
-        reload_trust_from_disk(&target);
-        assert_eq!(service.trust_snapshot().version, 3);
-        let m = service.metrics_snapshot().expect("metrics");
-        assert_eq!(
-            (
-                m.trust_reload_ok_total,
-                m.trust_reload_error_total,
-                sink.lines().len()
-            ),
-            (1, 1, 2)
-        );
-    }
-}
+mod main_tests;

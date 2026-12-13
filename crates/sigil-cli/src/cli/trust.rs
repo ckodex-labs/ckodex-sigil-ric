@@ -7,7 +7,7 @@ pub use args::*;
 pub(crate) use ops::{looks_like_signed_snapshot, unix_now_secs};
 pub use ops::{
     trust_add_key_command, trust_init_command, trust_inspect_command, trust_revoke_command,
-    trust_sign_command,
+    trust_sign_command, trust_sign_command_with_passphrase,
 };
 pub use render::{
     render_session_receipt_verification, render_trust_inspect, render_trust_sign,

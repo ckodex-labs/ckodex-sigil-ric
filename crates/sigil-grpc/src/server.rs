@@ -3,7 +3,7 @@
 
 use crate::proto::session_evidence_service_server::SessionEvidenceServiceServer;
 use crate::service::SessionEvidence;
-use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner as _};
+use sigil_core::signing::EcdsaP384Signer;
 use sigil_session::{
     Freshness, KeyValidity, RevocationStatus, TrustSnapshot, spki_key_id_for_signer,
 };
@@ -341,6 +341,20 @@ pub fn validate_startup_trust(
     trust: &TrustSnapshot,
     now_unix: u64,
 ) -> Result<(), String> {
+    let spki = spki_key_id_for_signer(signer).map_err(|e| e.to_string())?;
+    validate_startup_trust_signer(signer, &spki, trust, now_unix)
+}
+
+/// Validate startup trust snapshot for any [`sigil_core::signing::ReceiptSigner`] with a known SPKI id.
+///
+/// # Errors
+/// Returns an error string if the snapshot is not current or the signer key is invalid.
+pub fn validate_startup_trust_signer(
+    signer: &dyn sigil_core::signing::ReceiptSigner,
+    spki: &str,
+    trust: &TrustSnapshot,
+    now_unix: u64,
+) -> Result<(), String> {
     if trust.freshness(now_unix) != Freshness::Current {
         return Err(format!(
             "trust snapshot {} is not current",
@@ -359,7 +373,6 @@ pub fn validate_startup_trust(
     {
         return Err(format!("signing key {key_id} is not good and valid"));
     }
-    let spki = spki_key_id_for_signer(signer).map_err(|e| e.to_string())?;
     if trusted.spki_key_id != spki || trusted.algorithm != signer.algorithm() {
         return Err(format!("signing key {key_id} metadata mismatches snapshot"));
     }

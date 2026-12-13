@@ -7,6 +7,10 @@ rust-version.workspace = true
 license-file.workspace = true
 publish = false
 
+[features]
+default = []
+aws-lc-p384 = ["sigil-core/aws-lc-p384", "sigil-session/aws-lc-p384"]
+
 [[bin]]
 name = "sigil-session-server"
 path = "src/main.rs"
@@ -29,6 +33,7 @@ tonic-health = "0.14.9"
 tonic-prost = "0.14.9"
 tower = { version = "0.5", features = ["limit", "load-shed"] }
 x509-cert = "0.2"
+zeroize = { version = "1.8", features = ["alloc"] }
 
 [dev-dependencies]
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }

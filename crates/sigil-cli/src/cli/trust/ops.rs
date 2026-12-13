@@ -2,10 +2,11 @@ use super::args::{
     TrustAddKeyCommand, TrustInitCommand, TrustInspectCommand, TrustInspectOutcome,
     TrustRevokeCommand, TrustSignCommand, TrustSignOutcome, TrustSnapshotOutcome,
 };
-use crate::cli::helpers::{MAX_INPUT_BYTES, MAX_KEY_BYTES, read_bounded_to_string};
+use crate::cli::helpers::{
+    MAX_INPUT_BYTES, MAX_KEY_BYTES, load_p384_signer, read_bounded_to_string,
+};
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
-use sigil_core::EcdsaP384Signer;
 use sigil_core::signing::{ReceiptSigner, verifying_key_id_inline};
 use sigil_session::{
     RevocationStatus, SignedTrustSnapshot, TRUST_SNAPSHOT_PAYLOAD_TYPE, TrustError, TrustSnapshot,
@@ -104,13 +105,17 @@ pub fn trust_revoke_command(cmd: &TrustRevokeCommand) -> Result<TrustSnapshotOut
 }
 
 pub fn trust_sign_command(cmd: &TrustSignCommand) -> Result<TrustSignOutcome> {
+    trust_sign_command_with_passphrase(cmd, None)
+}
+
+pub fn trust_sign_command_with_passphrase(
+    cmd: &TrustSignCommand,
+    passphrase_file: Option<&std::path::PathBuf>,
+) -> Result<TrustSignOutcome> {
     let snapshot = load_unsigned_snapshot(&cmd.snapshot)?;
     let mut signers = Vec::with_capacity(cmd.signing_key.len());
     for key_path in &cmd.signing_key {
-        let pem = read_bounded_to_string(key_path, MAX_KEY_BYTES, "signing key")?;
-        let signer = EcdsaP384Signer::from_pkcs8_pem(&pem)
-            .map_err(|_| anyhow!("invalid PKCS#8 PEM signing key in {}", key_path.display()))?;
-        signers.push(signer);
+        signers.push(load_p384_signer(key_path, passphrase_file)?);
     }
     let signer_refs: Vec<&dyn ReceiptSigner> =
         signers.iter().map(|s| s as &dyn ReceiptSigner).collect();

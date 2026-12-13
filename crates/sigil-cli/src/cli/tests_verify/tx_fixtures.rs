@@ -5,6 +5,7 @@ pub(super) fn kg(out_private: std::path::PathBuf, out_public: std::path::PathBuf
     KeygenCommand {
         out_private,
         out_public,
+        encrypt_passphrase_file: None,
         recover_only: false,
     }
 }

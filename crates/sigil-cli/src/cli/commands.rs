@@ -20,8 +20,9 @@ pub(super) use keygen_tx::{
     keygen_pub_fence_name, open_keygen_tx_handles, persist_keygen_journal, sha256_hex,
 };
 pub use verify::{
-    AttestationVerificationOutcome, ReceiptVerificationOutcome, attest_command, load_receipt,
-    verify_attestation_command, verify_receipt_command,
+    AttestationVerificationOutcome, ReceiptVerificationOutcome, attest_command,
+    attest_command_with_passphrase, load_receipt, verify_attestation_command,
+    verify_receipt_command,
 };
 
 pub use super::delegation::*;

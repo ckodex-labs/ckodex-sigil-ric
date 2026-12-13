@@ -132,16 +132,17 @@ fn verify_receipt_before_attest(
 }
 
 pub fn attest_command(command: &AttestCommand) -> Result<sigil_core::attestation::DsseEnvelope> {
-    use crate::cli::helpers::{MAX_KEY_BYTES, read_bounded_to_string};
+    attest_command_with_passphrase(command, None)
+}
+
+pub fn attest_command_with_passphrase(
+    command: &AttestCommand,
+    passphrase_file: Option<&std::path::PathBuf>,
+) -> Result<sigil_core::attestation::DsseEnvelope> {
+    use crate::cli::helpers::load_p384_signer;
     use sigil_core::attestation::attest_representation;
 
-    let pem = read_bounded_to_string(&command.signing_key, MAX_KEY_BYTES, "signing key")?;
-    let signer = EcdsaP384Signer::from_pkcs8_pem(&pem).map_err(|_| {
-        anyhow!(
-            "invalid PKCS#8 PEM signing key in {}",
-            command.signing_key.display()
-        )
-    })?;
+    let signer = load_p384_signer(&command.signing_key, passphrase_file)?;
     let receipt = load_receipt(&command.receipt)?;
     let sig = receipt
         .signature

@@ -516,3 +516,128 @@ fn bench_small_preset_emits_environment_metadata() {
     let format_json = sigil(&["bench", "--preset", "small", "--format", "json"]);
     assert!(format_json.status.success());
 }
+
+fn build_encrypted_trust_fixture(
+    dir: &Path,
+) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf, PathBuf, String) {
+    let pass_file = dir.join("pass.txt");
+    let wrong_file = dir.join("wrong.txt");
+    std::fs::write(&pass_file, "cli-custody-passphrase\n").unwrap();
+    std::fs::write(&wrong_file, "wrong-passphrase\n").unwrap();
+    let enc_priv = dir.join("enc.pem");
+    let enc_pub = dir.join("enc.pub.pem");
+    let kg = ok_result(&sigil(&[
+        "keygen",
+        "--encrypt-passphrase-file",
+        pass_file.to_str().unwrap(),
+        "--out-private",
+        enc_priv.to_str().unwrap(),
+        "--out-public",
+        enc_pub.to_str().unwrap(),
+    ]));
+    assert!(
+        std::fs::read_to_string(&enc_priv)
+            .unwrap()
+            .contains("BEGIN ENCRYPTED PRIVATE KEY")
+    );
+    let key_id = kg["key_id"].as_str().unwrap().to_string();
+    let root = write_trust_root(dir, 1, &[(&key_id, &enc_pub)]);
+    let snap = dir.join("snap.json");
+    ok_result(&sigil(&[
+        "trust",
+        "init",
+        "--id",
+        "s1",
+        "--out",
+        snap.to_str().unwrap(),
+    ]));
+    ok_result(&sigil(&[
+        "trust",
+        "add-key",
+        "--snapshot",
+        snap.to_str().unwrap(),
+        "--key-file",
+        enc_pub.to_str().unwrap(),
+    ]));
+    (
+        pass_file,
+        wrong_file,
+        enc_priv,
+        snap,
+        dir.join("signed.json"),
+        root,
+        key_id,
+    )
+}
+
+#[test]
+fn encrypted_pkcs8_keygen_doctor_trust_sign_and_scan_flow() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (pass_file, wrong_file, enc_priv, snap, signed, root, key_id) =
+        build_encrypted_trust_fixture(dir.path());
+    assert!(
+        !sigil(&["doctor", "--signing-key", enc_priv.to_str().unwrap()])
+            .status
+            .success()
+    );
+    assert!(
+        !sigil(&[
+            "doctor",
+            "--signing-key",
+            enc_priv.to_str().unwrap(),
+            "--signing-key-passphrase-file",
+            wrong_file.to_str().unwrap(),
+        ])
+        .status
+        .success()
+    );
+    let signed_out = ok_result(&sigil(&[
+        "--signing-key-passphrase-file",
+        pass_file.to_str().unwrap(),
+        "trust",
+        "sign",
+        "--snapshot",
+        snap.to_str().unwrap(),
+        "--signing-key",
+        enc_priv.to_str().unwrap(),
+        "--out",
+        signed.to_str().unwrap(),
+    ]));
+    assert_eq!(signed_out["signatures_count"], 1);
+    assert_encrypted_doctor_and_scan(&enc_priv, &pass_file, &signed, &root, &key_id);
+}
+
+fn assert_encrypted_doctor_and_scan(
+    enc_priv: &Path,
+    pass_file: &Path,
+    signed: &Path,
+    root: &Path,
+    key_id: &str,
+) {
+    assert_eq!(
+        ok_result(&sigil(&[
+            "doctor",
+            "--signing-key",
+            enc_priv.to_str().unwrap(),
+            "--signing-key-passphrase-file",
+            pass_file.to_str().unwrap(),
+            "--trust-snapshot",
+            signed.to_str().unwrap(),
+            "--trust-root",
+            root.to_str().unwrap(),
+        ]))["healthy"],
+        true
+    );
+    let scan = sigil(&[
+        "--format",
+        "json",
+        "--signing-key",
+        enc_priv.to_str().unwrap(),
+        "--signing-key-passphrase-file",
+        pass_file.to_str().unwrap(),
+        "scan",
+        "--text",
+        "hello world",
+    ]);
+    assert_eq!(ok_result(&scan)["receipt"]["signature"]["key_id"], key_id);
+}

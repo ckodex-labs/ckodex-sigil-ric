@@ -60,8 +60,13 @@ pub fn keygen_command(command: &KeygenCommand) -> Result<KeygenOutcome> {
     recover_interrupted_keygen(&handles)?;
 
     let signer = EcdsaP384Signer::generate().map_err(|e| anyhow!("{e}"))?;
+    let passphrase = command
+        .encrypt_passphrase_file
+        .as_deref()
+        .map(crate::cli::helpers::read_passphrase_file)
+        .transpose()?;
     let journal_name = keygen_journal_name(&handles.priv_dest.dest_id, &handles.pub_dest.dest_id);
-    let journal = prepare_keygen_journal(&handles, &signer)?;
+    let journal = prepare_keygen_journal(&handles, &signer, passphrase.as_deref())?;
     commit_key_pair_with(&handles, &journal_name, &journal, |h, j| {
         crate::cli::delegation::rename_entry_at(
             &h.pub_tx_fd,
@@ -138,8 +143,17 @@ fn backup_key_pair_at(
 }
 
 #[cfg(unix)]
-fn prepare_keygen_journal(h: &KeygenTxHandles, signer: &EcdsaP384Signer) -> Result<KeygenJournal> {
-    let private_pem = signer.to_pkcs8_pem().map_err(|e| anyhow!("{e}"))?;
+fn prepare_keygen_journal(
+    h: &KeygenTxHandles,
+    signer: &EcdsaP384Signer,
+    passphrase: Option<&str>,
+) -> Result<KeygenJournal> {
+    let private_pem = match passphrase {
+        Some(pass) => signer
+            .to_encrypted_pkcs8_pem(pass)
+            .map_err(|e| anyhow!("{e}"))?,
+        None => signer.to_pkcs8_pem().map_err(|e| anyhow!("{e}"))?,
+    };
     let public_pem = signer.public_key_pem().map_err(|e| anyhow!("{e}"))?;
     let pair_tag = keygen_pair_tag(&h.priv_dest.dest_id, &h.pub_dest.dest_id);
     let out_private_name = check_os_str_dest_valid(&h.priv_dest.file_name)?;

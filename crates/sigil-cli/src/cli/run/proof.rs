@@ -38,8 +38,12 @@ pub(super) fn verify_receipt(printer: Printer, command: &VerifyReceiptCommand) -
     Ok(())
 }
 
-pub(super) fn attest(printer: Printer, command: &AttestCommand) -> Result<()> {
-    let envelope = attest_command(command)?;
+pub(super) fn attest(
+    printer: Printer,
+    command: &AttestCommand,
+    passphrase_file: Option<&std::path::PathBuf>,
+) -> Result<()> {
+    let envelope = attest_command_with_passphrase(command, passphrase_file)?;
     printer.emit(&envelope, |e| {
         human_reports::render_attest(e, printer.color)
     })
