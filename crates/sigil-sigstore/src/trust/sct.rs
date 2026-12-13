@@ -13,7 +13,7 @@
 //! `sigstore-trust-root` (`TrustedRoot::ctfe_keys_with_ids`), not from a
 //! hand-maintained key set.
 
-use crate::trust::chain::verify_cert_prehash;
+use crate::trust::ecdsa::verify_cert_prehash;
 use crate::trust::types::{TrustError, TrustRoot};
 use der::asn1::OctetString;
 use der::{Decode as _, Encode as _};

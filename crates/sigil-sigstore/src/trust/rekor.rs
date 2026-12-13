@@ -1,5 +1,5 @@
 use crate::SigstoreBundle;
-use crate::trust::chain::verify_ecdsa_spki_or_sec1;
+use crate::trust::ecdsa::verify_ecdsa_spki_or_sec1;
 use crate::trust::types::{InclusionProof, RekorEntry, TrustError};
 use base64::Engine as _;
 use sha2::{Digest as _, Sha256, Sha384};

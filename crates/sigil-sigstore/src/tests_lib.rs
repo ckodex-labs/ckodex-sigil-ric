@@ -1,8 +1,9 @@
 use crate::csr::*;
 use crate::error::*;
+use crate::rekor_upload::{ephemeral_key, key_id_for};
 use crate::signer::*;
-use p384::ecdsa::SigningKey;
-use p384::elliptic_curve::generic_array::GenericArray;
+use aws_lc_rs::encoding::AsDer as _;
+use aws_lc_rs::signature::KeyPair as _;
 use sigil_core::signing::ReceiptSigner;
 use x509_cert::request::CertReq;
 
@@ -12,14 +13,15 @@ mod tests {
 
     #[test]
     fn csr_is_well_formed_der_with_empty_subject() {
-        let signing_key =
-            SigningKey::from_bytes(GenericArray::from_slice(&[42u8; 48])).expect("valid scalar");
+        use der::Encode as _;
+
+        let signing_key = ephemeral_key().expect("valid key");
         let csr_der = build_csr(&signing_key).expect("csr");
         let parsed = CertReq::from_der(&csr_der).expect("parse back");
         // Empty subject: identity comes from the OIDC token, not the CSR.
         assert!(parsed.info.subject.0.is_empty());
         // The SPKI must carry the ephemeral public key.
-        let expected = signing_key.verifying_key().to_encoded_point(false);
+        let expected = signing_key.public_key().as_ref();
         let spki_bytes = parsed
             .info
             .public_key
@@ -27,13 +29,19 @@ mod tests {
             .as_bytes()
             .expect("octet-aligned BIT STRING");
         assert!(spki_bytes.starts_with(&[0x04]), "uncompressed SEC1 point");
-        assert_eq!(spki_bytes.len(), expected.as_bytes().len());
+        assert_eq!(spki_bytes, expected);
+
+        let info_der = parsed.info.to_der().expect("info der");
+        let spki_der = signing_key.public_key().as_der().expect("spki der");
+        let sig_bytes = parsed.signature.as_bytes().expect("sig octets");
+        crate::trust::verify_ecdsa_spki_or_sec1(spki_der.as_ref(), &info_der, sig_bytes)
+            .expect("CSR DER signature must verify");
+        assert_eq!(key_id_for(expected).len(), 16);
     }
 
     #[test]
     fn pem_csr_roundtrips_through_der() {
-        let signing_key =
-            SigningKey::from_bytes(GenericArray::from_slice(&[7u8; 48])).expect("valid scalar");
+        let signing_key = ephemeral_key().expect("valid key");
         let csr_der = build_csr(&signing_key).expect("csr");
         let pem = pem_csr(&csr_der).expect("pem");
         assert!(pem.starts_with("-----BEGIN CERTIFICATE REQUEST-----"));
@@ -51,8 +59,7 @@ mod tests {
     #[test]
     fn decode_chain_certs_accepts_pem_and_der_base64() {
         use base64::Engine as _;
-        let signing_key =
-            SigningKey::from_bytes(GenericArray::from_slice(&[9u8; 48])).expect("valid scalar");
+        let signing_key = ephemeral_key().expect("valid key");
         let cert_der = build_csr(&signing_key).expect("csr"); // DER bytes as payload
         let b64 = base64::engine::general_purpose::STANDARD.encode(&cert_der);
         // PEM form: wrap the same DER in PEM framing manually.

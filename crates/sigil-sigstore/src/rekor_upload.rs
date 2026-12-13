@@ -1,9 +1,7 @@
-use crate::bundle_ops::getrandom_fill;
 use crate::error::*;
 use crate::signer::RekorUploadReceipt;
+use aws_lc_rs::signature::{ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair};
 use base64::Engine as _;
-use p384::ecdsa::{SigningKey, VerifyingKey};
-use p384::elliptic_curve::generic_array::GenericArray;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha384};
 use sigil_core::signing::hex_digest;
@@ -81,22 +79,14 @@ fn receipt_from_response(parsed: RekorResponse) -> Result<RekorUploadReceipt, Si
     })
 }
 
-/// Ephemeral P-384 key from OS entropy; the scalar is redrawn on the
-/// astronomically unlikely out-of-range case.
-pub(crate) fn ephemeral_key() -> SigningKey {
-    loop {
-        let mut bytes = [0u8; 48];
-        getrandom_fill(&mut bytes);
-        if let Ok(key) = SigningKey::from_bytes(GenericArray::from_slice(&bytes)) {
-            return key;
-        }
-    }
+/// Ephemeral P-384 key generated via `aws-lc-rs`.
+pub(crate) fn ephemeral_key() -> Result<EcdsaKeyPair, SigstoreError> {
+    EcdsaKeyPair::generate(&ECDSA_P384_SHA384_FIXED_SIGNING).map_err(|_| SigstoreError::CsrFailed)
 }
 
-pub(crate) fn key_id_for(verifying_key: &VerifyingKey) -> String {
-    let point = verifying_key.to_encoded_point(false);
+pub(crate) fn key_id_for(uncompressed_sec1_point: &[u8]) -> String {
     let mut hasher = Sha384::new();
-    hasher.update(point.as_bytes());
+    hasher.update(uncompressed_sec1_point);
     let digest = hasher.finalize();
     hex_digest(&digest[..8])
 }

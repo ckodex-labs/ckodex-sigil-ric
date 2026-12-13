@@ -1,16 +1,12 @@
+use crate::trust::ecdsa::verify_cert_prehash;
 use crate::trust::types::{TrustError, TrustRoot};
 use const_oid::ObjectIdentifier;
 use der::asn1::Utf8StringRef;
 use der::{Decode as _, Encode as _};
-use p256::ecdsa::{
-    Signature as P256Signature, VerifyingKey as P256VerifyingKey,
-    signature::{Verifier as _, hazmat::PrehashVerifier as _},
-};
-use p384::ecdsa::{Signature as P384Signature, VerifyingKey as P384VerifyingKey};
 use sha2::{Digest as _, Sha256, Sha384};
 use x509_cert::certificate::Certificate;
 use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage};
-use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
+use x509_cert::spki::AlgorithmIdentifierOwned;
 use x509_cert::time::Time;
 
 const BASIC_CONSTRAINTS_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.19");
@@ -22,67 +18,8 @@ const FULCIO_ISSUER_V1_OID: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.1.1");
 const FULCIO_ISSUER_V2_OID: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.1.8");
-const ID_EC_PUBLIC_KEY_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
-const SECP256R1_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
-const SECP384R1_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
 const ECDSA_WITH_SHA256_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
 const ECDSA_WITH_SHA384_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.3");
-
-fn spki_point_and_curve(key_bytes: &[u8]) -> Result<(Vec<u8>, Option<ObjectIdentifier>), String> {
-    if key_bytes.first() != Some(&0x30) {
-        return Ok((key_bytes.to_vec(), None));
-    }
-    let spki =
-        SubjectPublicKeyInfoOwned::from_der(key_bytes).map_err(|e| format!("SPKI parse: {e}"))?;
-    if spki.algorithm.oid != ID_EC_PUBLIC_KEY_OID {
-        return Err(format!("unsupported SPKI algorithm {}", spki.algorithm.oid));
-    }
-    let curve_oid = spki
-        .algorithm
-        .parameters
-        .as_ref()
-        .ok_or_else(|| "SPKI EC key missing curve parameter".to_string())?
-        .decode_as::<ObjectIdentifier>()
-        .map_err(|e| format!("SPKI curve OID parse: {e}"))?;
-    let point = spki
-        .subject_public_key
-        .as_bytes()
-        .ok_or_else(|| "SPKI public key not octet-aligned".to_string())?
-        .to_vec();
-    Ok((point, Some(curve_oid)))
-}
-
-/// Verify an ECDSA P-256 or P-384 signature given either an X.509 SPKI DER key
-/// or a raw SEC1 point, supporting both ASN.1 DER and fixed-width raw signatures.
-pub(crate) fn verify_ecdsa_spki_or_sec1(
-    key_bytes: &[u8],
-    msg: &[u8],
-    sig_bytes: &[u8],
-) -> Result<(), String> {
-    let (point, curve_oid) = spki_point_and_curve(key_bytes)?;
-    match (curve_oid, point.len()) {
-        (None | Some(SECP256R1_OID), 33 | 65) => {
-            let vk = P256VerifyingKey::from_sec1_bytes(&point)
-                .map_err(|e| format!("P-256 key parse: {e}"))?;
-            let sig = P256Signature::from_der(sig_bytes)
-                .or_else(|_| P256Signature::from_slice(sig_bytes))
-                .map_err(|_| "P-256 signature parse failed".to_string())?;
-            vk.verify(msg, &sig)
-                .map_err(|e| format!("P-256 verify: {e}"))
-        }
-        (None | Some(SECP384R1_OID), 49 | 97) => {
-            let vk = P384VerifyingKey::from_sec1_bytes(&point)
-                .map_err(|e| format!("P-384 key parse: {e}"))?;
-            let sig = P384Signature::from_der(sig_bytes)
-                .or_else(|_| P384Signature::from_slice(sig_bytes))
-                .map_err(|_| "P-384 signature parse failed".to_string())?;
-            vk.verify(msg, &sig)
-                .map_err(|e| format!("P-384 verify: {e}"))
-        }
-        (Some(oid), len) => Err(format!("SPKI curve {oid} mismatches point length {len}")),
-        (None, other) => Err(format!("unsupported ECDSA point length: {other}")),
-    }
-}
 
 fn parse_certs(ders: &[Vec<u8>], label: &str) -> Result<Vec<Certificate>, TrustError> {
     ders.iter()
@@ -342,33 +279,6 @@ fn cert_signature_digest(
         "unsupported certificate signature algorithm {}",
         alg.oid
     )))
-}
-
-pub(crate) fn verify_cert_prehash(
-    spki_der: &[u8],
-    digest: &[u8],
-    sig_der: &[u8],
-) -> Result<(), String> {
-    let (point, curve_oid) = spki_point_and_curve(spki_der)?;
-    match (curve_oid, point.len()) {
-        (Some(SECP256R1_OID), 33 | 65) => {
-            let vk = P256VerifyingKey::from_sec1_bytes(&point)
-                .map_err(|e| format!("P-256 key parse: {e}"))?;
-            let sig =
-                P256Signature::from_der(sig_der).map_err(|e| format!("P-256 DER sig: {e}"))?;
-            vk.verify_prehash(digest, &sig)
-                .map_err(|e| format!("P-256 verify: {e}"))
-        }
-        (Some(SECP384R1_OID), 49 | 97) => {
-            let vk = P384VerifyingKey::from_sec1_bytes(&point)
-                .map_err(|e| format!("P-384 key parse: {e}"))?;
-            let sig =
-                P384Signature::from_der(sig_der).map_err(|e| format!("P-384 DER sig: {e}"))?;
-            vk.verify_prehash(digest, &sig)
-                .map_err(|e| format!("P-384 verify: {e}"))
-        }
-        (oid, len) => Err(format!("unsupported issuer SPKI {oid:?} ({len} bytes)")),
-    }
 }
 
 /// Verify that `cert` is signed by `issuer`'s public key using the declared

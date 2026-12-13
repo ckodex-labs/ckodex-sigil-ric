@@ -1,11 +1,12 @@
 mod chain;
+mod ecdsa;
 mod fetch;
 mod rekor;
 mod sct;
 mod types;
 mod verify;
 
-pub(crate) use chain::verify_ecdsa_spki_or_sec1;
+pub(crate) use ecdsa::verify_ecdsa_spki_or_sec1;
 pub use fetch::fetch_trust_bundle;
 pub use types::{FulcioAuthority, InclusionProof, RekorEntry, TrustError, TrustRoot};
 pub use verify::{

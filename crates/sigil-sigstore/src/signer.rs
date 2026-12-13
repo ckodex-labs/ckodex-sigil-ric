@@ -1,13 +1,14 @@
 use crate::csr::*;
 use crate::error::*;
 use crate::rekor_upload::*;
-use p384::ecdsa::{Signature, SigningKey, signature::Signer as _};
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _};
 use serde::{Deserialize, Serialize};
 use sigil_core::signing::ReceiptSigner;
 use std::sync::Mutex;
 
 pub struct SigstoreKeylessSigner {
-    signing_key: SigningKey,
+    signing_key: EcdsaKeyPair,
     key_id: String,
     /// DER-encoded leaf certificate followed by the chain, as returned by
     /// Fulcio (exposed via `ReceiptSigner::certificate_chain`).
@@ -45,8 +46,11 @@ impl ReceiptSigner for SigstoreKeylessSigner {
     }
 
     fn sign(&self, message: &[u8]) -> Vec<u8> {
-        let signature: Signature = self.signing_key.sign(message);
-        signature.to_bytes().to_vec()
+        self.signing_key
+            .sign(&SystemRandom::new(), message)
+            .expect("aws-lc-rs ECDSA P-384 signing failed")
+            .as_ref()
+            .to_vec()
     }
 
     fn certificate_chain(&self) -> Option<Vec<u8>> {
@@ -71,11 +75,11 @@ impl SigstoreKeylessSigner {
         upload_to_rekor: bool,
     ) -> Result<Self, SigstoreError> {
         let oidc_token = source.resolve()?;
-        let signing_key = ephemeral_key();
+        let signing_key = ephemeral_key()?;
 
         let csr = build_csr(&signing_key)?;
         let chain = fulcio_exchange(fulcio_url, &oidc_token, &csr)?;
-        let key_id = key_id_for(signing_key.verifying_key());
+        let key_id = key_id_for(signing_key.public_key().as_ref());
 
         let signer = Self {
             signing_key,

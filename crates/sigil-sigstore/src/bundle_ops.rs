@@ -149,7 +149,3 @@ pub fn verify_bundle(bundle: &SigstoreBundle, message: &[u8]) -> Result<(), Sign
         }
     })
 }
-
-pub(crate) fn getrandom_fill(bytes: &mut [u8]) {
-    getrandom::getrandom(bytes).expect("OS entropy unavailable");
-}

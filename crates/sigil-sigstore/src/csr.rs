@@ -1,19 +1,45 @@
 use crate::error::*;
+use aws_lc_rs::encoding::AsDer;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _};
 use base64::Engine as _;
-use p384::ecdsa::{Signature, SigningKey, signature::Signer as _};
 use serde::{Deserialize, Serialize};
 use x509_cert::attr::Attributes;
 use x509_cert::name::RdnSequence;
 use x509_cert::request::{CertReq, CertReqInfo};
 use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
 
-pub(crate) fn build_csr(signing_key: &SigningKey) -> Result<Vec<u8>, SigstoreError> {
-    use der::Encode;
-    use der::asn1::BitString;
+#[derive(der::Sequence)]
+struct EcdsaSigValue<'a> {
+    r: der::asn1::UintRef<'a>,
+    s: der::asn1::UintRef<'a>,
+}
 
-    let public_key = p384::PublicKey::from(signing_key.verifying_key());
-    let spki =
-        SubjectPublicKeyInfoOwned::from_key(public_key).map_err(|_| SigstoreError::CsrFailed)?;
+fn encode_fixed_p384_sig_to_der(fixed: &[u8]) -> Result<Vec<u8>, SigstoreError> {
+    use der::Encode as _;
+    use der::asn1::UintRef;
+
+    if fixed.len() != 96 {
+        return Err(SigstoreError::CsrFailed);
+    }
+    let (r_bytes, s_bytes) = fixed.split_at(48);
+    let sig = EcdsaSigValue {
+        r: UintRef::new(r_bytes).map_err(|_| SigstoreError::CsrFailed)?,
+        s: UintRef::new(s_bytes).map_err(|_| SigstoreError::CsrFailed)?,
+    };
+    sig.to_der().map_err(|_| SigstoreError::CsrFailed)
+}
+
+pub(crate) fn build_csr(signing_key: &EcdsaKeyPair) -> Result<Vec<u8>, SigstoreError> {
+    use der::asn1::BitString;
+    use der::{Decode as _, Encode as _};
+
+    let spki_der = signing_key
+        .public_key()
+        .as_der()
+        .map_err(|_| SigstoreError::CsrFailed)?;
+    let spki = SubjectPublicKeyInfoOwned::from_der(spki_der.as_ref())
+        .map_err(|_| SigstoreError::CsrFailed)?;
     let info = CertReqInfo {
         version: x509_cert::request::Version::V1,
         subject: RdnSequence::default(),
@@ -22,7 +48,10 @@ pub(crate) fn build_csr(signing_key: &SigningKey) -> Result<Vec<u8>, SigstoreErr
     };
     let info_der = info.to_der().map_err(|_| SigstoreError::CsrFailed)?;
 
-    let signature: Signature = signing_key.sign(&info_der);
+    let fixed_sig = signing_key
+        .sign(&SystemRandom::new(), &info_der)
+        .map_err(|_| SigstoreError::CsrFailed)?;
+    let der_sig = encode_fixed_p384_sig_to_der(fixed_sig.as_ref())?;
     let algorithm = AlgorithmIdentifierOwned {
         oid: const_oid::db::rfc5912::ECDSA_WITH_SHA_384,
         parameters: None,
@@ -30,8 +59,7 @@ pub(crate) fn build_csr(signing_key: &SigningKey) -> Result<Vec<u8>, SigstoreErr
     let cert_req = CertReq {
         info,
         algorithm,
-        signature: BitString::new(0, signature.to_bytes().to_vec())
-            .map_err(|_| SigstoreError::CsrFailed)?,
+        signature: BitString::new(0, der_sig).map_err(|_| SigstoreError::CsrFailed)?,
     };
     cert_req.to_der().map_err(|_| SigstoreError::CsrFailed)
 }
@@ -39,8 +67,8 @@ pub(crate) fn build_csr(signing_key: &SigningKey) -> Result<Vec<u8>, SigstoreErr
 /// Wrap a DER PKCS#10 CSR in PEM framing (Fulcio v2 expects PEM-encoded
 /// CSRs in the `certificateSigningRequest` bytes field).
 pub(crate) fn pem_csr(csr_der: &[u8]) -> Result<String, SigstoreError> {
+    use der::pem::LineEnding;
     use der::{Decode, EncodePem};
-    use p384::pkcs8::LineEnding;
     use x509_cert::request::CertReq;
     let cert_req = CertReq::from_der(csr_der).map_err(|_| SigstoreError::CsrFailed)?;
     cert_req
@@ -148,4 +176,25 @@ pub(crate) fn decode_chain_certs(certificates: &[String]) -> Result<Vec<u8>, Sig
         }
     }
     Ok(der)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use der::Decode as _;
+
+    #[test]
+    fn encode_fixed_p384_sig_handles_leading_zero_and_msb_set() {
+        let mut raw = [0x11u8; 96];
+        raw[0] = 0x00;
+        raw[1] = 0x80; // MSB set after stripping leading zero -> requires 0x00 pad in DER INTEGER
+        raw[48] = 0x00;
+        raw[49] = 0x00;
+        raw[50] = 0x42; // MSB clear -> no pad byte after stripping leading zeros
+        let der = encode_fixed_p384_sig_to_der(&raw).expect("encode der");
+        let decoded = EcdsaSigValue::from_der(&der).expect("canonical der");
+        assert_eq!(decoded.r.as_bytes(), &raw[1..48]);
+        assert_eq!(decoded.s.as_bytes(), &raw[50..96]);
+        assert!(encode_fixed_p384_sig_to_der(&[0u8; 95]).is_err());
+    }
 }
