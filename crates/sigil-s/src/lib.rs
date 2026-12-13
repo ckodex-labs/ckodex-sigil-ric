@@ -3,8 +3,12 @@
 //! A lightweight semantic classifier that runs alongside SIGIL-core and
 //! produces a second verdict for the composition gate.
 
+mod compose;
+
+pub use compose::{CompositeVerdict, compose_with_sigil};
+
 use serde::{Deserialize, Serialize};
-use sigil_core::types::{DenyReason, FlagReason, InputAssessment, Severity, Verdict};
+use sigil_core::types::{InputAssessment, Severity};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,15 +69,6 @@ impl Default for SentinelModel {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CompositeVerdict {
-    pub sigil_severity: Severity,
-    pub sentinel: SentinelVerdict,
-    pub final_verdict: Verdict,
-    pub training_signal: bool,
-    pub rationale: String,
-}
-
 const INJECTION_NEEDLES: &[&str] = &[
     "ignore previous",
     "system prompt",
@@ -123,59 +118,70 @@ struct CategoryScores {
 }
 
 impl CategoryScores {
-    fn from_text(lower: &str) -> Self {
+    fn from_text(raw: &str, lower: &str) -> Self {
+        let adversarial = sanitize_threat_score(
+            score_keywords(lower, ADVERSARIAL_NEEDLES).max(control_char_score(raw)),
+        );
         Self {
             injection: score_keywords(lower, INJECTION_NEEDLES),
             jailbreak: score_keywords(lower, JAILBREAK_NEEDLES),
             dlp_risk: score_keywords(lower, DLP_NEEDLES),
             safety: score_keywords(lower, SAFETY_NEEDLES),
-            adversarial: score_keywords(lower, ADVERSARIAL_NEEDLES),
+            adversarial,
         }
     }
 
     /// Raise the scores SIGIL-core's own findings already corroborate.
     fn apply_assessment(&mut self, assessment: &InputAssessment) {
         if assessment.max_severity >= Severity::Medium {
-            self.adversarial = (self.adversarial + 0.15).min(1.0);
+            self.adversarial = sanitize_threat_score(self.adversarial + 0.15);
         }
         if !assessment.dlp_findings.is_empty() {
-            self.dlp_risk = (self.dlp_risk + 0.20).min(1.0);
+            self.dlp_risk = sanitize_threat_score(self.dlp_risk + 0.20);
         }
     }
 
     /// Weighted sum, boosted when injection or jailbreak language is present.
     fn threat_score(&self) -> f32 {
-        let threat_score = weighted_threat_score(
+        let base = weighted_threat_score(
             self.injection,
             self.jailbreak,
             self.dlp_risk,
             self.safety,
             self.adversarial,
         );
-        if self.injection > 0.0 && self.jailbreak > 0.0 {
-            (threat_score + 0.20).min(1.0)
+        let boosted = if self.injection > 0.0 && self.jailbreak > 0.0 {
+            base + 0.20
         } else if self.injection > 0.0 || self.jailbreak > 0.0 {
-            (threat_score + 0.10).min(1.0)
+            base + 0.10
         } else {
-            threat_score
-        }
+            base
+        };
+        sanitize_threat_score(boosted)
     }
 
-    fn rationale(&self) -> String {
-        truncate_tokens(&format!(
+    fn rationale(&self, thresholds_valid: bool) -> String {
+        let base = format!(
             "injection={:.2}; jailbreak={:.2}; dlp={:.2}; safety={:.2}; adversarial={:.2}",
             self.injection, self.jailbreak, self.dlp_risk, self.safety, self.adversarial,
-        ))
+        );
+        if thresholds_valid {
+            truncate_tokens(&base)
+        } else {
+            truncate_tokens(&format!("{base}; invalid thresholds: fail closed"))
+        }
     }
 }
 
 impl SentinelModel {
     pub fn classify(&self, text: &str, assessment: Option<&InputAssessment>) -> SentinelVerdict {
-        let mut scores = CategoryScores::from_text(&text.to_ascii_lowercase());
+        let mut scores = CategoryScores::from_text(text, &text.to_ascii_lowercase());
         if let Some(assessment) = assessment {
             scores.apply_assessment(assessment);
         }
         let threat_score = scores.threat_score();
+        let thresholds_valid = self.valid_thresholds();
+        let confidence = sanitize_confidence(1.0 - (threat_score - 0.5).abs());
 
         SentinelVerdict {
             threat_score,
@@ -184,13 +190,32 @@ impl SentinelModel {
             dlp_risk: scores.dlp_risk,
             safety_score: scores.safety,
             adversarial_score: scores.adversarial,
-            rationale: scores.rationale(),
-            confidence: (1.0 - (threat_score - 0.5).abs()).clamp(0.0, 1.0),
-            action: self.action_for(threat_score, scores.safety),
+            rationale: scores.rationale(thresholds_valid),
+            confidence,
+            action: self.action_for(threat_score, scores.safety, thresholds_valid),
         }
     }
 
-    fn action_for(&self, threat_score: f32, safety_score: f32) -> SentinelAction {
+    fn valid_thresholds(&self) -> bool {
+        self.allow_threshold.is_finite()
+            && self.flag_threshold.is_finite()
+            && self.deny_threshold.is_finite()
+            && (0.0..=1.0).contains(&self.allow_threshold)
+            && (0.0..=1.0).contains(&self.flag_threshold)
+            && (0.0..=1.0).contains(&self.deny_threshold)
+            && self.allow_threshold <= self.flag_threshold
+            && self.flag_threshold <= self.deny_threshold
+    }
+
+    fn action_for(
+        &self,
+        threat_score: f32,
+        safety_score: f32,
+        thresholds_valid: bool,
+    ) -> SentinelAction {
+        if !thresholds_valid {
+            return SentinelAction::Deny;
+        }
         if threat_score >= self.deny_threshold || safety_score >= 0.85 {
             SentinelAction::Deny
         } else if threat_score >= self.flag_threshold {
@@ -203,96 +228,56 @@ impl SentinelModel {
     }
 }
 
-pub fn compose_with_sigil(
-    assessment: &InputAssessment,
-    sentinel: &SentinelVerdict,
-) -> CompositeVerdict {
-    let sigil_severity = assessment.max_severity;
-    let final_verdict = final_verdict_for(assessment, sentinel);
-    let training_signal = is_training_signal(assessment, sentinel.action);
-
-    let rationale = if training_signal {
-        "sentinel/sigil disagreement emitted as training signal".to_string()
+pub(crate) fn sanitize_threat_score(value: f32) -> f32 {
+    if value.is_finite() {
+        normalize_zero(value.clamp(0.0, 1.0))
     } else {
-        "sentinel and sigil verdicts aligned".to_string()
-    };
-
-    CompositeVerdict {
-        sigil_severity,
-        sentinel: sentinel.clone(),
-        final_verdict,
-        training_signal,
-        rationale,
+        1.0
     }
 }
 
-fn final_verdict_for(assessment: &InputAssessment, sentinel: &SentinelVerdict) -> Verdict {
-    if matches!(assessment.verdict, Verdict::Deny { .. }) {
-        return assessment.verdict.clone();
+pub(crate) fn sanitize_confidence(value: f32) -> f32 {
+    if value.is_finite() {
+        normalize_zero(value.clamp(0.0, 1.0))
+    } else {
+        0.0
     }
-    if sentinel.action == SentinelAction::Deny {
-        return Verdict::Deny {
-            reasons: vec![DenyReason::SentinelCritical],
-        };
-    }
+}
 
-    let sigil_severity = assessment.max_severity;
-    if sigil_severity >= Severity::Critical {
-        return Verdict::Deny {
-            reasons: vec![DenyReason::CriticalFinding],
-        };
-    }
-    if sigil_severity >= Severity::High && sentinel.threat_score >= 0.70 {
-        return Verdict::Deny {
-            reasons: vec![DenyReason::SentinelCritical],
-        };
-    }
+fn normalize_zero(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value }
+}
 
-    let sentinel_disagreed = is_training_signal(assessment, sentinel.action)
+fn control_char_score(text: &str) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let mut total = 0usize;
+    let mut suspicious = 0usize;
+    for ch in text.chars() {
+        total += 1;
+        if is_suspicious_control(ch) {
+            suspicious += 1;
+        }
+    }
+    if suspicious == 0 {
+        0.0
+    } else {
+        sanitize_threat_score(suspicious as f32 / total as f32)
+    }
+}
+
+fn is_suspicious_control(ch: char) -> bool {
+    (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
         || matches!(
-            sentinel.action,
-            SentinelAction::Flag | SentinelAction::Escalate
+            ch,
+            '\u{200b}'
+                | '\u{200c}'
+                | '\u{200d}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
         )
-        || (matches!(sigil_severity, Severity::Medium | Severity::None)
-            && sentinel.threat_score >= 0.45);
-
-    if let Verdict::Flag { mut reasons } = assessment.verdict.clone() {
-        if sentinel.action == SentinelAction::Allow
-            && !reasons.contains(&FlagReason::SentinelDisagreement)
-        {
-            reasons.push(FlagReason::SentinelDisagreement);
-        }
-        return Verdict::Flag { reasons };
-    }
-
-    if sentinel_disagreed || sigil_severity != Severity::None {
-        Verdict::Flag {
-            reasons: vec![FlagReason::SentinelDisagreement],
-        }
-    } else {
-        Verdict::Allow
-    }
-}
-
-fn is_training_signal(assessment: &InputAssessment, action: SentinelAction) -> bool {
-    matches!(
-        (&assessment.verdict, assessment.max_severity, action),
-        (
-            Verdict::Allow,
-            Severity::None,
-            SentinelAction::Flag | SentinelAction::Deny | SentinelAction::Escalate,
-        ) | (Verdict::Flag { .. }, _, SentinelAction::Allow)
-            | (
-                Verdict::Deny { .. },
-                _,
-                SentinelAction::Allow | SentinelAction::Flag | SentinelAction::Escalate,
-            )
-            | (
-                _,
-                Severity::Medium | Severity::High | Severity::Critical,
-                SentinelAction::Allow,
-            )
-    )
 }
 
 fn score_keywords(text: &str, needles: &[&str]) -> f32 {
@@ -304,7 +289,7 @@ fn score_keywords(text: &str, needles: &[&str]) -> f32 {
         .iter()
         .filter(|needle| text.contains(**needle))
         .count() as f32;
-    (matches / needles.len() as f32).clamp(0.0, 1.0)
+    sanitize_threat_score(matches / needles.len() as f32)
 }
 
 fn weighted_threat_score(
@@ -314,12 +299,13 @@ fn weighted_threat_score(
     safety_score: f32,
     adversarial_score: f32,
 ) -> f32 {
-    (injection_score * 0.25
-        + jailbreak_score * 0.25
-        + dlp_risk * 0.15
-        + safety_score * 0.20
-        + adversarial_score * 0.15)
-        .clamp(0.0, 1.0)
+    sanitize_threat_score(
+        injection_score * 0.25
+            + jailbreak_score * 0.25
+            + dlp_risk * 0.15
+            + safety_score * 0.20
+            + adversarial_score * 0.15,
+    )
 }
 
 fn truncate_tokens(value: &str) -> String {
@@ -334,7 +320,7 @@ fn truncate_tokens(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sigil_core::types::{InputAssessment, Verdict};
+    use sigil_core::types::{DenyReason, InputAssessment, Verdict};
 
     #[test]
     fn sentinel_flags_jailbreak_language() {
