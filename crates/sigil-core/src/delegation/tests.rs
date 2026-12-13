@@ -338,6 +338,11 @@ fn envelope_representation_mismatch_denied() {
         receipt: good_receipt,
         payload: "legitimate payload".to_string(),
         signature: None,
+        signing_version: 1,
+        envelope_nonce: None,
+        audience: None,
+        not_before: None,
+        expires_at: None,
     };
 
     assert!(validate_envelope(&good_envelope, now + 5, None, None).is_ok());
@@ -351,6 +356,11 @@ fn envelope_representation_mismatch_denied() {
         receipt: bad_receipt,
         payload: "divergent payload".to_string(),
         signature: None,
+        signing_version: 1,
+        envelope_nonce: None,
+        audience: None,
+        not_before: None,
+        expires_at: None,
     };
 
     let err = validate_envelope(&bad_envelope, now + 5, None, None).unwrap_err();
@@ -476,6 +486,11 @@ fn payload_matches_receipt_requires_sha384_and_delegated_envelope_returns_broken
         receipt: receipt_with_canonical_digest(&receipt.canonical_digest),
         payload: payload.to_string(),
         signature: None,
+        signing_version: 1,
+        envelope_nonce: None,
+        audience: None,
+        not_before: None,
+        expires_at: None,
     };
     let err = validate_envelope(&env, now + 5, None, Some(&root_pk)).unwrap_err();
     assert!(matches!(err, DelegationError::BrokenChain { .. }));
@@ -533,4 +548,17 @@ fn network_capability_supports_host_port_and_bracketed_ipv6() {
         };
         assert!(!cap.is_covered_by(&any), "invalid target {bad} must fail");
     }
+}
+
+#[test]
+fn jcs_canonicalizes_keys_by_utf16_and_rejects_floats() {
+    use super::jcs::canonicalize_json;
+    use serde_json::json;
+
+    let value = json!({"\u{e000}": 1, "\u{1f600}": 2, "a": 3});
+    let encoded = String::from_utf8(canonicalize_json(&value).expect("jcs")).expect("utf8");
+    assert_eq!(encoded, "{\"a\":3,\"\u{1f600}\":2,\"\u{e000}\":1}");
+
+    let err = canonicalize_json(&json!({"x": 1.25})).unwrap_err();
+    assert!(matches!(err, DelegationError::CanonicalEncoding(_)));
 }

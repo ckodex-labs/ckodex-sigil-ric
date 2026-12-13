@@ -4,10 +4,12 @@
 //! and representation integrity envelopes across autonomous agent boundaries.
 
 use sigil_core::delegation::{
-    AgentEnvelope, AuthorityCeiling, Capability, CapabilityLease, DelegationError,
-    DelegationRequest, RevocationRegistry, RootLeaseParams, canonical_digest_for_payload,
-    create_root_lease, delegate, validate_chain, validate_chain_with_keys, validate_envelope,
-    validate_envelope_in_chain, validate_lease,
+    AgentEnvelope, AuthorityCeiling, Capability, CapabilityLease, DEFAULT_REPLAY_CACHE_CAPACITY,
+    DelegationError, DelegationRequest, ENVELOPE_SIGNING_DOMAIN_V2, LEASE_SIGNING_DOMAIN_V2,
+    ReplayCache, RevocationRegistry, RootLeaseParams, RuleOfTwoLeg, canonical_digest_for_payload,
+    create_envelope_v2, create_root_lease, create_root_lease_v2, delegate, delegate_v2,
+    evaluate_rule_of_two, validate_chain, validate_chain_with_keys, validate_envelope,
+    validate_envelope_in_chain, validate_envelope_with_replay, validate_lease,
 };
 use sigil_core::policy::Policy;
 use sigil_core::signing::{EcdsaP384Signer, ReceiptSignature, ReceiptSigner};
@@ -77,6 +79,26 @@ fn receipt_with(canonical_digest: &str, token_count: usize) -> RepresentationRec
         vocab: "cl100k_base".to_string(),
         token_count,
         signature: None,
+    }
+}
+
+fn v1_envelope(
+    envelope_id: &str,
+    lease: CapabilityLease,
+    receipt: RepresentationReceipt,
+    payload: &str,
+) -> AgentEnvelope {
+    AgentEnvelope {
+        envelope_id: envelope_id.to_string(),
+        lease,
+        receipt,
+        payload: payload.to_string(),
+        signature: None,
+        signing_version: 1,
+        envelope_nonce: None,
+        audience: None,
+        not_before: None,
+        expires_at: None,
     }
 }
 
@@ -350,6 +372,11 @@ fn cv_ric_013_representation_binding_divergence_denied() {
         receipt: matching_receipt,
         payload: "legitimate task instructions".to_string(),
         signature: None,
+        signing_version: 1,
+        envelope_nonce: None,
+        audience: None,
+        not_before: None,
+        expires_at: None,
     };
 
     assert!(
@@ -365,6 +392,11 @@ fn cv_ric_013_representation_binding_divergence_denied() {
         receipt: tampered_receipt,
         payload: "unauthorized altered instructions".to_string(),
         signature: None,
+        signing_version: 1,
+        envelope_nonce: None,
+        audience: None,
+        not_before: None,
+        expires_at: None,
     };
 
     let result = validate_envelope(&tampered_envelope, now + 1, None, None);
@@ -463,13 +495,7 @@ fn sec_audit_crit_01_payload_malleability_rejected() {
         Some(&signer),
     );
 
-    let mut envelope = AgentEnvelope {
-        envelope_id: "env_audit_crit01".to_string(),
-        lease: root,
-        receipt,
-        payload: "clean task instruction".to_string(),
-        signature: None,
-    };
+    let mut envelope = v1_envelope("env_audit_crit01", root, receipt, "clean task instruction");
 
     let msg = envelope.canonical_message();
     let sig_bytes = signer.sign(msg.as_bytes());
@@ -532,6 +558,11 @@ fn sec_audit_crit_02_unsigned_envelope_rejected() {
         receipt,
         payload: "instruction".to_string(),
         signature: None,
+        signing_version: 1,
+        envelope_nonce: None,
+        audience: None,
+        not_before: None,
+        expires_at: None,
     };
 
     let result = validate_envelope(&unsigned_envelope, now + 1, None, Some(&pubkey_hex));
@@ -698,6 +729,7 @@ fn sec_audit_high_05_delegator_continuity_enforced() {
         expires_at: now + 1800,
         revocation_epoch: 1,
         signature: None,
+        signing_version: 1,
     };
 
     let chain = vec![root, fabricated_child];
@@ -761,6 +793,11 @@ fn per_hop_keys_envelope_chain_and_capability_escape_guards() {
         receipt: receipt.clone(),
         payload: "admitted prompt".to_string(),
         signature: None,
+        signing_version: 1,
+        envelope_nonce: None,
+        audience: None,
+        not_before: None,
+        expires_at: None,
     };
     let sig_bytes = env_signer.sign(envelope.canonical_message().as_bytes());
     envelope.signature = Some(ReceiptSignature {
@@ -1005,6 +1042,11 @@ fn strip_invisible_receipt_validates_in_envelope() {
         receipt,
         payload: payload.to_string(),
         signature: None,
+        signing_version: 1,
+        envelope_nonce: None,
+        audience: None,
+        not_before: None,
+        expires_at: None,
     };
     let sig = signer.sign(env.canonical_message().as_bytes());
     env.signature = Some(ReceiptSignature {
@@ -1145,13 +1187,7 @@ fn standalone_validate_envelope_rejects_delegated_lease_when_keyed() {
         Some(&signer),
     )
     .unwrap();
-    let mut env = AgentEnvelope {
-        envelope_id: "env_delegated".to_string(),
-        lease: child,
-        receipt,
-        payload: "admitted prompt".to_string(),
-        signature: None,
-    };
+    let mut env = v1_envelope("env_delegated", child, receipt, "admitted prompt");
     let sig = signer.sign(env.canonical_message().as_bytes());
     env.signature = Some(ReceiptSignature {
         algorithm: signer.algorithm(),
@@ -1162,4 +1198,400 @@ fn standalone_validate_envelope_rejects_delegated_lease_when_keyed() {
         validate_envelope(&env, now + 10, None, Some(&pk)),
         Err(DelegationError::BrokenChain { .. })
     ));
+}
+
+fn scan_with_signer(signer: &EcdsaP384Signer, payload: &str) -> RepresentationReceipt {
+    let sigil = Sigil::new(Vocab::tiktoken("cl100k_base"), Policy::default())
+        .expect("sigil")
+        .with_receipt_signer(Arc::new(signer.clone()));
+    sigil.scan_text(payload).expect("scan").receipt
+}
+
+fn root_params_for(
+    digest: &str,
+    caps: BTreeSet<Capability>,
+    ceiling: AuthorityCeiling,
+    now: u64,
+) -> RootLeaseParams {
+    RootLeaseParams {
+        principal: "agent://root".to_string(),
+        delegatee: "agent://worker".to_string(),
+        capabilities: caps,
+        authority_ceiling: ceiling,
+        representation_digest: digest.to_string(),
+        max_depth: 3,
+        validity_seconds: 3600,
+        issued_at: now,
+        revocation_epoch: 1,
+    }
+}
+
+#[test]
+fn v1_legacy_json_deserializes_and_verifies_without_v2_fields() {
+    let now = 1_000_000;
+    let signer = test_signer();
+    let pk = signer.verification_key_hex();
+    let receipt = scan_with_signer(&signer, "legacy payload");
+    let root = make_root(
+        "agent://root",
+        "agent://worker",
+        BTreeSet::new(),
+        AuthorityCeiling::Act,
+        &receipt.canonical_digest,
+        2,
+        3600,
+        now,
+        1,
+        Some(&signer),
+    );
+    let mut env = AgentEnvelope {
+        envelope_id: "env_v1_legacy".to_string(),
+        lease: root,
+        receipt,
+        payload: "legacy payload".to_string(),
+        signature: None,
+        signing_version: 1,
+        envelope_nonce: None,
+        audience: None,
+        not_before: None,
+        expires_at: None,
+    };
+    let sig = signer.sign(env.canonical_message().as_bytes());
+    env.signature = Some(ReceiptSignature {
+        algorithm: signer.algorithm(),
+        key_id: signer.key_id(),
+        signature: sigil_core::signing::hex_digest(&sig),
+    });
+
+    // Strip v2 fields to simulate pre-Wave-3.2 serialized JSON on the wire.
+    let mut val = serde_json::to_value(&env).unwrap();
+    val.as_object_mut().unwrap().remove("signing_version");
+    val["lease"]
+        .as_object_mut()
+        .unwrap()
+        .remove("signing_version");
+    let decoded: AgentEnvelope = serde_json::from_value(val).unwrap();
+    assert_eq!(decoded.signing_version, 1);
+    assert_eq!(decoded.lease.signing_version, 1);
+    assert!(decoded.envelope_nonce.is_none());
+    assert!(validate_envelope(&decoded, now + 5, None, Some(&pk)).is_ok());
+}
+
+#[test]
+fn v2_canonical_jcs_signing_and_tamper_detection() {
+    let now = 1_000_000;
+    let signer = test_signer();
+    let pk = signer.verification_key_hex();
+    let receipt = scan_with_signer(&signer, "v2 payload");
+    let caps = BTreeSet::from([
+        Capability::Read {
+            path: "src/*".into(),
+        },
+        Capability::Tool {
+            name: "mcp:search".into(),
+        },
+    ]);
+    let root = create_root_lease_v2(
+        root_params_for(
+            &receipt.canonical_digest,
+            caps.clone(),
+            AuthorityCeiling::Act,
+            now,
+        ),
+        Some(&signer),
+    )
+    .expect("v2 root");
+    assert_eq!(root.signing_version, 2);
+    let lease_msg = String::from_utf8(root.canonical_message_v2().unwrap()).unwrap();
+    assert!(lease_msg.starts_with(&format!("{LEASE_SIGNING_DOMAIN_V2}\n{{")));
+    assert!(!lease_msg.contains("Act")); // snake_case serde, never Debug formatting
+
+    let env = create_envelope_v2(
+        "env_v2",
+        root.clone(),
+        receipt,
+        "v2 payload",
+        Some("nonce-1".into()),
+        Some("agent://worker".into()),
+        Some(now),
+        Some(now + 600),
+        Some(&signer),
+    )
+    .expect("v2 env");
+    let env_msg = String::from_utf8(env.canonical_message_v2().unwrap()).unwrap();
+    assert!(env_msg.starts_with(&format!("{ENVELOPE_SIGNING_DOMAIN_V2}\n{{")));
+    assert!(validate_envelope(&env, now + 10, None, Some(&pk)).is_ok());
+
+    let mut bad_aud = env.clone();
+    bad_aud.audience = Some("agent://attacker".into());
+    assert!(matches!(
+        validate_envelope(&bad_aud, now + 10, None, Some(&pk)),
+        Err(DelegationError::Signature(_))
+    ));
+
+    let mut bad_ver = env.clone();
+    bad_ver.signing_version = 3;
+    assert!(matches!(
+        validate_envelope(&bad_ver, now + 10, None, None),
+        Err(DelegationError::UnsupportedSigningVersion { version: 3 })
+    ));
+
+    let mut bad_lease_ver = root;
+    bad_lease_ver.signing_version = 99;
+    assert!(matches!(
+        validate_lease(&bad_lease_ver, now + 10, None, None),
+        Err(DelegationError::UnsupportedSigningVersion { version: 99 })
+    ));
+}
+
+#[test]
+fn v2_delegated_chain_validates_in_chain() {
+    let now = 1_000_000;
+    let root_signer = EcdsaP384Signer::from_private_key_bytes(&[11u8; 48]).unwrap();
+    let hop_signer = EcdsaP384Signer::from_private_key_bytes(&[12u8; 48]).unwrap();
+    let rec_signer = test_signer();
+    let receipt = scan_with_signer(&rec_signer, "chained v2");
+    let caps = BTreeSet::from([Capability::Read {
+        path: "crates/*".into(),
+    }]);
+    let root = create_root_lease_v2(
+        root_params_for(
+            &receipt.canonical_digest,
+            caps.clone(),
+            AuthorityCeiling::Act,
+            now,
+        ),
+        Some(&root_signer),
+    )
+    .unwrap();
+    let child = delegate_v2(
+        &root,
+        &act_request("agent://leaf", &caps, &receipt.canonical_digest, 600),
+        now + 5,
+        1,
+        Some(&hop_signer),
+    )
+    .unwrap();
+    let env = create_envelope_v2(
+        "env_v2_chain",
+        child.clone(),
+        receipt,
+        "chained v2",
+        Some("nonce-chain-1".into()),
+        Some("agent://leaf".into()),
+        Some(now),
+        Some(now + 600),
+        Some(&hop_signer),
+    )
+    .unwrap();
+    let rpk = root_signer.verification_key_hex();
+    let hpk = hop_signer.verification_key_hex();
+    let recpk = rec_signer.verification_key_hex();
+    assert!(
+        validate_envelope_in_chain(
+            &env,
+            &[root, child],
+            now + 10,
+            None,
+            &recpk,
+            &[&rpk, &hpk],
+            &hpk
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn replay_cache_enforces_audience_and_temporal_window() {
+    let now = 1_000_000;
+    let signer = test_signer();
+    let pk = signer.verification_key_hex();
+    let receipt = scan_with_signer(&signer, "replay test");
+    let caps = BTreeSet::new();
+    let root = create_root_lease_v2(
+        root_params_for(&receipt.canonical_digest, caps, AuthorityCeiling::Act, now),
+        Some(&signer),
+    )
+    .unwrap();
+    let env = create_envelope_v2(
+        "env_replay",
+        root,
+        receipt,
+        "replay test",
+        Some("nonce-abc".into()),
+        Some("svc://runner".into()),
+        Some(now + 10),
+        Some(now + 100),
+        Some(&signer),
+    )
+    .unwrap();
+
+    let mut cache = ReplayCache::default();
+    assert_eq!(cache.capacity(), DEFAULT_REPLAY_CACHE_CAPACITY);
+    let check = |t, aud, c: &mut ReplayCache| {
+        validate_envelope_with_replay(&env, t, None, Some(&pk), Some(aud), c)
+    };
+    assert!(matches!(
+        check(now + 5, "svc://runner", &mut cache),
+        Err(DelegationError::EnvelopeNotYetValid { .. })
+    ));
+    assert!(matches!(
+        check(now + 101, "svc://runner", &mut cache),
+        Err(DelegationError::EnvelopeExpired { .. })
+    ));
+    assert!(matches!(
+        check(now + 20, "svc://wrong", &mut cache),
+        Err(DelegationError::AudienceMismatch { .. })
+    ));
+    assert!(cache.is_empty());
+    assert!(check(now + 20, "svc://runner", &mut cache).is_ok());
+    assert!(matches!(
+        check(now + 21, "svc://runner", &mut cache),
+        Err(DelegationError::EnvelopeReplayed { .. })
+    ));
+}
+
+#[test]
+fn replay_cache_rejects_missing_or_blank_nonce() {
+    let now = 1_000_000;
+    let signer = test_signer();
+    let pk = signer.verification_key_hex();
+    let receipt = scan_with_signer(&signer, "nonce check");
+    let root = create_root_lease_v2(
+        root_params_for(
+            &receipt.canonical_digest,
+            BTreeSet::new(),
+            AuthorityCeiling::Act,
+            now,
+        ),
+        Some(&signer),
+    )
+    .unwrap();
+    let mut cache = ReplayCache::default();
+    for nonce in [None, Some("   ".to_string())] {
+        let env = create_envelope_v2(
+            "env_nonce",
+            root.clone(),
+            receipt.clone(),
+            "nonce check",
+            nonce,
+            Some("svc://runner".into()),
+            None,
+            None,
+            Some(&signer),
+        )
+        .unwrap();
+        assert!(matches!(
+            validate_envelope_with_replay(
+                &env,
+                now + 1,
+                None,
+                Some(&pk),
+                Some("svc://runner"),
+                &mut cache
+            ),
+            Err(DelegationError::MissingEnvelopeNonce)
+        ));
+    }
+}
+
+#[test]
+fn replay_cache_bounded_eviction_prefers_expired_then_oldest() {
+    let mut cache = ReplayCache::new(2);
+    cache.check_and_record("n1", 200, 100).unwrap();
+    cache.check_and_record("n2", 120, 100).unwrap();
+    // At now=150, n2 (exp=120) is expired while n1 (exp=200) is still valid.
+    cache.check_and_record("n3", 250, 150).unwrap();
+    assert_eq!(cache.len(), 2);
+    assert!(cache.contains("n1", 150));
+    assert!(cache.contains("n3", 150));
+    assert!(!cache.contains("n2", 150));
+
+    // When none are expired, oldest ("n1") is evicted.
+    cache.check_and_record("n4", 300, 150).unwrap();
+    assert_eq!(cache.len(), 2);
+    assert!(!cache.contains("n1", 150));
+    assert!(matches!(
+        cache.check_and_record("n3", 250, 150),
+        Err(DelegationError::EnvelopeReplayed { .. })
+    ));
+}
+
+#[test]
+fn rule_of_two_triggers_on_lethal_triad() {
+    let now = 1_000_000;
+    let caps = BTreeSet::from([
+        Capability::Read { path: "*".into() },
+        Capability::Network {
+            host: "api.example.com".into(),
+        },
+    ]);
+    let triad = create_root_lease_v2(
+        root_params_for("rep_384", caps, AuthorityCeiling::Act, now),
+        None,
+    )
+    .unwrap();
+    let hit = evaluate_rule_of_two(&triad, true, false);
+    assert!(hit.triggered);
+    assert!(hit.requires_human_obligation);
+    assert_eq!(hit.recommended_ceiling, AuthorityCeiling::Escalate);
+    assert_eq!(hit.active_legs.len(), 3);
+    assert!(hit.active_legs.contains(&RuleOfTwoLeg::UntrustedInput));
+    assert!(hit.active_legs.contains(&RuleOfTwoLeg::SensitiveData));
+    assert!(hit.active_legs.contains(&RuleOfTwoLeg::StateChangeOrExfil));
+
+    let mut escalated = triad;
+    escalated.authority_ceiling = AuthorityCeiling::Escalate;
+    let already = evaluate_rule_of_two(&escalated, true, true);
+    assert!(!already.triggered);
+    assert!(!already.requires_human_obligation);
+    assert_eq!(already.recommended_ceiling, AuthorityCeiling::Escalate);
+}
+
+#[test]
+fn rule_of_two_admits_two_of_three_leases() {
+    let now = 1_000_000;
+    let lease_for = |caps, ceiling| {
+        create_root_lease_v2(root_params_for("rep_384", caps, ceiling, now), None).unwrap()
+    };
+
+    // 2 of 3: trusted input + broad read + network.
+    let a = lease_for(
+        BTreeSet::from([
+            Capability::Read { path: "*".into() },
+            Capability::Network {
+                host: "api.example.com".into(),
+            },
+        ]),
+        AuthorityCeiling::Act,
+    );
+    let res_a = evaluate_rule_of_two(&a, false, true);
+    assert!(!res_a.triggered && res_a.active_legs.len() == 2);
+    assert_eq!(res_a.recommended_ceiling, AuthorityCeiling::Act);
+
+    // 2 of 3: untrusted input + narrow read + write (no sensitive data).
+    let b = lease_for(
+        BTreeSet::from([
+            Capability::Read {
+                path: "docs/public.md".into(),
+            },
+            Capability::Write {
+                path: "out/summary.md".into(),
+            },
+        ]),
+        AuthorityCeiling::Draft,
+    );
+    let res_b = evaluate_rule_of_two(&b, true, false);
+    assert!(!res_b.triggered && res_b.active_legs.len() == 2);
+    assert_eq!(res_b.recommended_ceiling, AuthorityCeiling::Draft);
+
+    // 2 of 3: untrusted input + sensitive data + read-only.
+    let c = lease_for(
+        BTreeSet::from([Capability::Read {
+            path: "secrets/token".into(),
+        }]),
+        AuthorityCeiling::Observe,
+    );
+    let res_c = evaluate_rule_of_two(&c, true, true);
+    assert!(!res_c.triggered && res_c.active_legs.len() == 2);
 }

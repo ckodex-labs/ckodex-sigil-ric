@@ -1,8 +1,18 @@
+use crate::delegation::jcs::{canonicalize_json, encode_domain_jcs};
 use crate::signing::{ReceiptSignature, hex_digest};
 use crate::types::RepresentationReceipt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha384};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Domain separator for v2 JCS canonical capability lease signing messages.
+pub const LEASE_SIGNING_DOMAIN_V2: &str = "sigil-lease-v2";
+/// Domain separator for v2 JCS canonical agent envelope signing messages.
+pub const ENVELOPE_SIGNING_DOMAIN_V2: &str = "sigil-envelope-v2";
+
+fn default_v1() -> u32 {
+    1
+}
 
 /// Upper bound on the authority any downstream consumer or delegated agent may exercise.
 /// Ordered strictly from lowest authority to highest authority:
@@ -352,10 +362,30 @@ pub struct CapabilityLease {
     pub revocation_epoch: u64,
     /// ECDSA P-384 signature over canonical lease message by delegator.
     pub signature: Option<ReceiptSignature>,
+    /// Signing format version (`1` = legacy pipe-delimited, `2` = JCS canonical JSON).
+    #[serde(default = "default_v1")]
+    pub signing_version: u32,
+}
+
+#[derive(Serialize)]
+struct LeaseSigningPayloadV2<'a> {
+    authority_ceiling: AuthorityCeiling,
+    capabilities: Vec<serde_json::Value>,
+    delegatee: &'a str,
+    depth: u32,
+    expires_at: u64,
+    issued_at: u64,
+    lease_id: &'a str,
+    max_depth: u32,
+    parent_lease_id: Option<&'a str>,
+    principal: &'a str,
+    representation_digest: &'a str,
+    revocation_epoch: u64,
+    signing_version: u32,
 }
 
 impl CapabilityLease {
-    /// Generates the versioned, deterministic signing message for this lease.
+    /// Generates the v1 pipe-delimited deterministic signing message for this lease.
     pub fn canonical_message(&self) -> String {
         let mut caps_list: Vec<String> = self
             .capabilities
@@ -380,6 +410,37 @@ impl CapabilityLease {
             self.revocation_epoch,
             escape_field(&caps_joined)
         )
+    }
+
+    /// Generates the v2 domain-separated JCS canonical JSON signing message for this lease.
+    pub fn canonical_message_v2(&self) -> Result<Vec<u8>, DelegationError> {
+        let mut cap_items: Vec<(Vec<u8>, serde_json::Value)> =
+            Vec::with_capacity(self.capabilities.len());
+        for cap in &self.capabilities {
+            let val = serde_json::to_value(cap)
+                .map_err(|e| DelegationError::CanonicalEncoding(e.to_string()))?;
+            let bytes = canonicalize_json(&val)?;
+            cap_items.push((bytes, val));
+        }
+        cap_items.sort_by(|a, b| a.0.cmp(&b.0));
+        let capabilities = cap_items.into_iter().map(|(_, v)| v).collect();
+
+        let payload = LeaseSigningPayloadV2 {
+            authority_ceiling: self.authority_ceiling,
+            capabilities,
+            delegatee: &self.delegatee,
+            depth: self.depth,
+            expires_at: self.expires_at,
+            issued_at: self.issued_at,
+            lease_id: &self.lease_id,
+            max_depth: self.max_depth,
+            parent_lease_id: self.parent_lease_id.as_deref(),
+            principal: &self.principal,
+            representation_digest: &self.representation_digest,
+            revocation_epoch: self.revocation_epoch,
+            signing_version: self.signing_version,
+        };
+        encode_domain_jcs(LEASE_SIGNING_DOMAIN_V2, &payload)
     }
 }
 
@@ -435,10 +496,39 @@ pub struct AgentEnvelope {
     pub receipt: RepresentationReceipt,
     pub payload: String,
     pub signature: Option<ReceiptSignature>,
+    /// Signing format version (`1` = legacy pipe-delimited, `2` = JCS canonical JSON).
+    #[serde(default = "default_v1")]
+    pub signing_version: u32,
+    /// Unique per-envelope nonce used for replay protection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envelope_nonce: Option<String>,
+    /// Intended recipient / audience identifier for the envelope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+    /// Earliest Unix epoch seconds at which this envelope is valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<u64>,
+    /// Latest Unix epoch seconds at which this envelope is valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct EnvelopeSigningPayloadV2<'a> {
+    audience: Option<&'a str>,
+    envelope_id: &'a str,
+    envelope_nonce: Option<&'a str>,
+    expires_at: Option<u64>,
+    lease_id: &'a str,
+    not_before: Option<u64>,
+    payload_digest: &'a str,
+    payload_len: u64,
+    receipt_canonical_digest: &'a str,
+    signing_version: u32,
 }
 
 impl AgentEnvelope {
-    /// Generates the deterministic canonical message for signing an agent envelope.
+    /// Generates the v1 deterministic canonical message for signing an agent envelope.
     pub fn canonical_message(&self) -> String {
         let mut hasher = Sha384::new();
         hasher.update(self.payload.as_bytes());
@@ -451,6 +541,26 @@ impl AgentEnvelope {
             payload_digest,
             self.payload.len()
         )
+    }
+
+    /// Generates the v2 domain-separated JCS canonical JSON signing message for this envelope.
+    pub fn canonical_message_v2(&self) -> Result<Vec<u8>, DelegationError> {
+        let mut hasher = Sha384::new();
+        hasher.update(self.payload.as_bytes());
+        let payload_digest = hex_digest(&hasher.finalize());
+        let payload = EnvelopeSigningPayloadV2 {
+            audience: self.audience.as_deref(),
+            envelope_id: &self.envelope_id,
+            envelope_nonce: self.envelope_nonce.as_deref(),
+            expires_at: self.expires_at,
+            lease_id: &self.lease.lease_id,
+            not_before: self.not_before,
+            payload_digest: &payload_digest,
+            payload_len: self.payload.len() as u64,
+            receipt_canonical_digest: &self.receipt.canonical_digest,
+            signing_version: self.signing_version,
+        };
+        encode_domain_jcs(ENVELOPE_SIGNING_DOMAIN_V2, &payload)
     }
 }
 
@@ -561,4 +671,28 @@ pub enum DelegationError {
 
     #[error("missing signature on lease: {0}")]
     MissingSignature(String),
+
+    #[error("unsupported signing version: {version}")]
+    UnsupportedSigningVersion { version: u32 },
+
+    #[error("canonical encoding error: {0}")]
+    CanonicalEncoding(String),
+
+    #[error("envelope nonce already replayed: {nonce}")]
+    EnvelopeReplayed { nonce: String },
+
+    #[error("missing or empty envelope nonce required for replay protection")]
+    MissingEnvelopeNonce,
+
+    #[error("envelope audience mismatch: expected {expected:?}, actual {actual:?}")]
+    AudienceMismatch {
+        expected: Option<String>,
+        actual: Option<String>,
+    },
+
+    #[error("envelope not yet valid: now {now} < not_before {not_before}")]
+    EnvelopeNotYetValid { now: u64, not_before: u64 },
+
+    #[error("envelope expired: now {now} > expires_at {expires_at}")]
+    EnvelopeExpired { now: u64, expires_at: u64 },
 }

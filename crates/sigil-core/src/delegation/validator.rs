@@ -1,27 +1,48 @@
+use crate::delegation::replay::ReplayCache;
 use crate::delegation::types::*;
 use crate::signing::{ReceiptSignature, ReceiptSigner, hex_digest, verify_receipt_signature};
+use crate::types::RepresentationReceipt;
 use sha2::{Digest, Sha384};
 
-/// Attaches a signature over the lease's canonical message when a signer is supplied.
-fn sign_lease(lease: &mut CapabilityLease, signer: Option<&dyn ReceiptSigner>) {
-    if let Some(s) = signer {
-        let msg = lease.canonical_message();
-        let sig_bytes = s.sign(msg.as_bytes());
-        lease.signature = Some(ReceiptSignature {
-            algorithm: s.algorithm(),
-            key_id: s.key_id(),
-            signature: hex_digest(&sig_bytes),
-        });
+fn lease_signing_bytes(lease: &CapabilityLease) -> Result<Vec<u8>, DelegationError> {
+    match lease.signing_version {
+        1 => Ok(lease.canonical_message().into_bytes()),
+        2 => lease.canonical_message_v2(),
+        version => Err(DelegationError::UnsupportedSigningVersion { version }),
     }
 }
 
-/// Creates a new root capability lease.
-pub fn create_root_lease(
-    params: RootLeaseParams,
-    signer: Option<&dyn ReceiptSigner>,
-) -> CapabilityLease {
-    let expires_at = params.issued_at.saturating_add(params.validity_seconds);
+fn envelope_signing_bytes(envelope: &AgentEnvelope) -> Result<Vec<u8>, DelegationError> {
+    match envelope.signing_version {
+        1 => Ok(envelope.canonical_message().into_bytes()),
+        2 => envelope.canonical_message_v2(),
+        version => Err(DelegationError::UnsupportedSigningVersion { version }),
+    }
+}
 
+fn sign_message_into(msg: &[u8], signer: &dyn ReceiptSigner) -> ReceiptSignature {
+    let sig_bytes = signer.sign(msg);
+    ReceiptSignature {
+        algorithm: signer.algorithm(),
+        key_id: signer.key_id(),
+        signature: hex_digest(&sig_bytes),
+    }
+}
+
+/// Attaches a signature over the lease's canonical message when a signer is supplied.
+fn sign_lease(
+    lease: &mut CapabilityLease,
+    signer: Option<&dyn ReceiptSigner>,
+) -> Result<(), DelegationError> {
+    if let Some(s) = signer {
+        let msg = lease_signing_bytes(lease)?;
+        lease.signature = Some(sign_message_into(&msg, s));
+    }
+    Ok(())
+}
+
+fn build_root_lease(params: RootLeaseParams, signing_version: u32) -> CapabilityLease {
+    let expires_at = params.issued_at.saturating_add(params.validity_seconds);
     let seed = format!(
         "root|{}|{}|{}|{}|{}",
         params.principal,
@@ -35,7 +56,7 @@ pub fn create_root_lease(
     let id_hash = hex_digest(&hasher.finalize());
     let lease_id = format!("lease_root_{}", &id_hash[..16]);
 
-    let mut lease = CapabilityLease {
+    CapabilityLease {
         lease_id,
         parent_lease_id: None,
         principal: params.principal,
@@ -49,11 +70,28 @@ pub fn create_root_lease(
         expires_at,
         revocation_epoch: params.revocation_epoch,
         signature: None,
-    };
+        signing_version,
+    }
+}
 
-    sign_lease(&mut lease, signer);
-
+/// Creates a new v1 root capability lease.
+pub fn create_root_lease(
+    params: RootLeaseParams,
+    signer: Option<&dyn ReceiptSigner>,
+) -> CapabilityLease {
+    let mut lease = build_root_lease(params, 1);
+    let _ = sign_lease(&mut lease, signer);
     lease
+}
+
+/// Creates a new v2 root capability lease signed with domain-separated JCS canonical JSON.
+pub fn create_root_lease_v2(
+    params: RootLeaseParams,
+    signer: Option<&dyn ReceiptSigner>,
+) -> Result<CapabilityLease, DelegationError> {
+    let mut lease = build_root_lease(params, 2);
+    sign_lease(&mut lease, signer)?;
+    Ok(lease)
 }
 
 /// Checks that `parent` may delegate `request` at `now`, in the order the errors are reported.
@@ -106,13 +144,12 @@ fn check_delegable(
     Ok(())
 }
 
-/// Delegates an attenuated child lease from an active parent lease.
-pub fn delegate(
+fn build_child_lease(
     parent: &CapabilityLease,
     request: &DelegationRequest,
     now: u64,
     epoch: u64,
-    signer: Option<&dyn ReceiptSigner>,
+    signing_version: u32,
 ) -> Result<CapabilityLease, DelegationError> {
     if epoch < parent.revocation_epoch {
         return Err(DelegationError::RevocationEpochExpired {
@@ -122,7 +159,6 @@ pub fn delegate(
     }
     check_delegable(parent, request, now)?;
     let child_depth = parent.depth.saturating_add(1);
-
     let child_expires_at = now
         .saturating_add(request.validity_seconds)
         .min(parent.expires_at);
@@ -136,7 +172,7 @@ pub fn delegate(
     let id_hash = hex_digest(&hasher.finalize());
     let lease_id = format!("lease_d{}_{}", child_depth, &id_hash[..16]);
 
-    let mut lease = CapabilityLease {
+    Ok(CapabilityLease {
         lease_id,
         parent_lease_id: Some(parent.lease_id.clone()),
         principal: parent.delegatee.clone(),
@@ -150,14 +186,74 @@ pub fn delegate(
         expires_at: child_expires_at,
         revocation_epoch: epoch,
         signature: None,
-    };
+        signing_version,
+    })
+}
 
-    sign_lease(&mut lease, signer);
-
+/// Delegates an attenuated v1 child lease from an active parent lease.
+pub fn delegate(
+    parent: &CapabilityLease,
+    request: &DelegationRequest,
+    now: u64,
+    epoch: u64,
+    signer: Option<&dyn ReceiptSigner>,
+) -> Result<CapabilityLease, DelegationError> {
+    let mut lease = build_child_lease(parent, request, now, epoch, 1)?;
+    sign_lease(&mut lease, signer)?;
     Ok(lease)
 }
 
+/// Delegates an attenuated v2 child lease signed with domain-separated JCS canonical JSON.
+pub fn delegate_v2(
+    parent: &CapabilityLease,
+    request: &DelegationRequest,
+    now: u64,
+    epoch: u64,
+    signer: Option<&dyn ReceiptSigner>,
+) -> Result<CapabilityLease, DelegationError> {
+    let mut lease = build_child_lease(parent, request, now, epoch, 2)?;
+    sign_lease(&mut lease, signer)?;
+    Ok(lease)
+}
+
+/// Creates a v2 agent wire envelope signed with domain-separated JCS canonical JSON.
+#[allow(clippy::too_many_arguments)]
+pub fn create_envelope_v2(
+    envelope_id: impl Into<String>,
+    lease: CapabilityLease,
+    receipt: RepresentationReceipt,
+    payload: impl Into<String>,
+    envelope_nonce: Option<String>,
+    audience: Option<String>,
+    not_before: Option<u64>,
+    expires_at: Option<u64>,
+    signer: Option<&dyn ReceiptSigner>,
+) -> Result<AgentEnvelope, DelegationError> {
+    let mut envelope = AgentEnvelope {
+        envelope_id: envelope_id.into(),
+        lease,
+        receipt,
+        payload: payload.into(),
+        signature: None,
+        signing_version: 2,
+        envelope_nonce,
+        audience,
+        not_before,
+        expires_at,
+    };
+    if let Some(s) = signer {
+        let msg = envelope.canonical_message_v2()?;
+        envelope.signature = Some(sign_message_into(&msg, s));
+    }
+    Ok(envelope)
+}
+
 fn check_lease_structure(lease: &CapabilityLease) -> Result<(), DelegationError> {
+    if lease.signing_version != 1 && lease.signing_version != 2 {
+        return Err(DelegationError::UnsupportedSigningVersion {
+            version: lease.signing_version,
+        });
+    }
     if lease.depth > lease.max_depth {
         return Err(DelegationError::MaxDepthExceeded {
             depth: lease.depth,
@@ -223,8 +319,8 @@ pub fn validate_lease(
             .signature
             .as_ref()
             .ok_or_else(|| DelegationError::MissingSignature(lease.lease_id.clone()))?;
-        let msg = lease.canonical_message();
-        verify_receipt_signature(msg.as_bytes(), sig, pk)
+        let msg = lease_signing_bytes(lease)?;
+        verify_receipt_signature(&msg, sig, pk)
             .map_err(|e| DelegationError::Signature(e.to_string()))?;
     }
     Ok(())
@@ -444,6 +540,53 @@ pub fn validate_chain_with_keys(
     Ok(())
 }
 
+fn check_envelope_metadata(envelope: &AgentEnvelope, now: u64) -> Result<(), DelegationError> {
+    if envelope.signing_version != 1 && envelope.signing_version != 2 {
+        return Err(DelegationError::UnsupportedSigningVersion {
+            version: envelope.signing_version,
+        });
+    }
+    if let Some(not_before) = envelope.not_before
+        && now < not_before
+    {
+        return Err(DelegationError::EnvelopeNotYetValid { now, not_before });
+    }
+    if let Some(expires_at) = envelope.expires_at
+        && now > expires_at
+    {
+        return Err(DelegationError::EnvelopeExpired { now, expires_at });
+    }
+    Ok(())
+}
+
+fn verify_envelope_binding_and_sig(
+    envelope: &AgentEnvelope,
+    receipt_public_key: Option<&str>,
+    envelope_public_key: Option<&str>,
+) -> Result<(), DelegationError> {
+    if envelope.lease.representation_digest != envelope.receipt.canonical_digest {
+        return Err(DelegationError::RepresentationMismatch {
+            expected: envelope.lease.representation_digest.clone(),
+            actual: envelope.receipt.canonical_digest.clone(),
+        });
+    }
+    payload_matches_receipt(&envelope.payload, &envelope.receipt)?;
+    if let Some(rec_pk) = receipt_public_key {
+        crate::receipt::verify_receipt(&envelope.receipt, rec_pk)
+            .map_err(|e| DelegationError::Signature(format!("receipt verification failed: {e}")))?;
+    }
+    if let Some(env_pk) = envelope_public_key {
+        let sig = envelope
+            .signature
+            .as_ref()
+            .ok_or_else(|| DelegationError::Signature("missing envelope signature".to_string()))?;
+        let msg = envelope_signing_bytes(envelope)?;
+        verify_receipt_signature(&msg, sig, env_pk)
+            .map_err(|e| DelegationError::Signature(e.to_string()))?;
+    }
+    Ok(())
+}
+
 /// Validates an agent wire envelope, binding the active lease to the representation receipt.
 ///
 /// Passing `public_key = None` performs structural, temporal, revocation, and payload-digest
@@ -455,6 +598,7 @@ pub fn validate_envelope(
     registry: Option<&RevocationRegistry>,
     public_key: Option<&str>,
 ) -> Result<(), DelegationError> {
+    check_envelope_metadata(envelope, now)?;
     if public_key.is_some()
         && (envelope.lease.depth > 0 || envelope.lease.parent_lease_id.is_some())
     {
@@ -468,29 +612,44 @@ pub fn validate_envelope(
     }
 
     validate_lease(&envelope.lease, now, registry, public_key)?;
+    verify_envelope_binding_and_sig(envelope, public_key, public_key)
+}
 
-    if envelope.lease.representation_digest != envelope.receipt.canonical_digest {
-        return Err(DelegationError::RepresentationMismatch {
-            expected: envelope.lease.representation_digest.clone(),
-            actual: envelope.receipt.canonical_digest.clone(),
+/// Validates an agent envelope with audience binding, temporal bounds, and
+/// bounded nonce replay protection.
+pub fn validate_envelope_with_replay(
+    envelope: &AgentEnvelope,
+    now: u64,
+    registry: Option<&RevocationRegistry>,
+    public_key: Option<&str>,
+    expected_audience: Option<&str>,
+    replay_cache: &mut ReplayCache,
+) -> Result<(), DelegationError> {
+    validate_envelope(envelope, now, registry, public_key)?;
+
+    match (expected_audience, envelope.audience.as_deref()) {
+        (Some(exp), Some(act)) if exp == act => {}
+        (None, None) => {}
+        _ => {
+            return Err(DelegationError::AudienceMismatch {
+                expected: expected_audience.map(str::to_string),
+                actual: envelope.audience.clone(),
+            });
+        }
+    }
+
+    let nonce = envelope
+        .envelope_nonce
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(DelegationError::MissingEnvelopeNonce)?;
+
+    let effective_expires = envelope
+        .expires_at
+        .map_or(envelope.lease.expires_at, |exp| {
+            exp.min(envelope.lease.expires_at)
         });
-    }
-
-    payload_matches_receipt(&envelope.payload, &envelope.receipt)?;
-
-    if let Some(pk) = public_key {
-        crate::receipt::verify_receipt(&envelope.receipt, pk)
-            .map_err(|e| DelegationError::Signature(format!("receipt verification failed: {e}")))?;
-        let sig = envelope
-            .signature
-            .as_ref()
-            .ok_or_else(|| DelegationError::Signature("missing envelope signature".to_string()))?;
-        let msg = envelope.canonical_message();
-        verify_receipt_signature(msg.as_bytes(), sig, pk)
-            .map_err(|e| DelegationError::Signature(e.to_string()))?;
-    }
-
-    Ok(())
+    replay_cache.check_and_record(nonce, effective_expires, now)
 }
 
 /// Validates an agent envelope together with its full delegation chain to root
@@ -504,6 +663,7 @@ pub fn validate_envelope_in_chain(
     hop_public_keys: &[&str],
     envelope_public_key: &str,
 ) -> Result<(), DelegationError> {
+    check_envelope_metadata(envelope, now)?;
     validate_chain_with_keys(chain, now, registry, hop_public_keys)?;
     if chain.last() != Some(&envelope.lease) {
         return Err(DelegationError::BrokenChain {
@@ -511,23 +671,9 @@ pub fn validate_envelope_in_chain(
             actual: envelope.lease.lease_id.clone(),
         });
     }
-    if envelope.lease.representation_digest != envelope.receipt.canonical_digest {
-        return Err(DelegationError::RepresentationMismatch {
-            expected: envelope.lease.representation_digest.clone(),
-            actual: envelope.receipt.canonical_digest.clone(),
-        });
-    }
-    payload_matches_receipt(&envelope.payload, &envelope.receipt)?;
-    crate::receipt::verify_receipt(&envelope.receipt, receipt_public_key)
-        .map_err(|e| DelegationError::Signature(format!("receipt verification failed: {e}")))?;
-    let sig = envelope
-        .signature
-        .as_ref()
-        .ok_or_else(|| DelegationError::Signature("missing envelope signature".to_string()))?;
-    verify_receipt_signature(
-        envelope.canonical_message().as_bytes(),
-        sig,
-        envelope_public_key,
+    verify_envelope_binding_and_sig(
+        envelope,
+        Some(receipt_public_key),
+        Some(envelope_public_key),
     )
-    .map_err(|e| DelegationError::Signature(e.to_string()))
 }
