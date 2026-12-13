@@ -2,6 +2,8 @@
 members = [
     "crates/sigil-tokenizer",
     "crates/sigil-core",
+    "crates/sigil-session",
+    "crates/sigil-grpc",
     "crates/sigil-mcp",
     "crates/sigil-probe",
     "crates/sigil-multimodal",

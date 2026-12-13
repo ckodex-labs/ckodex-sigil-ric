@@ -13,6 +13,8 @@ This document defines the stable interfaces and fail-closed boundaries for the S
 | `sigil-multimodal` | Fold modality-specific findings into a single assessment; audit fusion boundaries and derive the authority ceiling; own the `PerceptionAdapter` port and map channels to derived provenance | Let a weaker modality override a stronger one; let derived channels claim first-party authority; let adapters choose provenance |
 | `sigil-perception` | Decompose artifacts into text channels (image decode, EXIF inventory, pinned external OCR) | Emit provenance, severities, or verdicts; fetch network resources; execute model calls |
 | `sigil-sigstore` | Sigstore keyless signing: OIDC → Fulcio exchange → ephemeral P-384 signatures; optional Rekor upload; offline chain-of-trust + SCT + Rekor verification; upstream bundle interop | Sign without an OIDC identity; widen trust silently; accept a bundle without Rekor tlog evidence |
+| `sigil-session` | Session receipts for one inference attempt: validation, JCS encoding, signing in the `sigil-session-receipt-v1` domain with an existing `ReceiptSigner`, offline verification against a provisioned `TrustSnapshot` | Own sessions, order events, or authorise tool actions; trust a key carried by the receipt; sign evidence claims it has no verifier for (provider signature, runtime attestation, watermark) |
+| `sigil-grpc` | gRPC transport for session evidence (`sigil.session.v1.SessionEvidenceService`): proto mapping, status codes, loopback-only `sigil-session-server` | Hold validation or signing logic; listen on a non-loopback address while callers are unauthenticated; retain artifact bytes |
 | `sigil-s` | Produce a parallel semantic verdict and training signal | Downgrade a core deny into allow |
 | `sigil-ffi` | Produce `libsigil` (shared artifact) — re-export the `zig_tiktoken_*` C ABI from a Rust-built artifact | Add new ABI surface; change token semantics; thin Rust-side wrappers |
 | Bindings | Expose the tokenizer ABI to other languages | Reimplement policy logic or change token semantics |
@@ -72,6 +74,9 @@ The primary public contracts are versioned Rust types and their serialized forms
 - `RevocationRegistry`
 - `LeaseVerificationOutcome`
 - `EnvelopeVerificationOutcome`
+- `SignedSessionReceipt` / `SessionReceiptBody` / `AttemptOutcome` / `EvidenceBasis` (sigil-session, signing domain `sigil-session-receipt-v1`, RFC 8785 body)
+- `TrustSnapshot` / `VerificationReport` / `verify_session_receipt` (sigil-session — offline verification)
+- `sigil.session.v1.SessionEvidenceService` (sigil-grpc — `crates/sigil-grpc/proto/sigil/session/v1/session_evidence.proto`)
 
 ## Contract rules
 
