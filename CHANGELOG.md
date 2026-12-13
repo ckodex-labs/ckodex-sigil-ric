@@ -8,6 +8,105 @@ it implements; `docs/RIC-SPEC.md` §10 has the specification's own changelog.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
+Waves 1–5 kernel purity, v2 session receipts and gRPC evidence service,
+multi-language offline verifiers, P-384 cryptographic backend isolation, MCP
+tool governance, and CLI/FFI hardening.
+
+### Added
+
+- **Session receipts v2 & offline verifiers (`sigil-session`, `bindings/go/sessionverify`, `bindings/python/sigil_tiktoken/session_verify.py`):**
+  - Signed v2 session receipts (`SignedSessionReceipt`, `SessionReceiptBody`,
+    `AttemptOutcome`, `EvidenceClaim`, `EvidenceKind`, `TrustTier`) in domain
+    `sigil-session-receipt-v2` using restricted RFC 8785 JCS canonicalization
+    (UTF-16 key ordering, `|n| <= 2^53 - 1`), SHA-384 content digests,
+    `key_id` + 64-hex `spki_key_id`, and `caller_identity`, rejecting
+    unverified evidence claims (`provider_signature_verified`,
+    `local_runtime_attested`, `watermark_signal_only`).
+  - DSSE / in-toto Statement v1 projection (`project_session_receipt_to_dsse`,
+    `verify_dsse_session_receipt`) and offline verification
+    (`verify_session_receipt`, `VerificationReport`, `RejectionDetail`) against
+    k-of-n DSSE `SignedTrustSnapshot` bundles (`TrustRootPolicy`,
+    `TrustSnapshot`) with `HighWaterMarkStore` / `FileHighWaterMarkStore`
+    rollback protection and snapshot/key validity windows
+    ([`docs/SESSION-VERIFICATION-SPEC.md`](./docs/SESSION-VERIFICATION-SPEC.md)).
+  - Standalone offline v2 verifiers in Go (`VerifyDirect`, `VerifyDSSE`,
+    `VerifySignedTrustSnapshot`) and Python (`verify_direct`, `verify_dsse`,
+    `verify_signed_trust_snapshot`) verified against
+    `tests/fixtures/session/v2_vectors.json`.
+- **gRPC session evidence service (`sigil-grpc`, `sigil-session-server`):**
+  - `sigil.session.v1.SessionEvidenceService` (`IssueSessionReceipt`
+    `IDEMPOTENT`, `VerifySessionReceipt` `NO_SIDE_EFFECTS`) with bounded
+    `IdempotencyCache`, `spawn_blocking` semaphore offloading, `tonic-health`
+    + graceful shutdown, `ListenPolicy` (`LoopbackPlaintext` / `MutualTls`
+    with `PeerAuthzPolicy`), `SIGHUP`/periodic `reload_trust_snapshot`
+    hot-reload ([`docs/KEY-ROTATION-RUNBOOK.md`](./docs/KEY-ROTATION-RUNBOOK.md)),
+    and default-OFF field-allowlisted telemetry/Prometheus metrics
+    (`TelemetryConfig`, `TelemetryRecorder`).
+- **Opt-in `aws-lc-p384` backend & encrypted key custody (ADR-003 Option C):**
+  - Retained pure-Rust RFC 6979 `p384` (`EcdsaP384Signer`) as the default
+    backend and added opt-in `aws-lc-p384` (`AwsLcP384Signer`) across
+    `sigil-core`, `sigil-session`, and `sigil-grpc` with interoperable wire
+    formats ([`docs/ADR-003-p384-crypto-backend.md`](./docs/ADR-003-p384-crypto-backend.md)).
+  - Added PBES2 AES-256-CBC/PBKDF2-SHA384 encrypted PKCS#8 PEM custody
+    (`from_encrypted_pkcs8_pem` / `to_encrypted_pkcs8_pem`) and CLI
+    `--encrypt-passphrase-file` / `--signing-key-passphrase-file` flags.
+- **Delegation v2, MCP tool governance, sidecar, & detectors:**
+  - `sigil-core`: v2 JCS canonical signing (`LEASE_SIGNING_DOMAIN_V2`,
+    `ENVELOPE_SIGNING_DOMAIN_V2`), bounded `ReplayCache`, and
+    `evaluate_rule_of_two` (`RuleOfTwoAssessment`, `RuleOfTwoLeg`); opt-in
+    multiscale perplexity-anomaly detection (`SurprisalScorer`,
+    `SelfSurprisalScorer`, `PerplexityReport`, `PerplexityPolicy`);
+    Variation Selector `vs_shadow_findings` derived-view rescanning; and
+    forged role-tag firewall coverage for ChatML, Llama 3, Gemma, and Mistral.
+  - `sigil-mcp`: tool definition pinning (`ToolDefinition`, `ToolPinStore`,
+    `ToolRegistrationOutcome`), pre-invocation argument inspection
+    (`inspect_tool_call`, `McpToolCallInspection`), and monotonic cross-tool
+    IFC `TaintLabel` tracking.
+  - `sigil-server`: `SigilSidecar` / `SidecarConfig` wiring optional
+    `receipt_signer` and `evidence_sink` across `inspect_text`,
+    `inspect_segments`, `register_mcp_tool`, `inspect_mcp_tool_call`,
+    `inspect_mcp_response`, `mcp_taint_labels`, and `inspect_multimodal`.
+  - `sigil-cli`: `trust`, `verify-session-receipt`, and `doctor` commands;
+    `--explain` and additive `checks[]`/`reasons[]` diagnostics
+    (`VerificationCheck`, `VerificationReason`, `CheckStatus`) across
+    `verify-receipt`, `verify-attestation`, `lease-verify`, and
+    `envelope-verify`.
+  - WASM & FFI: `sigil.wasm` (`scripts/build_wasm.sh`, `wasm32-freestanding`
+    reactor with `page_allocator` and safe `zig_tiktoken_alloc` /
+    `zig_tiktoken_free`), `libsigil` (`sigil_version`), Python package
+    metadata (`bindings/python/pyproject.toml`), and Go module packaging
+    (`bindings/go/tiktoken`).
+
+### Changed & Fixed
+
+- **Kernel purity & tokenizer boundary (ADR-002):** Extracted
+  `sigil-tokenizer` (`ZigTokenizer`, `ZigTokenizerError`, `tokenizer_for_name`,
+  `RwLock` handle cache, single `links = "zig_tiktoken"` static build) and
+  enforced `#![forbid(unsafe_code)]` with zero `std::fs`/`std::process`/`std::net`
+  in `sigil-core` non-test code (`scripts/check_contracts.py`); added
+  parallel tokenizer actor (`sigil-core::parallel`) with deterministic
+  lowest-index error folding and `zig/tiktoken` native `smp_allocator`.
+- **Sigstore consolidation (`sigil-sigstore`):** Consolidated runtime ECDSA
+  P-256/P-384 signing, PKCS#10 CSR signing, and SPKI/SEC1/prehash
+  verification onto `aws-lc-rs`, moving `p256`/`p384` to dev-dependencies, and
+  added `parse_upstream_bundle` / `verify_upstream_bundle` interop.
+- **DLP, multimodal, perception, & virtual terminal hardening:** Enforced
+  ASCII word boundaries (`(?-u:\b)`) and decoded-span DLP rescanning in
+  `sigil-core`; added coarse-grained parallel modality scanning (`rayon`) with
+  deterministic folding in `sigil-multimodal`; added `MAX_PDF_NESTING_DEPTH = 64`
+  pre-parse recursion guard (`check_pdf_nesting_bounds`) in
+  `sigil-perception`; and added bounded virtual-window `repaint_overwrite` and
+  `window_unmodeled`/`window_degraded` quarantine bounds in `sigil-vt` with
+  `conformance` cross-checks against `libghostty-vt`.
+- **CLI process contract & benchmarks:** Enforced exit codes (`0` OK, `1`
+  runtime/I/O/Flag/invalid verification, `2` Deny via `--fail-on`, `64`
+  `EX_USAGE`), piped `auto` JSON error envelope (`schema_version: 1`), global
+  `--max-input-bytes` (`1..=64 MiB`) bounded reads, CWD-independent DLP pattern
+  resolution, lazy per-command context resolution, and warm-up / `median_round_ns` /
+  `p95_round_ns` / `throughput` (`>=1 MB`) benchmark reporting.
+
 ## [0.4.1] - 2026-12-01
 
 Security, delegation confinement, and crash-safety hardening pass audited
@@ -147,7 +246,8 @@ RIC v0.2 recursive delegation leases and security hardening. See the
 The representation integrity engine. See the
 [release notes](https://github.com/ckodex-labs/ckodex-sigil-ric/releases/tag/v0.3.1).
 
-[Unreleased]: https://github.com/ckodex-labs/ckodex-sigil-ric/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/ckodex-labs/ckodex-sigil-ric/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/ckodex-labs/ckodex-sigil-ric/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/ckodex-labs/ckodex-sigil-ric/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ckodex-labs/ckodex-sigil-ric/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/ckodex-labs/ckodex-sigil-ric/compare/v0.3.1...v0.3.2
