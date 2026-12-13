@@ -14,26 +14,20 @@ impl VirtualWindow {
             params
                 .split(|&b| b == b';')
                 .nth(i)
-                .and_then(crate::digits)
-                .map_or(dflt, |v| v as usize)
+                .and_then(crate::parser::csi_param)
+                .unwrap_or(dflt)
         };
         match command {
             "cursor_up" | "cursor_down" | "cursor_forward" | "cursor_back" | "cursor_next_line"
             | "cursor_prev_line" | "cursor_column" | "cursor_row" | "cursor_position" => {
                 self.move_cursor(command, p(0, 1), p(1, 1))
             }
-            "erase_line" => {
-                let r = self.row * COLS;
-                match p(0, 0) {
-                    0 => self.erase_range(r + self.col, r + COLS),
-                    1 => self.erase_range(r, r + self.col + 1),
-                    _ => self.erase_range(r, r + COLS),
-                }
-            }
+            "erase_line" => self.erase_line_mode(p(0, 0)),
             "erase_display" => self.erase_display(p(0, 0)),
             "erase_chars" => {
                 let s = self.row * COLS + self.col;
-                self.erase_range(s, s + p(0, 1))
+                let end = s.saturating_add(p(0, 1)).min(self.row * COLS + COLS);
+                self.erase_range(s, end);
             }
             "delete_chars" => self.shift_cells(p(0, 1), false),
             "insert_chars" => self.shift_cells(p(0, 1), true),
@@ -95,12 +89,12 @@ impl VirtualWindow {
         };
         match command {
             "cursor_up" => self.row = self.row.saturating_sub(a).max(floor),
-            "cursor_down" => self.row = (self.row + a).min(ceil),
-            "cursor_forward" => self.col = (self.col + a).min(COLS - 1),
+            "cursor_down" => self.row = self.row.saturating_add(a).min(ceil),
+            "cursor_forward" => self.col = self.col.saturating_add(a).min(COLS - 1),
             "cursor_back" => self.col = self.col.saturating_sub(a),
             "cursor_next_line" => {
                 self.col = 0;
-                self.row = (self.row + a).min(ceil); // CNL clamps — only LF scrolls
+                self.row = self.row.saturating_add(a).min(ceil); // CNL clamps — only LF scrolls
             }
             "cursor_prev_line" => {
                 self.col = 0;
@@ -131,6 +125,16 @@ impl VirtualWindow {
         self.scroll_top = t;
         self.scroll_bottom = b;
         self.home();
+    }
+
+    fn erase_line_mode(&mut self, mode: usize) {
+        let r = self.row * COLS;
+        match mode {
+            0 => self.erase_range(r + self.col, r + COLS),
+            1 => self.erase_range(r, r + self.col + 1),
+            2 => self.erase_range(r, r + COLS),
+            _ => {}
+        }
     }
 
     /// Cursor home: the scroll region's top-left under DECOM, the

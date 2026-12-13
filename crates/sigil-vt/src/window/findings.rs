@@ -11,6 +11,9 @@ use sigil_core::types::ByteRange;
 /// kept and reported once as a `window_degraded` marker — suppression
 /// is itself evidence, never silent.
 const MAX_FINDINGS: usize = 128;
+/// Cap buffered cell-overwrite events so repeated overwrites without
+/// erases/scrolls cannot accumulate unbounded memory.
+const MAX_OVERWRITES: usize = ROWS * COLS;
 
 /// A cell-overwrite event: window position + stream offsets of what
 /// was displayed and what replaced it.
@@ -35,6 +38,9 @@ pub(super) struct RowSnap {
 #[derive(Default)]
 pub(super) struct RowState {
     pub(super) snap: Option<RowSnap>,
+    /// True once a printable byte has been written to the row after an
+    /// erase/delete snapshot in the current epoch.
+    pub(super) rewritten: bool,
     /// A byte ≥0x80 was written here — glyph cells desync from byte
     /// cells, so precise repaint evidence on this row is unreliable.
     pub(super) nonascii: bool,
@@ -43,6 +49,10 @@ pub(super) struct RowState {
 }
 
 impl VirtualWindow {
+    fn is_saturated(&self) -> bool {
+        self.findings.len() >= MAX_FINDINGS && self.overflow.is_some()
+    }
+
     /// Bounded find push — overflow is remembered, not dropped silent.
     pub(super) fn push_finding(&mut self, f: (ByteRange, &'static str, String)) {
         if self.findings.len() < MAX_FINDINGS {
@@ -64,6 +74,9 @@ impl VirtualWindow {
         new: u8,
         new_pos: usize,
     ) {
+        if self.is_saturated() {
+            return;
+        }
         let alt = self.on_alt;
         if self.rows_ref(alt)[row].nonascii {
             if !self.rows_ref(alt)[row].deg_fired {
@@ -85,6 +98,10 @@ impl VirtualWindow {
             new,
             new_pos,
         });
+        if self.overwrites.len() >= MAX_OVERWRITES {
+            self.flush_events(alt);
+            self.flush_events(!alt);
+        }
     }
 
     /// Evaluate a row at an epoch boundary: flagged rows degrade when
@@ -92,6 +109,12 @@ impl VirtualWindow {
     /// otherwise compare the pre-erase snapshot against the content
     /// shown since (epoch semantics — every erase re-arms the check).
     pub(super) fn eval_row(&mut self, alt: bool, row: usize, destructive: bool) {
+        if self.is_saturated() {
+            let st_mut = &mut self.rows_at(alt)[row];
+            st_mut.snap = None;
+            st_mut.rewritten = false;
+            return;
+        }
         let st = &self.rows_ref(alt)[row];
         if st.nonascii {
             if destructive || st.snap.is_some() {
@@ -99,9 +122,15 @@ impl VirtualWindow {
             }
             return;
         }
+        if !st.rewritten {
+            return;
+        }
         if let Some(f) = self.row_finding(alt, row) {
             self.push_finding(f);
         }
+        let st_mut = &mut self.rows_at(alt)[row];
+        st_mut.snap = None;
+        st_mut.rewritten = false;
     }
 
     /// `window_degraded` for a flagged row at an erase/scroll eval —

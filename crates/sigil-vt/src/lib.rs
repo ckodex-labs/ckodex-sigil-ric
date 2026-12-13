@@ -113,9 +113,11 @@ fn high_byte_dispatch(
         Some(('\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}', len)) => {
             st_end(bytes, i + len, i, out, TerminalSequenceKind::Dcs)
         }
-        Some((_, len)) => {
-            for (offset, &byte) in bytes[i..i + len].iter().enumerate() {
-                feed_plain(byte, i + offset, win);
+        Some((ch, len)) => {
+            if ch >= '\u{00A0}' {
+                for (offset, &byte) in bytes[i..i + len].iter().enumerate() {
+                    win.write(byte, i + offset);
+                }
             }
             i + len
         }

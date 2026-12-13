@@ -137,12 +137,31 @@ pub(crate) fn find_terminator(bytes: &[u8], mut i: usize, stop_on_bel: bool) -> 
 
 /// Parse a field of pure ASCII digits into a u16 (None on empty/overflow).
 pub(crate) fn digits(field: &[u8]) -> Option<u16> {
-    if field.is_empty() || !field.iter().all(|b| b.is_ascii_digit()) {
+    if field.is_empty() {
         return None;
     }
-    field.iter().try_fold(0u16, |acc, b| {
+    field.iter().try_fold(0u16, |acc, &b| {
+        if !b.is_ascii_digit() {
+            return None;
+        }
         acc.checked_mul(10)?.checked_add((b - b'0') as u16)
     })
+}
+
+/// Parse a CSI numeric parameter, saturating overflow to `u16::MAX`
+/// (None on empty or non-digit fields so callers still apply defaults).
+pub(crate) fn csi_param(field: &[u8]) -> Option<usize> {
+    if field.is_empty() {
+        return None;
+    }
+    let mut acc = 0u16;
+    for &b in field {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.saturating_mul(10).saturating_add((b - b'0') as u16);
+    }
+    Some(acc as usize)
 }
 
 fn csi_introducer_len(seq_bytes: &[u8]) -> usize {
@@ -199,22 +218,26 @@ fn csi_command(seq_bytes: &[u8]) -> &'static str {
 /// Skips extended color arguments (`38;5;N`, `38;2;R;G;B`, etc.) and
 /// colon-subparameterized groups (`38:5:8`).
 fn sgr_conceals(params: &[u8]) -> bool {
-    let parts: Vec<&[u8]> = params.split(|&b| b == b';').collect();
-    let mut i = 0;
-    while i < parts.len() {
-        let p = parts[i];
+    let mut parts = params.split(|&b| b == b';').peekable();
+    while let Some(p) = parts.next() {
         if p.contains(&b':') {
-            i += 1;
             continue;
         }
         match digits(p) {
             Some(8) => return true,
-            Some(38 | 48 | 58) => match parts.get(i + 1).and_then(|next| digits(next)) {
-                Some(5) => i += 3,
-                Some(2) => i += 5,
-                _ => i += 1,
+            Some(38 | 48 | 58) => match parts.peek().copied().and_then(digits) {
+                Some(5) => {
+                    parts.next();
+                    parts.next();
+                }
+                Some(2) => {
+                    for _ in 0..4 {
+                        parts.next();
+                    }
+                }
+                _ => {}
             },
-            _ => i += 1,
+            _ => {}
         }
     }
     false
@@ -248,9 +271,15 @@ fn csi_params(seq: &[u8]) -> &[u8] {
 }
 
 fn csi_detail(seq: &[u8], command: &str) -> String {
+    const MAX_DETAIL_PARAMS: usize = 128;
     let params = csi_params(seq);
     if params.is_empty() {
         command.to_string()
+    } else if params.len() > MAX_DETAIL_PARAMS {
+        format!(
+            "{command} params \"{}…\"",
+            String::from_utf8_lossy(&params[..MAX_DETAIL_PARAMS])
+        )
     } else {
         format!("{command} params \"{}\"", String::from_utf8_lossy(params))
     }

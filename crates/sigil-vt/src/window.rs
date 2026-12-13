@@ -16,9 +16,10 @@
 //! evaluate at eviction), raw-stream semantics (LF ≠ CR+LF).
 
 mod findings;
+mod grid;
 mod ops;
 
-use findings::{Overwrite, RowSnap, RowState};
+use findings::{Overwrite, RowState};
 use sigil_core::types::ByteRange;
 
 /// Window geometry: a sliding 200×48 grid. Anything older has already
@@ -163,9 +164,13 @@ impl VirtualWindow {
         if old != 0 && old != b && old_src != NO_SRC {
             self.record_overwrite(self.row, self.col, old, old_src, b, pos);
         }
+        let r = self.row;
+        let st = &mut self.rows_mut()[r];
+        if st.snap.is_some() {
+            st.rewritten = true;
+        }
         if b >= 0x80 {
-            let r = self.row;
-            self.rows_mut()[r].nonascii = true;
+            st.nonascii = true;
         }
         self.col += 1;
         if self.col == COLS {
@@ -224,174 +229,6 @@ impl VirtualWindow {
             self.slide(1, false, false);
         } else {
             self.row = (self.row + 1).min(ROWS - 1);
-        }
-    }
-
-    /// Shift rows inside the scroll region only. `down` inserts blanks
-    /// at the region top (SU drops top rows; SD bottom). Rows leaving
-    /// the region are evaluated; row state moves with its content.
-    pub(super) fn slide(&mut self, n: usize, down: bool, destructive: bool) {
-        let (top, bottom) = (self.scroll_top, self.scroll_bottom);
-        let n = n.min(bottom + 1 - top);
-        let alt = self.on_alt;
-        if down {
-            for r in (bottom + 1 - n)..=bottom {
-                self.eval_row(alt, r, destructive);
-            }
-        } else {
-            for r in top..top + n {
-                self.eval_row(alt, r, destructive);
-            }
-        }
-        self.flush_events(alt);
-        let (a, b) = (top * COLS, (bottom + 1) * COLS);
-        let g = self.grid();
-        if down {
-            g.copy_within(a..b - n * COLS, a + n * COLS);
-            for c in &mut g[a..a + n * COLS] {
-                *c = Cell::default();
-            }
-        } else {
-            g.copy_within(a + n * COLS..b, a);
-            for c in &mut g[b - n * COLS..b] {
-                *c = Cell::default();
-            }
-        }
-        let s = self.rows_mut();
-        if bottom >= n && bottom - n >= top {
-            if down {
-                for r in (top..=bottom - n).rev() {
-                    s[r + n] = std::mem::take(&mut s[r]);
-                }
-            } else {
-                for r in top..=bottom - n {
-                    s[r] = std::mem::take(&mut s[r + n]);
-                }
-            }
-        }
-    }
-
-    /// Clear cells in [start, end) into their row snapshots. All
-    /// erase ops clear pending-wrap (ghostty `cursorResetWrap`).
-    /// Each affected row is evaluated first — every erase is an epoch
-    /// boundary, so `A → erase → B → erase → A` cannot launder the
-    /// transient `B` (the first-snapshot-only blind spot).
-    fn erase_range(&mut self, start: usize, end: usize) {
-        self.pending_wrap = false;
-        let alt = self.on_alt;
-        let end = end.min(self.grid().len());
-        if start >= end {
-            return;
-        }
-        self.flush_events(alt);
-        let (r0, r1) = (start / COLS, ((end - 1) / COLS).min(ROWS - 1));
-        for r in r0..=r1 {
-            self.eval_row(alt, r, true);
-        }
-        for idx in start..end {
-            let (ch, src) = (self.grid()[idx].ch, self.grid()[idx].src);
-            if ch == 0 {
-                continue;
-            }
-            let (row, col) = (idx / COLS, idx % COLS);
-            let snap = self.rows_mut()[row].snap.get_or_insert_with(|| RowSnap {
-                text: vec![0; COLS],
-                srcs: vec![NO_SRC; COLS],
-            });
-            snap.text[col] = ch;
-            snap.srcs[col] = src;
-            self.grid()[idx].ch = 0;
-        }
-        // A row gone fully blank sheds its non-ASCII flag: fresh
-        // content written afterwards is byte-trackable again.
-        for r in r0..=r1 {
-            if self.grid_ref(alt)[r * COLS..(r + 1) * COLS]
-                .iter()
-                .all(|c| c.ch == 0)
-            {
-                let st = &mut self.rows_at(alt)[r];
-                st.nonascii = false;
-                st.deg_fired = false;
-            }
-        }
-    }
-
-    fn erase_display(&mut self, mode: usize) {
-        let at = self.row * COLS + self.col;
-        match mode {
-            0 => self.erase_range(at, ROWS * COLS),
-            1 => self.erase_range(0, at + 1),
-            _ => self.erase_range(0, ROWS * COLS),
-        }
-    }
-
-    /// DCH pulls the row's tail left; ICH (`right`) pushes blanks in.
-    /// Both clear pending-wrap via `cursorResetWrap`.
-    fn shift_cells(&mut self, count: usize, right: bool) {
-        self.pending_wrap = false;
-        let (row, col) = (self.row, self.col);
-        let g = self.grid();
-        let (at, re) = (row * COLS + col, row * COLS + COLS);
-        let n = count.min(COLS - col);
-        if right {
-            g.copy_within(at..re - n, at + n);
-            for c in &mut g[at..at + n] {
-                *c = Cell::default();
-            }
-        } else {
-            g.copy_within(at + n..re, at);
-            for c in &mut g[re - n..re] {
-                *c = Cell::default();
-            }
-        }
-    }
-
-    /// DL/IL shift rows inside the scroll region — a no-op when the
-    /// cursor is outside it (ghostty `insertLines`/`deleteLines`).
-    /// Evicted rows are evaluated first; row state moves with content.
-    /// The cursor lands on the left margin of its row (xterm/DEC).
-    fn shift_lines(&mut self, count: usize, insert: bool) {
-        if self.row < self.scroll_top || self.row > self.scroll_bottom {
-            return;
-        }
-        self.col = 0;
-        self.pending_wrap = false;
-        let (row, alt, bottom) = (self.row, self.on_alt, self.scroll_bottom);
-        let n = count.min(bottom + 1 - row);
-        if insert {
-            for r in (bottom + 1 - n)..=bottom {
-                self.eval_row(alt, r, true);
-            }
-        } else {
-            for r in row..row + n {
-                self.eval_row(alt, r, true);
-            }
-        }
-        self.flush_events(alt);
-        let (a, b) = (row * COLS, (bottom + 1) * COLS);
-        let g = self.grid();
-        if insert {
-            g.copy_within(a..b - n * COLS, a + n * COLS);
-            for c in &mut g[a..a + n * COLS] {
-                *c = Cell::default();
-            }
-        } else {
-            g.copy_within(a + n * COLS..b, a);
-            for c in &mut g[b - n * COLS..b] {
-                *c = Cell::default();
-            }
-        }
-        let s = self.rows_mut();
-        if bottom >= n && bottom - n >= row {
-            if insert {
-                for r in (row..=bottom - n).rev() {
-                    s[r + n] = std::mem::take(&mut s[r]);
-                }
-            } else {
-                for r in row..=bottom - n {
-                    s[r] = std::mem::take(&mut s[r + n]);
-                }
-            }
         }
     }
 

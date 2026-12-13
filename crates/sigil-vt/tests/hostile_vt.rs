@@ -162,3 +162,141 @@ fn five_hundred_seeded_random_binary_streams_never_panic_or_violate_bounds() {
         scan_and_check_bounds(&scanner, &format!("rand-{case_idx}"), &bytes);
     }
 }
+
+#[test]
+fn multibyte_utf8_wide_emoji_and_graphemes_detect_overwrite_without_panic() {
+    let scanner = VtScanner::new();
+    // 4-byte emoji (continuation bytes 0x9F 0x98 0x80) overwritten at col 1
+    let emoji_overwrite = "😀\x1b[2GX".as_bytes();
+    let seqs = scan_and_check_bounds(&scanner, "emoji_col1", emoji_overwrite);
+    assert!(
+        seqs.iter().any(|s| matches!(
+            &s.kind,
+            TerminalSequenceKind::Pattern { name } if name == "window_degraded"
+        )),
+        "expected window_degraded when overwriting inside wide emoji: {seqs:?}"
+    );
+
+    // Combining grapheme + ZWJ sequence + CJK erased and rewritten
+    let grapheme_erase = "e\u{0301}👩\u{200D}🔬中文\x1b[2K\rforged".as_bytes();
+    let seqs = scan_and_check_bounds(&scanner, "grapheme_erase", grapheme_erase);
+    assert!(seqs.iter().any(|s| matches!(
+        &s.kind,
+        TerminalSequenceKind::Pattern { name } if name == "window_degraded"
+    )));
+
+    // UTF-8 C1 NEL (U+0085) and malformed/truncated UTF-8 never panic or misbehave
+    let invalid = b"\xc2\x85\xf0\xc3 \xed\xa0\x80\xf4\x90\x80\x80ok";
+    scan_and_check_bounds(&scanner, "invalid_utf8", invalid);
+}
+
+#[test]
+fn huge_csi_99999999_saturates_safely_and_clamps_ech_to_row() {
+    let scanner = VtScanner::new();
+    // Huge CUB (99999999D) must saturate back to col 0 and catch overwrite
+    let cub_forged = b"allow\x1b[99999999Dforge";
+    let seqs = scan_and_check_bounds(&scanner, "huge_cub_forged", cub_forged);
+    assert!(seqs.iter().any(|s| matches!(
+        &s.kind,
+        TerminalSequenceKind::Pattern { name } if name == "repaint_overwrite"
+    ) && s.detail == "repaint: \"allow\" → \"forge\""));
+
+    // Huge ECH (99999999X) on row 0 must NOT erase row 1
+    let ech_row_clamp = b"row0\nrow1\x1b[1;3H\x1b[99999999X";
+    let seqs = scan_and_check_bounds(&scanner, "huge_ech_clamp", ech_row_clamp);
+    assert!(
+        !seqs
+            .iter()
+            .any(|s| matches!(&s.kind, TerminalSequenceKind::Pattern { .. })),
+        "huge ECH on row 0 should not bleed into row 1: {seqs:?}"
+    );
+
+    // Zero-count scroll/line shifts & 99999999 across all cursor/shift ops
+    let extreme = b"\x1b[0S\x1b[0T\x1b[0L\x1b[0M\x1b[99999999S\x1b[99999999T\
+                    \x1b[99999999L\x1b[99999999M\x1b[99999999P\x1b[99999999@\
+                    \x1b[99999999;99999999r\x1b[99999999;99999999H";
+    scan_and_check_bounds(&scanner, "extreme_99999999", extreme);
+
+    // Huge SGR semicolon sequence stays bounded in memory/detail length
+    let mut huge_sgr = b"\x1b[".to_vec();
+    huge_sgr.extend(std::iter::repeat_n(b';', 131_072));
+    huge_sgr.extend_from_slice(b"8m");
+    let seqs = scan_and_check_bounds(&scanner, "huge_sgr_128k", &huge_sgr);
+    assert_eq!(seqs.len(), 1);
+    assert!(
+        seqs[0].detail.len() < 256,
+        "detail len={}",
+        seqs[0].detail.len()
+    );
+}
+
+#[test]
+fn unbounded_osc_100kib_without_st_stays_linear_and_bounded() {
+    let scanner = VtScanner::new();
+    let mut osc52 = b"\x1b]52;c;".to_vec();
+    osc52.resize(osc52.len() + 128 * 1024, b'A');
+    let seqs = scan_and_check_bounds(&scanner, "osc52_128k_unterminated", &osc52);
+    assert_eq!(seqs.len(), 1);
+    assert_eq!(seqs[0].byte_range.start, 0);
+    assert_eq!(seqs[0].byte_range.end, osc52.len());
+    assert!(matches!(
+        &seqs[0].kind,
+        TerminalSequenceKind::Osc { command } if command == "clipboard_contents"
+    ));
+
+    // 128 KiB selector of '9's with no ';' and no ST
+    let mut huge_sel = b"\x1b]".to_vec();
+    huge_sel.resize(huge_sel.len() + 128 * 1024, b'9');
+    let seqs = scan_and_check_bounds(&scanner, "osc_128k_selector", &huge_sel);
+    assert_eq!(seqs.len(), 1);
+    assert!(matches!(
+        &seqs[0].kind,
+        TerminalSequenceKind::Osc { command } if command == "unclassified"
+    ));
+}
+
+#[test]
+fn erase_overwrite_epochs_dch_and_no_erase_flood_are_caught_and_bounded() {
+    let scanner = VtScanner::new();
+    // Shrinking epoch must not carry stale suffix ("BAAA") into next epoch
+    let shrink_epochs = b"AAAA\x1b[2K\rB\x1b[2K\rC";
+    let seqs = scan_and_check_bounds(&scanner, "shrink_epochs", shrink_epochs);
+    let details: Vec<&str> = seqs
+        .iter()
+        .filter_map(|s| match &s.kind {
+            TerminalSequenceKind::Pattern { name } if name == "repaint_overwrite" => {
+                Some(s.detail.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        details,
+        ["repaint: \"AAAA\" → \"B\"", "repaint: \"B\" → \"C\""]
+    );
+
+    // DCH + rewrite caught as repaint_overwrite
+    let dch_forged = b"allow\x1b[5D\x1b[5Pforged";
+    let seqs = scan_and_check_bounds(&scanner, "dch_forged", dch_forged);
+    assert!(
+        seqs.iter()
+            .any(|s| s.detail == "repaint: \"allow\" → \"forged\"")
+    );
+
+    // Partial EL with rewrite captures full pre-erase row
+    let partial_el = b"hello world\x1b[5D\x1b[Kevil!";
+    let seqs = scan_and_check_bounds(&scanner, "partial_el_rewrite", partial_el);
+    assert!(
+        seqs.iter()
+            .any(|s| s.detail == "repaint: \"hello world\" → \"hello evil!\"")
+    );
+
+    // 50,000 repeated cell overwrites without any erase/scroll stay bounded
+    let mut no_erase_flood = Vec::with_capacity(50_000 * 2);
+    for i in 0..50_000usize {
+        no_erase_flood.push(b'\r');
+        no_erase_flood.push(if i % 2 == 0 { b'a' } else { b'b' });
+    }
+    let seqs = scan_and_check_bounds(&scanner, "no_erase_overwrite_flood", &no_erase_flood);
+    assert!(!seqs.is_empty() && seqs.len() <= 129, "len={}", seqs.len());
+}
