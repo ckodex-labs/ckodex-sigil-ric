@@ -630,6 +630,19 @@ fn max_input_bytes_enforces_limit_on_scan_stdin_and_perceive() {
     assert_eq!(perc_out.status.code(), Some(1));
     let perc_err: serde_json::Value = serde_json::from_slice(&perc_out.stderr).unwrap();
     assert_eq!(perc_err["error"]["code"], "input_too_large");
+
+    let inline_out = sigil(&[
+        "--format",
+        "json",
+        "--max-input-bytes",
+        "8",
+        "scan",
+        "--text",
+        "0123456789abcdef",
+    ]);
+    assert_eq!(inline_out.status.code(), Some(1));
+    let inline_err: serde_json::Value = serde_json::from_slice(&inline_out.stderr).unwrap();
+    assert_eq!(inline_err["error"]["code"], "input_too_large");
 }
 
 #[test]

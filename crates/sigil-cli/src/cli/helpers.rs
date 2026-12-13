@@ -282,7 +282,14 @@ pub fn read_batch_text_with_limit(
             Ok(serde_json::from_str(&read_stdin_with_limit(max_bytes)?)?)
         }
         (Some(path), true) => load_json_array_with_limit(Some(path), max_bytes),
-        (None, false) => Ok(command.text.clone()),
+        (None, false) => {
+            let total = command
+                .text
+                .iter()
+                .fold(0u64, |acc, s| acc.saturating_add(s.len() as u64));
+            ensure_within_limit(total, max_bytes)?;
+            Ok(command.text.clone())
+        }
         (Some(_), false) => Err(anyhow!("--input and --text are mutually exclusive")),
         (None, true) => Err(anyhow!(
             "provide either --input or one or more --text values"
@@ -321,6 +328,15 @@ pub fn read_command_text(input: &Option<PathBuf>, text: &Option<String>) -> Resu
     read_command_text_with_limit(input, text, MAX_INPUT_BYTES)
 }
 
+fn ensure_within_limit(bytes_len: u64, max_bytes: u64) -> Result<()> {
+    if bytes_len > max_bytes {
+        return Err(anyhow!(
+            "input exceeds maximum allowed size ({max_bytes} bytes)"
+        ));
+    }
+    Ok(())
+}
+
 pub fn read_command_text_with_limit(
     input: &Option<PathBuf>,
     text: &Option<String>,
@@ -329,7 +345,10 @@ pub fn read_command_text_with_limit(
     match (input, text) {
         (Some(path), None) if path.as_os_str() == "-" => read_stdin_with_limit(max_bytes),
         (Some(path), None) => read_bounded_to_string(path, max_bytes, "input"),
-        (None, Some(text)) => Ok(text.clone()),
+        (None, Some(text)) => {
+            ensure_within_limit(text.len() as u64, max_bytes)?;
+            Ok(text.clone())
+        }
         (Some(_), Some(_)) => Err(anyhow!("--input and --text are mutually exclusive")),
         // Piped stdin is an implicit source so `cat payload | sigil-cli scan`
         // works; an interactive terminal errors instead of blocking. Empty
