@@ -1018,3 +1018,150 @@ fn cli_policy_loads_external_custom_dlp_pattern_file_and_fails_on_missing() {
         "missing custom pattern file must fail closed"
     );
 }
+
+#[test]
+fn cli_policy_resolves_relative_custom_dlp_pattern_from_other_cwd() {
+    let dir = tmpdir();
+    let other_cwd = tmpdir();
+    let pat_dir = dir.path().join("patterns");
+    std::fs::create_dir_all(&pat_dir).unwrap();
+    let pat = pat_dir.join("tokens.toml");
+    std::fs::write(&pat, "patterns = [\"RELTOK-[0-9]{4}\"]").unwrap();
+    let policy = dir.path().join("policy.toml");
+    std::fs::write(
+        &policy,
+        "[scan.dlp]\ncustom_patterns = [\"patterns/tokens.toml\"]\n",
+    )
+    .unwrap();
+
+    let hit = Command::new(env!("CARGO_BIN_EXE_sigil-cli"))
+        .current_dir(other_cwd.path())
+        .args([
+            "--policy",
+            policy.to_str().unwrap(),
+            "scan",
+            "--text",
+            "leaked RELTOK-9876",
+        ])
+        .output()
+        .expect("spawn sigil-cli");
+    let res = ok_result(&hit);
+    assert!(
+        !res["assessment"]["dlp_findings"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "relative custom DLP resolved from policy parent must record finding: {res}"
+    );
+}
+
+fn assert_key_file_hint(args: &[&str], expect_hint_field: bool) {
+    let out = sigil(args);
+    let res = fail_result(&out);
+    assert_eq!(res["valid"], false, "expected invalid: {res}");
+    assert!(
+        res["error"].as_str().unwrap().contains("--key-file"),
+        "expected --key-file hint in error: {res}"
+    );
+    if expect_hint_field {
+        assert!(
+            res["hint"].as_str().unwrap().contains("--key-file"),
+            "expected --key-file hint field: {res}"
+        );
+    }
+}
+
+#[test]
+fn key_flag_with_existing_path_surfaces_key_file_hint() {
+    let dir = tmpdir();
+    let (priv_path, _) = keygen_in(dir.path());
+    let pub_path = dir.path().join("k.pub.pem");
+    let (priv_s, pub_s) = (priv_path.to_str().unwrap(), pub_path.to_str().unwrap());
+
+    let scan = sigil(&["--signing-key", priv_s, "scan", "--text", "hello world"]);
+    assert!(scan.status.success());
+    let receipt_path = dir.path().join("receipt.json");
+    std::fs::write(&receipt_path, &scan.stdout).unwrap();
+    let rec_s = receipt_path.to_str().unwrap();
+    assert_key_file_hint(
+        &["verify-receipt", "--receipt", rec_s, "--key", pub_s],
+        true,
+    );
+
+    let attest = sigil(&["attest", "--receipt", rec_s, "--signing-key", priv_s]);
+    assert!(attest.status.success());
+    let att_path = dir.path().join("att.json");
+    std::fs::write(&att_path, &attest.stdout).unwrap();
+    assert_key_file_hint(
+        &[
+            "verify-attestation",
+            "--attestation",
+            att_path.to_str().unwrap(),
+            "--key",
+            pub_s,
+        ],
+        true,
+    );
+
+    let lease_path = dir.path().join("lease.json");
+    let lease_s = lease_path.to_str().unwrap();
+    let lease_create = sigil(&[
+        "--signing-key",
+        priv_s,
+        "lease-create",
+        "--delegatee",
+        "agent://worker",
+        "-c",
+        "read:src/*",
+        "--receipt",
+        rec_s,
+        "--out",
+        lease_s,
+    ]);
+    assert!(lease_create.status.success());
+    assert_key_file_hint(&["lease-verify", "--lease", lease_s, "--key", pub_s], false);
+
+    let env_path = dir.path().join("env.json");
+    let env_s = env_path.to_str().unwrap();
+    let env_create = sigil(&[
+        "--signing-key",
+        priv_s,
+        "envelope-create",
+        "--lease",
+        lease_s,
+        "--receipt",
+        rec_s,
+        "--payload",
+        "hello world",
+        "--out",
+        env_s,
+    ]);
+    assert!(env_create.status.success());
+    assert_key_file_hint(
+        &["envelope-verify", "--envelope", env_s, "--key", pub_s],
+        false,
+    );
+}
+
+#[test]
+fn read_bounded_to_string_rejects_oversized_and_non_regular_files() {
+    let dir = tmpdir();
+    let dir_err = sigil_cli::read_bounded_to_string(dir.path(), 1024, "test")
+        .expect_err("directory must be rejected");
+    assert!(dir_err.to_string().contains("not a regular file"));
+
+    let exact_path = dir.path().join("exact.txt");
+    std::fs::write(&exact_path, "12345").unwrap();
+    assert_eq!(
+        sigil_cli::read_bounded_to_string(&exact_path, 5, "test").unwrap(),
+        "12345"
+    );
+
+    let over_err = sigil_cli::read_bounded_to_string(&exact_path, 4, "test")
+        .expect_err("oversized file must be rejected");
+    assert!(
+        over_err
+            .to_string()
+            .contains("exceeds maximum allowed size")
+    );
+}

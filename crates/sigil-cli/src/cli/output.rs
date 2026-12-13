@@ -9,6 +9,61 @@ pub fn print_json<T: Serialize>(value: &T) -> Result<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+pub struct ErrorEnvelope<'a> {
+    pub schema_version: u32,
+    pub error: ErrorDetail<'a>,
+}
+
+#[derive(Serialize)]
+pub struct ErrorDetail<'a> {
+    pub code: &'a str,
+    pub message: &'a str,
+    pub hint: Option<&'a str>,
+}
+
+pub fn wants_json(format: OutputFormat) -> bool {
+    match format {
+        OutputFormat::Auto => !std::io::stdout().is_terminal(),
+        OutputFormat::Json => true,
+        OutputFormat::Human => false,
+    }
+}
+
+pub fn emit_error(
+    format: OutputFormat,
+    code: &str,
+    message: &str,
+    hint: Option<&str>,
+    debug_detail: Option<&str>,
+) {
+    if wants_json(format) {
+        let envelope = ErrorEnvelope {
+            schema_version: 1,
+            error: ErrorDetail {
+                code,
+                message,
+                hint,
+            },
+        };
+        if let Ok(rendered) = serde_json::to_string(&envelope) {
+            eprintln!("{rendered}");
+            return;
+        }
+    }
+    if let Some(detail) = debug_detail {
+        if let Some(hint) = hint {
+            eprintln!("{detail}\nhint: {hint}");
+        } else {
+            eprintln!("{detail}");
+        }
+    } else if let Some(hint) = hint {
+        eprintln!("error: {message}\nhint: {hint}");
+    } else {
+        eprintln!("error: {message}");
+    }
+}
+
 /// Resolved output presentation for one invocation. `auto` follows the
 /// terminal convention (human + color on a TTY, JSON when piped); the
 /// explicit modes force either side so scripts and tests are
@@ -22,11 +77,7 @@ pub struct Printer {
 impl Printer {
     pub fn detect(format: OutputFormat, color: ColorMode) -> Self {
         let tty = std::io::stdout().is_terminal();
-        let human = match format {
-            OutputFormat::Auto => tty,
-            OutputFormat::Human => true,
-            OutputFormat::Json => false,
-        };
+        let human = !wants_json(format);
         let color = match color {
             ColorMode::Always => true,
             ColorMode::Never => false,

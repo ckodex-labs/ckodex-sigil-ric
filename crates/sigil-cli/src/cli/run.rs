@@ -6,7 +6,7 @@ use clap::Parser;
 use sigil_core::policy::Policy;
 use sigil_core::signing::ReceiptSigner;
 use sigil_core::sink::JsonlEvidenceSink;
-use sigil_core::{TokenizerActor, Vocab};
+use sigil_core::{SigilError, TokenizerActor, Vocab};
 use sigil_sigstore::{OidcSource, SigstoreKeylessSigner};
 use std::sync::{Arc, Mutex};
 
@@ -15,20 +15,164 @@ mod gate;
 mod proof;
 mod text;
 
+/// BSD sysexits(3) `EX_USAGE` for command-line argument / usage errors.
+pub const EX_USAGE: i32 = 64;
+
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
     let format = cli.format;
-    dispatch(cli).map_err(|err| {
-        // Errors print here so --format json callers get a machine-readable
-        // envelope; main only maps Err to exit 1.
-        if matches!(format, OutputFormat::Json) {
-            eprintln!("{}", serde_json::json!({ "error": format!("{err:#}") }));
-        } else {
-            eprintln!("{err:?}");
-        }
-        err
+    dispatch(cli).inspect_err(|err| {
+        report_runtime_error(format, err);
     })
 }
+
+/// Entrypoint returning the process exit code:
+/// `0` = OK, `1` = runtime/I/O/Flag/verification invalid, `2` = Deny,
+/// `64` (`EX_USAGE`) = CLI argument/usage parse error.
+pub fn run_exit_code() -> i32 {
+    match Cli::try_parse() {
+        Ok(cli) => {
+            let format = cli.format;
+            match dispatch(cli) {
+                Ok(()) => 0,
+                Err(err) => {
+                    report_runtime_error(format, &err);
+                    1
+                }
+            }
+        }
+        Err(err) => handle_clap_error(err),
+    }
+}
+
+fn handle_clap_error(err: clap::Error) -> i32 {
+    use clap::error::ErrorKind;
+    if matches!(
+        err.kind(),
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+    ) {
+        let _ = err.print();
+        return 0;
+    }
+    let format = detect_format_from_args();
+    if wants_json(format) {
+        let raw = err.to_string();
+        let trimmed = raw.split("\n\nUsage:").next().unwrap_or(&raw).trim();
+        let summary = trimmed.strip_prefix("error: ").unwrap_or(trimmed);
+        emit_error(
+            format,
+            "usage_error",
+            summary,
+            Some("Run with --help for usage information."),
+            None,
+        );
+    } else {
+        let _ = err.print();
+    }
+    EX_USAGE
+}
+
+fn detect_format_from_args() -> OutputFormat {
+    let mut format = OutputFormat::Auto;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        let Some(s) = arg.to_str() else {
+            continue;
+        };
+        if let Some(val) = s.strip_prefix("--format=") {
+            if let Some(parsed) = parse_output_format(val) {
+                format = parsed;
+            }
+        } else if s == "--format"
+            && let Some(next) = args.next()
+            && let Some(val) = next.to_str()
+            && let Some(parsed) = parse_output_format(val)
+        {
+            format = parsed;
+        }
+    }
+    format
+}
+
+fn parse_output_format(val: &str) -> Option<OutputFormat> {
+    match val {
+        "auto" => Some(OutputFormat::Auto),
+        "json" => Some(OutputFormat::Json),
+        "human" => Some(OutputFormat::Human),
+        _ => None,
+    }
+}
+
+fn report_runtime_error(format: OutputFormat, err: &anyhow::Error) {
+    let (code, message, hint) = classify_error(err);
+    let detail = format!("{err:?}");
+    emit_error(format, code, &message, hint.as_deref(), Some(&detail));
+}
+
+fn classify_error(err: &anyhow::Error) -> (&'static str, String, Option<String>) {
+    let message = format!("{err:#}");
+    for cause in err.chain() {
+        if let Some(sigil_err) = cause.downcast_ref::<SigilError>() {
+            let code = match sigil_err {
+                SigilError::InputTooLarge => "input_too_large",
+                SigilError::InvalidUtf8 => "invalid_utf8",
+                SigilError::PolicyParse(_) => "invalid_policy",
+                SigilError::Json(_) => "invalid_json",
+                SigilError::Io(_) => "io_error",
+                SigilError::Schema(_) => "schema_error",
+                SigilError::Tokenizer(_) => "tokenizer_error",
+            };
+            return (code, message, None);
+        }
+        if cause.is::<std::io::Error>() {
+            return ("io_error", message, None);
+        }
+        if cause.is::<serde_json::Error>() {
+            return ("invalid_json", message, None);
+        }
+        if cause.is::<toml::de::Error>() {
+            return ("invalid_toml", message, None);
+        }
+    }
+    let hint = if message.contains("unknown tokenizer vocab") {
+        Some("Use `--vocab cl100k_base` or `--vocab o200k_base`.".to_string())
+    } else {
+        None
+    };
+    ("runtime_error", message, hint)
+}
+
+#[derive(Clone, Copy, Default)]
+struct ContextNeeds {
+    policy: bool,
+    vocab: bool,
+    signer: bool,
+    sink: bool,
+}
+
+const VOCAB_ONLY: ContextNeeds = ContextNeeds {
+    policy: false,
+    vocab: true,
+    signer: false,
+    sink: false,
+};
+
+const POLICY_VOCAB_SIGNER: ContextNeeds = ContextNeeds {
+    policy: true,
+    vocab: true,
+    signer: true,
+    sink: false,
+};
+
+const FULL_PIPELINE: ContextNeeds = ContextNeeds {
+    policy: true,
+    vocab: true,
+    signer: true,
+    sink: true,
+};
 
 /// Everything the global flags resolve to before a subcommand runs.
 struct Context {
@@ -41,18 +185,42 @@ struct Context {
     evidence_sink: Option<Arc<Mutex<JsonlEvidenceSink>>>,
 }
 
+struct GlobalOpts<'a> {
+    policy: Option<&'a std::path::PathBuf>,
+    vocab: &'a str,
+    signing_key: Option<&'a std::path::PathBuf>,
+    sigstore_keyless: bool,
+    evidence_log: Option<&'a std::path::PathBuf>,
+    format: OutputFormat,
+    color: ColorMode,
+}
+
 impl Context {
-    fn resolve(cli: &Cli) -> Result<Self> {
-        let printer = Printer::detect(cli.format, cli.color);
-        let policy = load_policy(cli.policy.as_ref())?;
-        let vocab_name = cli.vocab.clone();
+    fn resolve_for(opts: &GlobalOpts<'_>, needs: ContextNeeds) -> Result<Self> {
+        let printer = Printer::detect(opts.format, opts.color);
+        let policy = if needs.policy {
+            load_policy(opts.policy)?
+        } else {
+            Policy::default()
+        };
+        let vocab_name = opts.vocab.to_string();
         let vocab = Vocab::tiktoken(vocab_name.clone());
-        vocab.validate().map_err(|_| {
-            anyhow!("unknown tokenizer vocab `{vocab_name}` (try cl100k_base or o200k_base)")
-        })?;
+        if needs.vocab {
+            vocab.validate().map_err(|_| {
+                anyhow!("unknown tokenizer vocab `{vocab_name}` (try cl100k_base or o200k_base)")
+            })?;
+        }
         let actor = TokenizerActor::new(vocab.clone());
-        let receipt_signer = resolve_receipt_signer(cli)?;
-        let evidence_sink = open_evidence_sink(cli.evidence_log.as_ref())?;
+        let receipt_signer = if needs.signer {
+            resolve_receipt_signer(opts.signing_key, opts.sigstore_keyless)?
+        } else {
+            None
+        };
+        let evidence_sink = if needs.sink {
+            open_evidence_sink(opts.evidence_log)?
+        } else {
+            None
+        };
         Ok(Self {
             printer,
             policy,
@@ -65,10 +233,13 @@ impl Context {
     }
 }
 
-fn resolve_receipt_signer(cli: &Cli) -> Result<Option<Arc<dyn ReceiptSigner>>> {
-    if let Some(key_path) = cli.signing_key.as_ref() {
+fn resolve_receipt_signer(
+    signing_key: Option<&std::path::PathBuf>,
+    sigstore_keyless: bool,
+) -> Result<Option<Arc<dyn ReceiptSigner>>> {
+    if let Some(key_path) = signing_key {
         load_signing_key(Some(key_path))
-    } else if cli.sigstore_keyless {
+    } else if sigstore_keyless {
         let signer: Arc<dyn ReceiptSigner> = Arc::new(
             SigstoreKeylessSigner::new(&OidcSource::Ambient, false)
                 .map_err(|err| anyhow!("sigstore keyless: {err}"))?,
@@ -84,32 +255,70 @@ fn resolve_receipt_signer(cli: &Cli) -> Result<Option<Arc<dyn ReceiptSigner>>> {
 }
 
 fn dispatch(cli: Cli) -> Result<()> {
-    let ctx = Context::resolve(&cli)?;
+    let opts = GlobalOpts {
+        policy: cli.policy.as_ref(),
+        vocab: &cli.vocab,
+        signing_key: cli.signing_key.as_ref(),
+        sigstore_keyless: cli.sigstore_keyless,
+        evidence_log: cli.evidence_log.as_ref(),
+        format: cli.format,
+        color: cli.color,
+    };
+    let printer = Printer::detect(opts.format, opts.color);
     match cli.command {
-        Commands::Keygen(command) => proof::keygen(&ctx, &command),
+        Commands::Keygen(command) => proof::keygen(printer, &command),
         Commands::Completions(command) => {
             text::completions(&command);
             Ok(())
         }
-        Commands::Tokenize(command) | Commands::Scan(command) => text::scan(ctx, &command),
-        Commands::TokenizeBatch(command) => text::tokenize_batch(&ctx, &command),
-        Commands::Decode(command) => text::decode(&ctx, &command),
-        Commands::DecodeBatch(command) => text::decode_batch(&ctx, &command),
-        Commands::Bench(command) => bench::bench(&ctx, &command),
         Commands::Telemetry(command) => bench::telemetry(&command),
-        Commands::Mcp(command) => gate::mcp(ctx, command),
-        Commands::Probe(command) => gate::probe(&ctx, &command),
-        Commands::Multimodal(command) => gate::multimodal(ctx, command),
-        Commands::VerifyReceipt(command) => proof::verify_receipt(&ctx, &command),
-        Commands::Attest(command) => proof::attest(&ctx, &command),
-        Commands::Perceive(command) => gate::perceive(ctx, command),
-        Commands::VlmRequest(command) => gate::vlm_request(&ctx, &command),
-        Commands::VerifyAttestation(command) => proof::verify_attestation(&ctx, &command),
-        Commands::Sentinel(command) => gate::sentinel(ctx, &command),
-        Commands::LeaseCreate(command) => proof::lease_create(&ctx, &command),
-        Commands::LeaseVerify(command) => proof::lease_verify(&ctx, &command),
-        Commands::EnvelopeCreate(command) => proof::envelope_create(&ctx, &command),
-        Commands::EnvelopeVerify(command) => proof::envelope_verify(&ctx, &command),
-        Commands::LeaseRevoke(command) => proof::lease_revoke(&ctx, &command),
+        Commands::VerifyReceipt(command) => proof::verify_receipt(printer, &command),
+        Commands::Attest(command) => proof::attest(printer, &command),
+        Commands::VerifyAttestation(command) => proof::verify_attestation(printer, &command),
+        Commands::LeaseVerify(command) => proof::lease_verify(printer, &command),
+        Commands::EnvelopeVerify(command) => proof::envelope_verify(printer, &command),
+        Commands::LeaseRevoke(command) => proof::lease_revoke(printer, &command),
+        Commands::LeaseCreate(command) => {
+            let signer = resolve_receipt_signer(opts.signing_key, opts.sigstore_keyless)?;
+            proof::lease_create(printer, signer.as_deref(), &command)
+        }
+        Commands::EnvelopeCreate(command) => {
+            let signer = resolve_receipt_signer(opts.signing_key, opts.sigstore_keyless)?;
+            proof::envelope_create(printer, signer.as_deref(), &command)
+        }
+        other => dispatch_with_context(&opts, other),
+    }
+}
+
+fn dispatch_with_context(opts: &GlobalOpts<'_>, command: Commands) -> Result<()> {
+    match command {
+        Commands::Tokenize(c) | Commands::Scan(c) => {
+            text::scan(Context::resolve_for(opts, FULL_PIPELINE)?, &c)
+        }
+        Commands::Mcp(c) => gate::mcp(Context::resolve_for(opts, FULL_PIPELINE)?, c),
+        Commands::Sentinel(c) => gate::sentinel(Context::resolve_for(opts, FULL_PIPELINE)?, &c),
+        Commands::Multimodal(c) => {
+            gate::multimodal(Context::resolve_for(opts, POLICY_VOCAB_SIGNER)?, c)
+        }
+        Commands::Perceive(c) => {
+            gate::perceive(Context::resolve_for(opts, POLICY_VOCAB_SIGNER)?, c)
+        }
+        Commands::TokenizeBatch(c) => {
+            text::tokenize_batch(&Context::resolve_for(opts, VOCAB_ONLY)?, &c)
+        }
+        Commands::Decode(c) => text::decode(&Context::resolve_for(opts, VOCAB_ONLY)?, &c),
+        Commands::DecodeBatch(c) => {
+            text::decode_batch(&Context::resolve_for(opts, VOCAB_ONLY)?, &c)
+        }
+        Commands::Bench(c) => {
+            bench::bench(&Context::resolve_for(opts, ContextNeeds::default())?, &c)
+        }
+        Commands::Probe(c) => {
+            gate::probe(&Context::resolve_for(opts, ContextNeeds::default())?, &c)
+        }
+        Commands::VlmRequest(c) => {
+            gate::vlm_request(&Context::resolve_for(opts, ContextNeeds::default())?, &c)
+        }
+        _ => unreachable!("non-context commands dispatched earlier"),
     }
 }

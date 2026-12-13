@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use sigil_core::EcdsaP384Signer;
 use sigil_core::signing::ReceiptSigner;
 use std::fs;
-use std::path::PathBuf;
 
 #[derive(Debug, Serialize)]
 pub struct KeygenOutcome {
@@ -1271,14 +1270,24 @@ pub struct ReceiptVerificationOutcome {
     pub key_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+fn format_key_error(err_msg: String, hint: Option<String>) -> (Option<String>, Option<String>) {
+    match hint {
+        Some(h) => (Some(format!("{err_msg} (hint: {h})")), Some(h)),
+        None => (Some(err_msg), None),
+    }
 }
 
 pub fn verify_receipt_command(
     command: &VerifyReceiptCommand,
 ) -> Result<ReceiptVerificationOutcome> {
-    use sigil_core::receipt::{ReceiptVerifyError, verify_receipt_returning_key_id};
+    use crate::cli::helpers::{MAX_INPUT_BYTES, inline_key_path_hint, read_bounded_to_string};
+    use sigil_core::receipt::verify_receipt_returning_key_id;
 
-    let contents = fs::read_to_string(&command.receipt)?;
+    let contents = read_bounded_to_string(&command.receipt, MAX_INPUT_BYTES, "receipt")?;
     let mut value: serde_json::Value = serde_json::from_str(&contents)?;
     // Unwrap the CLI envelope (`{"result": …}`) if present, then accept
     // either a bare receipt object or a full SigilOutput (`receipt` field).
@@ -1304,14 +1313,17 @@ pub fn verify_receipt_command(
             algorithm: signature.map(|s| s.algorithm.clone()),
             key_id: Some(verified_key_id),
             error: None,
+            hint: None,
         }),
         Err(err) => {
-            let err: ReceiptVerifyError = err;
+            let hint = inline_key_path_hint(command.key.as_deref(), "--key-file");
+            let (error, hint) = format_key_error(err.to_string(), hint);
             Ok(ReceiptVerificationOutcome {
                 valid: false,
                 algorithm: signature.map(|s| s.algorithm.clone()),
                 key_id: signature.map(|s| s.key_id.clone()),
-                error: Some(err.to_string()),
+                error,
+                hint,
             })
         }
     }
@@ -1324,12 +1336,14 @@ pub struct AttestationVerificationOutcome {
     pub payload_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 fn resolve_receipt_key(command: &AttestCommand, signer: &EcdsaP384Signer) -> Result<String> {
+    use crate::cli::helpers::{MAX_KEY_BYTES, read_bounded_to_string};
     if let Some(ref path) = command.receipt_key_file {
-        return fs::read_to_string(path)
-            .with_context(|| format!("read receipt verification key {}", path.display()));
+        return read_bounded_to_string(path, MAX_KEY_BYTES, "receipt verification key");
     }
     if let Some(ref rk) = command.receipt_key {
         return Ok(rk.clone());
@@ -1343,12 +1357,17 @@ fn verify_receipt_before_attest(
     sig: &sigil_core::signing::ReceiptSignature,
     signer: &EcdsaP384Signer,
 ) -> Result<()> {
+    use crate::cli::helpers::inline_key_path_hint;
     use sigil_core::receipt::verify_receipt_inline_returning_key_id;
 
     let receipt_key = resolve_receipt_key(command, signer)?;
     let expected_key_id =
         verify_receipt_inline_returning_key_id(receipt, &receipt_key).map_err(|e| {
-            if command.receipt_key.is_none()
+            if let Some(hint) =
+                inline_key_path_hint(command.receipt_key.as_deref(), "--receipt-key-file")
+            {
+                anyhow!("receipt failed signature verification before attest: {e} (hint: {hint})")
+            } else if command.receipt_key.is_none()
                 && command.receipt_key_file.is_none()
                 && sig.key_id != signer.key_id()
             {
@@ -1369,10 +1388,10 @@ fn verify_receipt_before_attest(
 }
 
 pub fn attest_command(command: &AttestCommand) -> Result<sigil_core::attestation::DsseEnvelope> {
+    use crate::cli::helpers::{MAX_KEY_BYTES, read_bounded_to_string};
     use sigil_core::attestation::attest_representation;
 
-    let pem = fs::read_to_string(&command.signing_key)
-        .with_context(|| format!("read signing key {}", command.signing_key.display()))?;
+    let pem = read_bounded_to_string(&command.signing_key, MAX_KEY_BYTES, "signing key")?;
     let signer = EcdsaP384Signer::from_pkcs8_pem(&pem).map_err(|_| {
         anyhow!(
             "invalid PKCS#8 PEM signing key in {}",
@@ -1402,9 +1421,10 @@ pub fn attest_command(command: &AttestCommand) -> Result<sigil_core::attestation
 pub fn verify_attestation_command(
     command: &VerifyAttestationCommand,
 ) -> Result<AttestationVerificationOutcome> {
+    use crate::cli::helpers::{MAX_INPUT_BYTES, inline_key_path_hint, read_bounded_to_string};
     use sigil_core::attestation::{DsseEnvelope, verify_attestation};
 
-    let contents = fs::read_to_string(&command.attestation)?;
+    let contents = read_bounded_to_string(&command.attestation, MAX_INPUT_BYTES, "attestation")?;
     let mut value: serde_json::Value = serde_json::from_str(&contents)?;
     // Unwrap the CLI envelope (`{"result": …}`) if present.
     if let Some(result) = value.get("result") {
@@ -1422,18 +1442,25 @@ pub fn verify_attestation_command(
             valid: true,
             payload_type: Some(envelope.payload_type),
             error: None,
+            hint: None,
         }),
-        Err(err) => Ok(AttestationVerificationOutcome {
-            valid: false,
-            payload_type: Some(envelope.payload_type),
-            error: Some(err.to_string()),
-        }),
+        Err(err) => {
+            let hint = inline_key_path_hint(command.key.as_deref(), "--key-file");
+            let (error, hint) = format_key_error(err.to_string(), hint);
+            Ok(AttestationVerificationOutcome {
+                valid: false,
+                payload_type: Some(envelope.payload_type),
+                error,
+                hint,
+            })
+        }
     }
 }
 
 /// Load a receipt from a bare object, a SigilOutput, or the CLI envelope.
-pub fn load_receipt(path: &PathBuf) -> Result<sigil_core::RepresentationReceipt> {
-    let contents = fs::read_to_string(path)?;
+pub fn load_receipt(path: &std::path::Path) -> Result<sigil_core::RepresentationReceipt> {
+    use crate::cli::helpers::{MAX_INPUT_BYTES, read_bounded_to_string};
+    let contents = read_bounded_to_string(path, MAX_INPUT_BYTES, "receipt")?;
     let mut value: serde_json::Value = serde_json::from_str(&contents)?;
     if let Some(result) = value.get("result") {
         value = result.clone();

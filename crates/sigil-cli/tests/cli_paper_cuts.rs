@@ -218,18 +218,79 @@ fn mcp_flag_verdict_exits_with_fail_on() {
 
 #[test]
 fn json_format_errors_emit_envelope() {
-    // --format json callers get a machine-readable error on stderr,
-    // not a plain-text anyhow dump.
+    // --format json callers get a structured machine-readable error envelope
+    // on stderr, not a plain-text anyhow dump.
     let out = sigil(&["--format", "json", "perceive", "--input", "/nonexistent"]);
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(1));
     let err: serde_json::Value =
         serde_json::from_slice(&out.stderr).expect("stderr must be a JSON error envelope");
+    assert_eq!(err["schema_version"], 1);
     assert!(
-        err["error"]
+        err["error"]["code"].as_str().is_some(),
+        "missing error.code: {err}"
+    );
+    assert!(
+        err["error"]["message"]
             .as_str()
-            .expect("error field")
+            .expect("error.message field")
+            .contains("/nonexistent"),
+        "unexpected error.message: {err}"
+    );
+    assert!(
+        err["error"].get("hint").is_some(),
+        "missing hint key: {err}"
+    );
+}
+
+#[test]
+fn piped_auto_format_errors_emit_json_envelope() {
+    // Default --format auto with piped stdout (Command::output) must emit the
+    // structured JSON error envelope on stderr; --format human must not.
+    let auto_out = sigil(&["perceive", "--input", "/nonexistent"]);
+    assert_eq!(auto_out.status.code(), Some(1));
+    let err: serde_json::Value =
+        serde_json::from_slice(&auto_out.stderr).expect("piped auto must emit JSON error");
+    assert_eq!(err["schema_version"], 1);
+    assert_eq!(err["error"]["code"], "io_error");
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap()
             .contains("/nonexistent")
     );
+
+    let human_out = sigil(&["--format", "human", "perceive", "--input", "/nonexistent"]);
+    assert_eq!(human_out.status.code(), Some(1));
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&human_out.stderr).is_err(),
+        "explicit --format human must emit human-readable stderr, not JSON: {}",
+        String::from_utf8_lossy(&human_out.stderr)
+    );
+}
+
+#[test]
+fn bad_flags_exit_64_and_help_version_exit_zero() {
+    let bad = sigil(&["scan", "--definitely-not-a-flag"]);
+    assert_eq!(
+        bad.status.code(),
+        Some(64),
+        "stderr: {}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+    let err: serde_json::Value =
+        serde_json::from_slice(&bad.stderr).expect("piped usage error must be JSON");
+    assert_eq!(err["schema_version"], 1);
+    assert_eq!(err["error"]["code"], "usage_error");
+    assert!(err["error"]["hint"].as_str().is_some());
+
+    let bad_human = sigil(&["--format", "human", "scan", "--definitely-not-a-flag"]);
+    assert_eq!(bad_human.status.code(), Some(64));
+    assert!(serde_json::from_slice::<serde_json::Value>(&bad_human.stderr).is_err());
+
+    let help = sigil(&["--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    let version = sigil(&["--version"]);
+    assert_eq!(version.status.code(), Some(0));
 }
 
 #[test]
@@ -321,4 +382,40 @@ fn scan_json_carries_mitre_mitigation_refs() {
     let mitigations = result["mitigations"].as_array().expect("mitigations array");
     let ids: Vec<&str> = mitigations.iter().filter_map(|t| t.as_str()).collect();
     assert!(ids.contains(&"AML.M0015"), "mitigations: {ids:?}");
+}
+
+#[test]
+fn lazy_context_commands_skip_unused_vocab_policy_and_sigstore() {
+    let dir = tmpdir();
+    let priv_path = dir.path().join("lazy.pem");
+    let pub_path = dir.path().join("lazy.pub.pem");
+    let keygen = sigil(&[
+        "--vocab",
+        "bogus-vocab",
+        "--policy",
+        "/nonexistent/policy.toml",
+        "--sigstore-keyless",
+        "keygen",
+        "--out-private",
+        priv_path.to_str().unwrap(),
+        "--out-public",
+        pub_path.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        keygen.status.code(),
+        Some(0),
+        "keygen must not eagerly load vocab/policy/sigstore: {}",
+        String::from_utf8_lossy(&keygen.stderr)
+    );
+    assert!(priv_path.exists() && pub_path.exists());
+
+    let completions = sigil(&[
+        "--vocab",
+        "bogus-vocab",
+        "--policy",
+        "/nonexistent/policy.toml",
+        "completions",
+        "bash",
+    ]);
+    assert_eq!(completions.status.code(), Some(0));
 }

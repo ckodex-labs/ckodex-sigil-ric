@@ -12,19 +12,64 @@ use std::fs;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
+pub const MAX_POLICY_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_KEY_BYTES: u64 = 256 * 1024;
+pub const MAX_SCHEMA_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Open `path`, verify via `fstat` on the open descriptor that it is a regular
+/// file within `max_bytes`, and read at most `max_bytes` bytes into UTF-8 text.
+pub fn read_bounded_to_string(
+    path: &std::path::Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<String> {
+    use std::io::Read;
+    let file = fs::File::open(path).with_context(|| format!("read {label} {}", path.display()))?;
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("stat {label} {}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(anyhow!("{} is not a regular file", path.display()));
+    }
+    if metadata.len() > max_bytes {
+        return Err(anyhow!(
+            "{label} {} exceeds maximum allowed size ({max_bytes} bytes)",
+            path.display()
+        ));
+    }
+    let mut bytes = Vec::new();
+    let limit = max_bytes.saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("read {label} {}", path.display()))?;
+    let max_usize = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    if bytes.len() > max_usize {
+        return Err(anyhow!(
+            "{label} {} exceeds maximum allowed size ({max_bytes} bytes)",
+            path.display()
+        ));
+    }
+    String::from_utf8(bytes)
+        .with_context(|| format!("{label} {} is not valid UTF-8", path.display()))
+}
+
 pub fn load_policy(path: Option<&PathBuf>) -> Result<Policy> {
     let Some(path) = path else {
         return Ok(Policy::default());
     };
-    let contents = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let pattern_files = read_pattern_files(&contents)?;
+    let contents = read_bounded_to_string(path, MAX_POLICY_BYTES, "policy")?;
+    let pattern_files = read_pattern_files(path, &contents)?;
     Ok(Policy::from_toml_str_with_patterns(
         &contents,
         &pattern_files,
     )?)
 }
 
-fn read_pattern_files(contents: &str) -> Result<std::collections::BTreeMap<String, String>> {
+fn read_pattern_files(
+    policy_path: &std::path::Path,
+    contents: &str,
+) -> Result<std::collections::BTreeMap<String, String>> {
     let mut files = std::collections::BTreeMap::new();
     let Ok(val) = contents.parse::<toml::Value>() else {
         return Ok(files);
@@ -37,10 +82,23 @@ fn read_pattern_files(contents: &str) -> Result<std::collections::BTreeMap<Strin
     else {
         return Ok(files);
     };
+    let base_dir = policy_path.parent();
     for entry in items.iter().filter_map(toml::Value::as_str) {
         if entry.ends_with(".toml") && !files.contains_key(entry) {
-            let raw = fs::read_to_string(entry)
-                .with_context(|| format!("read scan.dlp.custom_patterns file {entry}"))?;
+            let entry_path = std::path::Path::new(entry);
+            let resolved = if entry_path.is_relative() {
+                match base_dir {
+                    Some(dir) if !dir.as_os_str().is_empty() => dir.join(entry_path),
+                    _ => entry_path.to_path_buf(),
+                }
+            } else {
+                entry_path.to_path_buf()
+            };
+            let raw = read_bounded_to_string(
+                &resolved,
+                MAX_POLICY_BYTES,
+                "scan.dlp.custom_patterns file",
+            )?;
             files.insert(entry.to_string(), raw);
         }
     }
@@ -55,11 +113,26 @@ pub fn resolve_key_input(
     label: &str,
 ) -> Result<Option<String>> {
     if let Some(path) = file {
-        let contents =
-            fs::read_to_string(path).with_context(|| format!("read {label} {}", path.display()))?;
+        let contents = read_bounded_to_string(path, MAX_KEY_BYTES, label)?;
         return Ok(Some(contents));
     }
     Ok(inline.map(str::to_string))
+}
+
+/// If an inline key flag value failed parsing and matches an existing path on
+/// disk, return an explicit hint suggesting `file_flag` (`--key-file` etc.).
+/// Never called when inline key parsing succeeded.
+pub fn inline_key_path_hint(inline: Option<&str>, file_flag: &str) -> Option<String> {
+    let val = inline?;
+    if sigil_core::signing::verifying_key_id_inline(val).is_err()
+        && std::path::Path::new(val).exists()
+    {
+        Some(format!(
+            "`{val}` is an existing path on disk; pass `{file_flag} {val}` to read a key from a file"
+        ))
+    } else {
+        None
+    }
 }
 
 /// Load the `--signing-key` PEM file into a shared signer, if provided.
@@ -69,8 +142,7 @@ pub fn load_signing_key(
     let Some(path) = path else {
         return Ok(None);
     };
-    let pem =
-        fs::read_to_string(path).with_context(|| format!("read signing key {}", path.display()))?;
+    let pem = read_bounded_to_string(path, MAX_KEY_BYTES, "signing key")?;
     let signer = EcdsaP384Signer::from_pkcs8_pem(&pem)
         .map_err(|_| anyhow!("invalid PKCS#8 PEM signing key in {}", path.display()))?;
     Ok(Some(std::sync::Arc::new(signer)))
@@ -167,25 +239,10 @@ pub fn read_token_batches(command: &TokenIdsBatchCommand) -> Result<Vec<Vec<u32>
     }
 }
 
-const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
-
 pub fn read_command_text(input: &Option<PathBuf>, text: &Option<String>) -> Result<String> {
     match (input, text) {
         (Some(path), None) if path.as_os_str() == "-" => read_stdin(),
-        (Some(path), None) => {
-            let metadata =
-                fs::metadata(path).with_context(|| format!("stat {}", path.display()))?;
-            if !metadata.is_file() {
-                return Err(anyhow!("{} is not a regular file", path.display()));
-            }
-            if metadata.len() > MAX_INPUT_BYTES {
-                return Err(anyhow!(
-                    "file {} exceeds maximum allowed size (64 MiB)",
-                    path.display()
-                ));
-            }
-            Ok(fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?)
-        }
+        (Some(path), None) => read_bounded_to_string(path, MAX_INPUT_BYTES, "input"),
         (None, Some(text)) => Ok(text.clone()),
         (Some(_), Some(_)) => Err(anyhow!("--input and --text are mutually exclusive")),
         // Piped stdin is an implicit source so `cat payload | sigil-cli scan`
@@ -210,7 +267,7 @@ fn read_stdin() -> Result<String> {
     let mut buf = String::new();
     let mut handle = std::io::stdin().lock().take(MAX_INPUT_BYTES + 1);
     handle.read_to_string(&mut buf).context("read stdin")?;
-    if buf.len() > MAX_INPUT_BYTES as usize {
+    if buf.len() > usize::try_from(MAX_INPUT_BYTES).unwrap_or(usize::MAX) {
         return Err(anyhow!("input exceeds maximum allowed size (64 MiB)"));
     }
     Ok(buf)
@@ -233,8 +290,8 @@ pub fn exit_on_verdict(verdict: &Verdict, fail_on: FailOn) {
     }
 }
 
-pub fn parse_schema(path: &PathBuf) -> Result<ResponseSchema> {
-    let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+pub fn parse_schema(path: &std::path::Path) -> Result<ResponseSchema> {
+    let text = read_bounded_to_string(path, MAX_SCHEMA_BYTES, "schema")?;
     Ok(serde_json::from_str(&text)?)
 }
 
@@ -243,8 +300,7 @@ pub fn load_json_array<T: for<'de> serde::Deserialize<'de>>(
 ) -> Result<Vec<T>> {
     match path {
         Some(path) => {
-            let text =
-                fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+            let text = read_bounded_to_string(path, MAX_INPUT_BYTES, "input")?;
             Ok(serde_json::from_str(&text)?)
         }
         None => Ok(Vec::new()),
