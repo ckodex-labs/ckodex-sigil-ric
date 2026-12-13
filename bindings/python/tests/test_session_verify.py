@@ -7,7 +7,9 @@ import builtins
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -478,4 +480,51 @@ def test_package_exports_and_submodules() -> None:
 
     for symbol in sv.__all__:
         assert hasattr(sv, symbol), f"missing export {symbol}"
+
+
+def test_session_verify_cli_module(tmp_path: Path) -> None:
+    fixture = _load_fixture()
+    accept_vec = fixture["vectors"][0]
+    tampered_vec = fixture["vectors"][1]
+
+    rcpt = tmp_path / "receipt.json"
+    dsse = tmp_path / "receipt.dsse.json"
+    art = tmp_path / "artifact.txt"
+    snap = tmp_path / "snapshot.json"
+    rcpt.write_text(json.dumps(accept_vec["receipt"]), encoding="utf-8")
+    dsse.write_text(json.dumps(accept_vec["dsse_envelope"]), encoding="utf-8")
+    art.write_bytes(accept_vec["artifact_utf8"].encode("utf-8"))
+    snap.write_text(json.dumps(accept_vec["trust_snapshot"]), encoding="utf-8")
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    base_cmd = [
+        sys.executable,
+        "-m",
+        "sigil_tiktoken.session_verify",
+        "verify-receipt",
+        "--artifact",
+        str(art),
+        "--trust-snapshot",
+        str(snap),
+        "--now-unix",
+        str(accept_vec["now_unix"]),
+    ]
+    for extra in ([], ["--dsse"]):
+        rcpt_arg = dsse if extra else rcpt
+        res = subprocess.run([*base_cmd, "--receipt", str(rcpt_arg), *extra], env=env, capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        assert json.loads(res.stdout)["disposition"] == "accept"
+
+    bad_art = tmp_path / "bad.txt"
+    bad_art.write_bytes(tampered_vec["artifact_utf8"].encode("utf-8"))
+    bad = subprocess.run(
+        [*base_cmd[:4], "--receipt", str(rcpt), "--artifact", str(bad_art), "--trust-snapshot", str(snap), "--now-unix", str(accept_vec["now_unix"])],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert bad.returncode == 1
+    assert json.loads(bad.stdout)["reasons"] == ["artifact_mismatch"]
 
