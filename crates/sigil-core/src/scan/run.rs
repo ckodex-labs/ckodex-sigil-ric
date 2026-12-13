@@ -147,7 +147,12 @@ fn run_text_detectors(
     }
 
     if policy.scan.encoded_payloads {
-        findings.extend(super::decode::detect_encoded(map, policy, 0));
+        findings.extend(super::decode::detect_encoded(
+            map,
+            policy,
+            0,
+            compiled_custom_dlp,
+        ));
     }
 
     if policy.scan.rare_pattern_detection {
@@ -274,7 +279,12 @@ fn scan_shadow_view(
         findings.extend(detect_dlp(shadow, policy, compiled_custom_dlp).1);
     }
     if policy.scan.encoded_payloads {
-        findings.extend(super::decode::detect_encoded(shadow, policy, 0));
+        findings.extend(super::decode::detect_encoded(
+            shadow,
+            policy,
+            0,
+            compiled_custom_dlp,
+        ));
     }
     for finding in &mut findings {
         finding.evidence = format!("[{label}] {}", finding.evidence);

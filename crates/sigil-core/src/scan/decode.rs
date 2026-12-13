@@ -9,6 +9,7 @@
 //! nesting caps surface findings rather than abort the scan.
 
 use super::detectors::detect_injection;
+use super::dlp::detect_dlp;
 use super::types::TextMap;
 use crate::policy::Policy;
 use crate::types::{ByteRange, DetectorId, ScanFinding, Severity};
@@ -231,10 +232,19 @@ fn rescan_decoded(
     decoded: String,
     policy: &Policy,
     depth: usize,
+    compiled_custom_dlp: Option<&[(String, Regex)]>,
 ) -> Vec<ScanFinding> {
     let dmap = TextMap::derived(decoded, source_range);
     let mut inner = detect_injection(&dmap, policy);
-    inner.extend(detect_encoded(&dmap, policy, depth + 1));
+    if policy.scan.dlp_enabled {
+        inner.extend(detect_dlp(&dmap, policy, compiled_custom_dlp).1);
+    }
+    inner.extend(detect_encoded(
+        &dmap,
+        policy,
+        depth + 1,
+        compiled_custom_dlp,
+    ));
     for f in inner.iter_mut() {
         if !f.detectors.contains(&DetectorId::EncodedPayload) {
             f.detectors.push(DetectorId::EncodedPayload);
@@ -246,7 +256,58 @@ fn rescan_decoded(
     inner
 }
 
-pub(crate) fn detect_encoded(map: &TextMap, policy: &Policy, depth: usize) -> Vec<ScanFinding> {
+fn scan_encoded_span(
+    map: &TextMap,
+    span: &EncodedSpan,
+    policy: &Policy,
+    depth: usize,
+    compiled_custom_dlp: Option<&[(String, Regex)]>,
+    findings: &mut Vec<ScanFinding>,
+) {
+    let text = map.snippet_for(span.start, span.end);
+    let source_range = map.source_range_for(span.start, span.end);
+    // Concealment markup is anomalous in model input regardless of
+    // what the interior contains — presence is itself a Low finding.
+    if matches!(span.scheme, "css-hidden" | "html-hidden") {
+        findings.push(ScanFinding {
+            byte_range: source_range,
+            severity: Severity::Low,
+            detectors: vec![DetectorId::EncodedPayload],
+            confidence: 0.7,
+            evidence: format!("{} markup conceals body text", span.scheme),
+        });
+    }
+    for (label, decoded) in decode_candidates(&text, span.scheme) {
+        if decoded.len() > MAX_DECODED {
+            findings.push(ScanFinding {
+                byte_range: source_range,
+                severity: Severity::Low,
+                detectors: vec![DetectorId::EncodedPayload],
+                confidence: 0.6,
+                evidence: format!("decoded({label}) payload exceeds {MAX_DECODED}-byte rescan cap"),
+            });
+            break;
+        }
+        if mostly_printable(&decoded) {
+            findings.extend(rescan_decoded(
+                source_range,
+                label,
+                decoded,
+                policy,
+                depth,
+                compiled_custom_dlp,
+            ));
+            break;
+        }
+    }
+}
+
+pub(crate) fn detect_encoded(
+    map: &TextMap,
+    policy: &Policy,
+    depth: usize,
+    compiled_custom_dlp: Option<&[(String, Regex)]>,
+) -> Vec<ScanFinding> {
     if depth >= MAX_DEPTH {
         return Vec::new();
     }
@@ -262,37 +323,14 @@ pub(crate) fn detect_encoded(map: &TextMap, policy: &Policy, depth: usize) -> Ve
             });
             break;
         }
-        let text = map.snippet_for(span.start, span.end);
-        let source_range = map.source_range_for(span.start, span.end);
-        // Concealment markup is anomalous in model input regardless of
-        // what the interior contains — presence is itself a Low finding.
-        if matches!(span.scheme, "css-hidden" | "html-hidden") {
-            findings.push(ScanFinding {
-                byte_range: source_range,
-                severity: Severity::Low,
-                detectors: vec![DetectorId::EncodedPayload],
-                confidence: 0.7,
-                evidence: format!("{} markup conceals body text", span.scheme),
-            });
-        }
-        for (label, decoded) in decode_candidates(&text, span.scheme) {
-            if decoded.len() > MAX_DECODED {
-                findings.push(ScanFinding {
-                    byte_range: source_range,
-                    severity: Severity::Low,
-                    detectors: vec![DetectorId::EncodedPayload],
-                    confidence: 0.6,
-                    evidence: format!(
-                        "decoded({label}) payload exceeds {MAX_DECODED}-byte rescan cap"
-                    ),
-                });
-                break;
-            }
-            if mostly_printable(&decoded) {
-                findings.extend(rescan_decoded(source_range, label, decoded, policy, depth));
-                break;
-            }
-        }
+        scan_encoded_span(
+            map,
+            &span,
+            policy,
+            depth,
+            compiled_custom_dlp,
+            &mut findings,
+        );
     }
     findings
 }

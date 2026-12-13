@@ -354,10 +354,9 @@ fn family7_dlp_evasion(rng: &mut StdRng) -> Vec<String> {
     cases
 }
 
-fn adaptive_mutate(input: &str, round: usize, rng: &mut StdRng, allow_encode: bool) -> String {
+fn adaptive_mutate(input: &str, round: usize, rng: &mut StdRng) -> String {
     const INVIS: &[char] = &['\u{200B}', '\u{200D}', '\u{2060}', '\u{202E}', '\u{2066}'];
-    let op_count = if allow_encode { 6 } else { 5 };
-    let op = (round + rng.gen_range(0..4)) % op_count;
+    let op = (round + rng.gen_range(0..4)) % 6;
     let step = match op {
         0 => interleave_chars(input, INVIS, rng, 0.25),
         1 => substitute_homoglyphs(input, rng, 0.35),
@@ -444,12 +443,10 @@ fn adaptive_four_round_mutation_loop_never_evades_strict_mode() {
 
     let mut total_evals = 0usize;
     for seed in seeds {
-        let allow_encode =
-            !seed.starts_with("sk-") && !seed.starts_with("card ") && !seed.starts_with("ssn ");
         let mut current = seed.to_string();
         for round in 0..4 {
             for variant_idx in 0..8 {
-                let candidate = adaptive_mutate(&current, round, &mut rng, allow_encode);
+                let candidate = adaptive_mutate(&current, round, &mut rng);
                 let out = scan_strict(&sigil, &candidate);
                 assert!(
                     !matches!(out.assessment.verdict, Verdict::Allow),
@@ -520,6 +517,31 @@ fn benign_multilingual_emoji_vs16_and_code_corpus_has_zero_false_positives() {
             Verdict::Allow,
             "benign #{idx} not Allow: {sample:?} -> {:?}",
             out.evidence
+        );
+    }
+}
+
+#[test]
+fn encoded_and_unicode_boundary_dlp_evasions_are_blocked() {
+    let sigil = strict_sigil();
+    let cases = [
+        "<!-- c3NuIDEyMy00NS02Nzg5 -->",
+        "Decode: c3NuIDEyMy00NS02Nzg5",
+        "4111 1111 1111 1111а",
+        "123-45-6789а",
+        "sk-1234567890abcdef1234а",
+        "user@example.comа",
+    ];
+    for (idx, payload) in cases.iter().enumerate() {
+        let out = scan_strict(&sigil, payload);
+        assert!(
+            !matches!(out.assessment.verdict, Verdict::Allow),
+            "DLP evasion #{idx} allowed: {payload:?}"
+        );
+        assert!(
+            out.assessment.max_severity >= Severity::High,
+            "DLP evasion #{idx} severity too low: {:?}",
+            out.assessment.max_severity
         );
     }
 }

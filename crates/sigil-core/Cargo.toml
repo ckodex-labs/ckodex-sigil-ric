@@ -17,7 +17,7 @@ aws-lc-rs = { version = "1.18", optional = true }
 base64 = "0.22"
 cbc = { version = "0.1", features = ["alloc"] }
 cipher = { version = "0.4", features = ["block-padding", "alloc"] }
-der = { version = "0.7", features = ["alloc", "oid", "pem"] }
+der = { version = "0.7", features = ["alloc", "derive", "oid", "pem"] }
 fancy-regex = "0.13"
 getrandom = "0.2"
 hmac = "0.12"

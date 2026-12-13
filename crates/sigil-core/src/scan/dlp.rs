@@ -63,7 +63,7 @@ fn scan_matches(map: &TextMap, re: &Regex, rule: &DlpRule, hits: &mut DlpHits) {
 /// Credit-card candidates are kept only when they pass the Luhn check.
 fn scan_credit_cards(map: &TextMap, hits: &mut DlpHits) {
     static CC_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b(?:\d[ -]*?){13,19}\b").expect("cc regex"));
+        LazyLock::new(|| Regex::new(r"(?-u:\b)(?:\d[ -]*?){13,19}(?-u:\b)").expect("cc regex"));
     let rule = DlpRule {
         kind: DlpKind::CreditCard,
         detector: DetectorId::DlpCreditCard,
@@ -83,7 +83,7 @@ fn scan_credit_cards(map: &TextMap, hits: &mut DlpHits) {
 
 fn scan_ssn(map: &TextMap, hits: &mut DlpHits) {
     static SSN_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b\d{3}-?\d{2}-?\d{4}\b").expect("ssn regex"));
+        LazyLock::new(|| Regex::new(r"(?-u:\b)\d{3}-?\d{2}-?\d{4}(?-u:\b)").expect("ssn regex"));
     let rule = DlpRule {
         kind: DlpKind::Ssn,
         detector: DetectorId::DlpSsn,
@@ -97,7 +97,7 @@ fn scan_ssn(map: &TextMap, hits: &mut DlpHits) {
 
 fn scan_api_keys(map: &TextMap, hits: &mut DlpHits) {
     static KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\b(sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b")
+        Regex::new(r"(?-u:\b)(sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})(?-u:\b)")
             .expect("api key regex")
     });
     let rule = DlpRule {
@@ -113,7 +113,8 @@ fn scan_api_keys(map: &TextMap, hits: &mut DlpHits) {
 
 fn scan_emails(map: &TextMap, severity: Severity, action: DlpAction, hits: &mut DlpHits) {
     static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b").expect("email regex")
+        Regex::new(r"(?i)(?-u:\b)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}(?-u:\b)")
+            .expect("email regex")
     });
     let rule = DlpRule {
         kind: DlpKind::Email,
