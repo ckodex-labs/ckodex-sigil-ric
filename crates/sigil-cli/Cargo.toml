@@ -18,6 +18,7 @@ sigil-probe = { path = "../sigil-probe" }
 sigil-multimodal = { path = "../sigil-multimodal" }
 sigil-s = { path = "../sigil-s" }
 sigil-perception = { path = "../sigil-perception" }
+sigil-session = { path = "../sigil-session" }
 sigil-sigstore = { path = "../sigil-sigstore" }
 sigil-vt = { path = "../sigil-vt" }
 clap_complete = "4.5.67"
