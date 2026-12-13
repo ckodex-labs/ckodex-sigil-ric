@@ -10,8 +10,10 @@
 
 pub mod authz;
 pub mod convert;
+mod idempotency;
 pub mod server;
 pub mod service;
+pub mod telemetry;
 
 /// Generated protobuf and tonic code for `sigil.session.v1`.
 pub mod proto {
@@ -27,5 +29,11 @@ pub use server::{
     DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION, DEFAULT_MAX_CONCURRENT_STREAMS,
     DEFAULT_REQUEST_TIMEOUT, ListenPolicy, MAX_MESSAGE_BYTES, MtlsConfig, ServeError, ServerConfig,
     ensure_loopback, serve, serve_with_config, serve_with_shutdown, validate_listen_policy,
+    validate_startup_trust, write_prometheus_snapshot,
 };
 pub use service::{Clock, DEFAULT_IDEMPOTENCY_CAPACITY, SessionEvidence};
+pub use telemetry::{
+    EventSink, LATENCY_BUCKET_BOUNDS_US, MemoryEventSink, MetricsSnapshot, RpcErrorMetrics,
+    StderrJsonSink, TelemetryConfig, TelemetryEvent, TelemetryMetrics, TelemetryRecorder,
+    status_code_name,
+};

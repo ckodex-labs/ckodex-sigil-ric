@@ -3,9 +3,17 @@
 
 use crate::proto::session_evidence_service_server::SessionEvidenceServiceServer;
 use crate::service::SessionEvidence;
+use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner as _};
+use sigil_session::{
+    Freshness, KeyValidity, RevocationStatus, TrustSnapshot, spki_key_id_for_signer,
+};
+use std::fs::{self, File};
 use std::future::Future;
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -274,6 +282,11 @@ async fn monitor_health(
         let healthy = service.is_healthy_at(service.now_unix());
         if healthy != currently_serving {
             set_health_status(&reporter, healthy).await;
+            service.telemetry().record_health_change(
+                service.now_unix(),
+                healthy,
+                service.mtls_enabled(),
+            );
             currently_serving = healthy;
         }
     }
@@ -288,4 +301,67 @@ fn next_sleep_duration(service: &SessionEvidence, poll_interval: Duration) -> Du
     Duration::from_secs(secs)
         .min(poll_interval)
         .max(Duration::from_millis(10))
+}
+
+static METRICS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically write Prometheus metrics text for `service` to `target` when metrics are enabled.
+///
+/// # Errors
+/// Returns [`std::io::Error`] if directory creation, write, sync, or rename fails.
+pub fn write_prometheus_snapshot(target: &Path, service: &SessionEvidence) -> std::io::Result<()> {
+    let Some(text) = service.render_prometheus() else {
+        return Ok(());
+    };
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let seq = METRICS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".metrics.{}.{seq}.tmp", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&tmp, target)
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_res
+}
+
+/// Validate startup trust snapshot freshness, signer presence, revocation, and SPKI metadata.
+///
+/// # Errors
+/// Returns an error string if the snapshot is not current or the signer key is invalid.
+pub fn validate_startup_trust(
+    signer: &EcdsaP384Signer,
+    trust: &TrustSnapshot,
+    now_unix: u64,
+) -> Result<(), String> {
+    if trust.freshness(now_unix) != Freshness::Current {
+        return Err(format!(
+            "trust snapshot {} is not current",
+            trust.snapshot_id
+        ));
+    }
+    let key_id = signer.key_id();
+    let trusted = trust.key(&key_id).ok_or_else(|| {
+        format!(
+            "signing key {key_id} absent from snapshot {}",
+            trust.snapshot_id
+        )
+    })?;
+    if trusted.revocation != RevocationStatus::Good
+        || trusted.validity_at(now_unix) != KeyValidity::Valid
+    {
+        return Err(format!("signing key {key_id} is not good and valid"));
+    }
+    let spki = spki_key_id_for_signer(signer).map_err(|e| e.to_string())?;
+    if trusted.spki_key_id != spki || trusted.algorithm != signer.algorithm() {
+        return Err(format!("signing key {key_id} metadata mismatches snapshot"));
+    }
+    Ok(())
 }
