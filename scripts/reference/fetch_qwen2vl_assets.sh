@@ -14,16 +14,33 @@ set -eu
 dest=${1:-.ref-models/qwen2-vl-2b}
 repo=mlx-community/Qwen2-VL-2B-4bit
 rev=949a35dce2ee94a3337551e02051ab00dde3e3b4
+cache_base=${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}
+cache_dir=${cache_base:+$cache_base/sigil/ref-models/qwen2-vl-2b}
 
 sha384() {
   if command -v sha384sum >/dev/null 2>&1; then sha384sum "$1" | cut -d' ' -f1
   else shasum -a 384 "$1" | cut -d' ' -f1; fi
 }
 
+populate_cache() {
+  [ -n "$cache_dir" ] || return 0
+  cache_tmp="$cache_dir/$1.part.$$"
+  if mkdir -p "$cache_dir" 2>/dev/null && cp "$2" "$cache_tmp" 2>/dev/null && mv "$cache_tmp" "$cache_dir/$1" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$cache_tmp" 2>/dev/null || true
+  return 0
+}
+
 mkdir -p "$dest"
 while read -r name digest; do
   file="$dest/$name"
   if [ -f "$file" ] && [ "$(sha384 "$file")" = "$digest" ]; then
+    continue
+  fi
+  if [ -n "$cache_dir" ] && [ -f "$cache_dir/$name" ] && [ "$(sha384 "$cache_dir/$name")" = "$digest" ]; then
+    cp "$cache_dir/$name" "$file.part.$$"
+    mv "$file.part.$$" "$file"
     continue
   fi
   curl -fsSL --retry 3 -o "$file.part" "https://huggingface.co/$repo/resolve/$rev/$name"
@@ -34,6 +51,7 @@ while read -r name digest; do
     exit 1
   fi
   mv "$file.part" "$file"
+  populate_cache "$name" "$file"
 done <<'PINS'
 tokenizer.json 30aedba44ef99e56dd9ed1b3d87639bcf53a3b340f1141ce31c7f8b8614f19c38a0b4012f05cd95d0f4e10178d5bb876
 chat_template.json f5a8f61b5506abec91df2b22d5ce7831ecb3839a6dc8295cc05b33f60f04f6db696b4aaaeec0228ffb356f3609579237

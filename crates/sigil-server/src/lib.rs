@@ -7,14 +7,21 @@ use sigil_core::{
     Vocab,
     engine::Sigil,
     policy::Policy,
-    types::{InputAssessment, Provenance, SigilOutput, TextSegment},
+    signing::{ReceiptSigner, sha384_hex},
+    sink::EvidenceSink,
+    types::{EvidenceBundle, InputAssessment, Provenance, SigilOutput, TextSegment},
 };
-use sigil_mcp::{McpGate, McpInspection, McpScanConfig, McpSession, ResponseSchema};
+use sigil_mcp::{
+    McpGate, McpInspection, McpScanConfig, McpSession, McpToolCallInspection, ResponseSchema,
+    TaintLabel, ToolDefinition, ToolRegistrationOutcome, canonical_json,
+};
 use sigil_multimodal::{ModalInput, MultimodalAssessment, MultimodalEngine};
 use sigil_probe::{BaselineProfile, HealthReport, ProbeConfig, ProbeEngine, ProbeSample};
 use sigil_s::{CompositeVerdict, SentinelModel, SentinelVerdict, compose_with_sigil};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SidecarConfig {
     pub policy: Policy,
     pub vocab: Vocab,
@@ -22,6 +29,23 @@ pub struct SidecarConfig {
     pub probe: ProbeConfig,
     pub baseline_samples: Vec<ProbeSample>,
     pub sentinel: SentinelModel,
+    pub receipt_signer: Option<Arc<dyn ReceiptSigner>>,
+    pub evidence_sink: Option<Arc<Mutex<dyn EvidenceSink<EvidenceBundle> + Send>>>,
+}
+
+impl std::fmt::Debug for SidecarConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SidecarConfig")
+            .field("policy", &self.policy)
+            .field("vocab", &self.vocab)
+            .field("mcp", &self.mcp)
+            .field("probe", &self.probe)
+            .field("baseline_samples", &self.baseline_samples)
+            .field("sentinel", &self.sentinel)
+            .field("has_receipt_signer", &self.receipt_signer.is_some())
+            .field("has_evidence_sink", &self.evidence_sink.is_some())
+            .finish()
+    }
 }
 
 impl Default for SidecarConfig {
@@ -33,6 +57,8 @@ impl Default for SidecarConfig {
             probe: ProbeConfig::default(),
             baseline_samples: Vec::new(),
             sentinel: SentinelModel::default(),
+            receipt_signer: None,
+            evidence_sink: None,
         }
     }
 }
@@ -52,14 +78,27 @@ impl SigilSidecar {
         let vocab = config.vocab.clone();
         let mut core = Sigil::new(vocab.clone(), policy.clone())?;
         if core.policy().scan.terminal_escapes.enabled {
-            core = core.with_terminal_scanner(std::sync::Arc::new(sigil_vt::VtScanner::new()));
+            core = core.with_terminal_scanner(Arc::new(sigil_vt::VtScanner::new()));
         }
-        let mcp_session = McpSession::new(McpGate::new(policy.clone(), config.mcp, vocab.clone())?);
+        if let Some(signer) = config.receipt_signer.as_ref() {
+            core = core.with_receipt_signer(Arc::clone(signer));
+        }
+        if let Some(sink) = config.evidence_sink.as_ref() {
+            core = core.with_evidence_sink(Arc::clone(sink));
+        }
+        let mut gate = McpGate::new(policy.clone(), config.mcp, vocab.clone())?;
+        if let Some(signer) = config.receipt_signer.as_ref() {
+            gate = gate.with_receipt_signer(Arc::clone(signer));
+        }
+        let mcp_session = McpSession::new(gate);
         let probe = ProbeEngine::new(
             BaselineProfile::from_samples(&config.baseline_samples),
             config.probe,
         );
-        let multimodal = MultimodalEngine::new(policy, vocab)?;
+        let mut multimodal = MultimodalEngine::new(policy, vocab)?;
+        if let Some(signer) = config.receipt_signer.as_ref() {
+            multimodal = multimodal.with_receipt_signer(Arc::clone(signer));
+        }
 
         Ok(Self {
             core,
@@ -75,6 +114,37 @@ impl SigilSidecar {
             text,
             provenance: Provenance::User,
         }])
+    }
+
+    pub fn inspect_segments(
+        &self,
+        segments: &[TextSegment<'_>],
+    ) -> sigil_core::Result<SigilOutput> {
+        self.core.process_text_segments(segments)
+    }
+
+    pub fn register_mcp_tool(
+        &mut self,
+        server_id: &str,
+        def: &ToolDefinition,
+    ) -> sigil_core::Result<ToolRegistrationOutcome> {
+        self.mcp_session.register_tool(server_id, def)
+    }
+
+    pub fn inspect_mcp_tool_call(
+        &mut self,
+        server_id: &str,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+    ) -> sigil_core::Result<McpToolCallInspection> {
+        let canonical = canonical_json(arguments);
+        let request_hash = sha384_hex(format!("{server_id}:{tool_name}:{canonical}").as_bytes());
+        self.mcp_session
+            .inspect_tool_call(server_id, tool_name, &request_hash, arguments, None)
+    }
+
+    pub fn mcp_taint_labels(&self) -> &BTreeSet<TaintLabel> {
+        self.mcp_session.taint_labels()
     }
 
     pub fn inspect_mcp_response(
