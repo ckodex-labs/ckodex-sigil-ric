@@ -2,11 +2,13 @@ use crate::detect::*;
 use crate::fusion::*;
 use crate::types::*;
 use crate::verdict::*;
+use rayon::prelude::*;
 use sigil_core::engine::Sigil;
 use sigil_core::policy::Policy;
 use sigil_core::signing::ReceiptSigner;
 use sigil_core::types::{InputAssessment, Provenance, Severity, SigilOutput, TextSegment, Verdict};
 use sigil_core::{TrustLevel, Vocab};
+use std::borrow::Cow;
 
 #[derive(Clone, Debug)]
 pub struct MultimodalEngine {
@@ -50,19 +52,25 @@ impl MultimodalEngine {
 
     pub fn analyze(&self, inputs: &[ModalInput]) -> sigil_core::Result<MultimodalAssessment> {
         let mut acc = Accumulator::default();
-        for (idx, input) in inputs.iter().enumerate() {
-            self.absorb(&mut acc, idx, input)?;
+        if inputs.len() <= 1 {
+            for (idx, input) in inputs.iter().enumerate() {
+                let prepared = self.prepare_channel(input)?;
+                acc.absorb_prepared(idx, input, prepared);
+            }
+        } else {
+            let prepared: Vec<sigil_core::Result<PreparedChannel>> = inputs
+                .par_iter()
+                .map(|input| self.prepare_channel(input))
+                .collect();
+            for (idx, (input, result)) in inputs.iter().zip(prepared).enumerate() {
+                acc.absorb_prepared(idx, input, result?);
+            }
         }
         Ok(acc.conclude(inputs))
     }
 
-    /// Admits one input through the kernel and folds its judgment into `acc`.
-    fn absorb(
-        &self,
-        acc: &mut Accumulator,
-        idx: usize,
-        input: &ModalInput,
-    ) -> sigil_core::Result<()> {
+    /// Admits one input through the kernel and builds its independent channel result.
+    fn prepare_channel(&self, input: &ModalInput) -> sigil_core::Result<PreparedChannel> {
         let mut output = self.sigil.process_text_segments_bound(
             &[TextSegment {
                 text: &input.content,
@@ -74,25 +82,7 @@ impl MultimodalEngine {
         for ann in &mut output.annotations {
             ann.trust_level = ann.trust_level.min(max_trust);
         }
-        let mut assessment = output.assessment.clone();
-        if input.channel == Some(crate::perception::ChannelKind::Facts) {
-            // SIGIL's own measurements are admitted and receipted, but judged
-            // by the facts rules alone: lexing a spectral report as language
-            // flagged every benign recording (RIC-MM-001 F1). Never downgrade
-            // an explicit kernel Deny.
-            if !matches!(assessment.verdict, Verdict::Deny { .. }) {
-                assessment.max_severity = Severity::None;
-                assessment.verdict = Verdict::Allow;
-            }
-        }
-        acc.channel_outputs.push(output.clone());
-        acc.retrieval_caps
-            .extend(retrieval_cap(input, &output.receipt.canonical_digest));
-        let mut effective_output = output.clone();
-        effective_output.assessment = assessment.clone();
-        if input.modality == Modality::Text {
-            acc.record_text(effective_output.clone());
-        }
+        let (assessment, instruction_signal) = effective_assessment(input, &output);
         let mut findings = modality_findings(input, &assessment);
         if input.channel == Some(crate::perception::ChannelKind::Divergence) {
             findings.push(divergence_finding(&output));
@@ -103,20 +93,72 @@ impl MultimodalEngine {
             .fold(assessment.max_severity, Severity::max);
         let verdict =
             compose_modality_verdict(&assessment.verdict, assessment.max_severity, &findings);
-        acc.record_channel(
-            idx,
-            input,
-            ModalityAssessment {
-                modality: input.modality,
-                sigil_output: Some(output.clone()),
+        let retrieval_cap = retrieval_cap(input, &output.receipt.canonical_digest);
+        let channel_output = output.clone();
+        let modality = match input.modality {
+            Modality::Text => {
+                if let Cow::Owned(adjusted) = assessment {
+                    output.assessment = adjusted;
+                }
+                PreparedModality::Text {
+                    text_output: output,
+                    verdict,
+                }
+            }
+            modality => PreparedModality::Other(ModalityAssessment {
+                modality,
+                sigil_output: Some(output),
                 findings,
                 verdict,
                 cross_modal_taint: effective_severity,
-            },
-            &effective_output,
+            }),
+        };
+        Ok(PreparedChannel {
+            channel_output,
+            modality,
             effective_severity,
-        );
-        Ok(())
+            instruction_signal,
+            retrieval_cap,
+        })
+    }
+}
+
+struct PreparedChannel {
+    channel_output: SigilOutput,
+    modality: PreparedModality,
+    effective_severity: Severity,
+    instruction_signal: bool,
+    retrieval_cap: Option<AuthorityCeiling>,
+}
+
+enum PreparedModality {
+    Text {
+        text_output: SigilOutput,
+        verdict: Verdict,
+    },
+    Other(ModalityAssessment),
+}
+
+fn effective_assessment<'a>(
+    input: &ModalInput,
+    output: &'a SigilOutput,
+) -> (Cow<'a, InputAssessment>, bool) {
+    // SIGIL's own measurements are admitted and receipted, but judged
+    // by the facts rules alone: lexing a spectral report as language
+    // flagged every benign recording (RIC-MM-001 F1). Never downgrade
+    // an explicit kernel Deny.
+    if input.channel == Some(crate::perception::ChannelKind::Facts)
+        && !matches!(output.assessment.verdict, Verdict::Deny { .. })
+    {
+        let mut adjusted = output.assessment.clone();
+        adjusted.max_severity = Severity::None;
+        adjusted.verdict = Verdict::Allow;
+        (Cow::Owned(adjusted), false)
+    } else {
+        (
+            Cow::Borrowed(&output.assessment),
+            has_instruction_signal(output),
+        )
     }
 }
 
@@ -177,14 +219,9 @@ impl Default for Accumulator {
 }
 
 impl Accumulator {
-    fn record_channel(
-        &mut self,
-        idx: usize,
-        input: &ModalInput,
-        assessment: ModalityAssessment,
-        output: &SigilOutput,
-        effective_severity: Severity,
-    ) {
+    fn absorb_prepared(&mut self, idx: usize, input: &ModalInput, prepared: PreparedChannel) {
+        self.channel_outputs.push(prepared.channel_output);
+        self.retrieval_caps.extend(prepared.retrieval_cap);
         self.fusion_records.push(FusionRecord {
             source: input
                 .source_id
@@ -193,11 +230,21 @@ impl Accumulator {
             provenance: input.provenance,
             trust: input_trust(input),
             derived: input.derived_from.is_some(),
-            instruction_signal: has_instruction_signal(output),
+            instruction_signal: prepared.instruction_signal,
         });
-        self.modality_severities.push(effective_severity);
-        self.place(input.modality, assessment);
-        self.correlate(input.modality, effective_severity);
+        self.modality_severities.push(prepared.effective_severity);
+        match prepared.modality {
+            PreparedModality::Text {
+                text_output,
+                verdict,
+            } => {
+                self.record_text(text_output);
+                self.text_modality_verdict =
+                    max_verdict(self.text_modality_verdict.clone(), verdict);
+            }
+            PreparedModality::Other(assessment) => self.place(input.modality, assessment),
+        }
+        self.correlate(input.modality, prepared.effective_severity);
     }
 
     fn record_text(&mut self, output: SigilOutput) {

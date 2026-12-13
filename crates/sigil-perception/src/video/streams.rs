@@ -16,14 +16,41 @@ impl VideoAdapter {
         channels: &mut Vec<ExtractedChannel>,
     ) {
         let id = self.adapter_id();
-        if let Some(pipe) = &extract.audio {
-            self.extract_audio(artifact, pipe, extract, id, properties, channels);
-        }
-        if let Some(frame_ocr) = &extract.frames {
-            self.extract_frames(artifact, frame_ocr, id, properties, channels);
-        }
-        if let Some(pipe) = &extract.subtitles {
-            self.extract_subtitles(artifact, pipe, subtitle_tracks, id, properties, channels);
+        let mut audio_out = (Vec::new(), Vec::new());
+        let mut frames_out = (Vec::new(), Vec::new());
+        let mut subtitles_out = (Vec::new(), Vec::new());
+
+        std::thread::scope(|scope| {
+            if let Some(pipe) = &extract.audio {
+                let out = &mut audio_out;
+                scope.spawn(move || {
+                    self.extract_audio(artifact, pipe, extract, id, &mut out.0, &mut out.1);
+                });
+            }
+            if let Some(frame_ocr) = &extract.frames {
+                let out = &mut frames_out;
+                scope.spawn(move || {
+                    self.extract_frames(artifact, frame_ocr, id, &mut out.0, &mut out.1);
+                });
+            }
+            if let Some(pipe) = &extract.subtitles {
+                let out = &mut subtitles_out;
+                scope.spawn(move || {
+                    self.extract_subtitles(
+                        artifact,
+                        pipe,
+                        subtitle_tracks,
+                        id,
+                        &mut out.0,
+                        &mut out.1,
+                    );
+                });
+            }
+        });
+
+        for (props, chans) in [audio_out, frames_out, subtitles_out] {
+            properties.extend(props);
+            channels.extend(chans);
         }
     }
 
@@ -215,21 +242,91 @@ impl VideoAdapter {
         properties: &mut Vec<(String, String)>,
         channels: &mut Vec<ExtractedChannel>,
     ) -> (usize, bool) {
-        let mut valid_frames = 0usize;
-        let mut partial = false;
-        for (i, png) in frames.iter().enumerate() {
-            if !is_decodable_png_frame(png) {
-                partial = true;
-                properties.push((
+        if frames.is_empty() {
+            return (0, false);
+        }
+        let workers = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .clamp(1, 4)
+            .min(frames.len());
+        let outcomes = if workers <= 1 {
+            frames
+                .iter()
+                .enumerate()
+                .map(|(i, png)| self.process_one_frame(frame_ocr, id, i, png))
+                .collect()
+        } else {
+            self.process_frames_parallel(frame_ocr, id, frames, workers)
+        };
+        fold_frame_outcomes(outcomes, properties, channels)
+    }
+
+    fn process_frames_parallel(
+        &self,
+        frame_ocr: &FrameOcr,
+        id: &str,
+        frames: &[&[u8]],
+        workers: usize,
+    ) -> Vec<FrameOutcome> {
+        let slots: Vec<std::sync::Mutex<Option<FrameOutcome>>> = (0..frames.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let next = &next;
+                let slots = &slots;
+                scope.spawn(move || {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(png) = frames.get(i) else {
+                            break;
+                        };
+                        let outcome = self.process_one_frame(frame_ocr, id, i, png);
+                        if let Ok(mut guard) = slots[i].lock() {
+                            *guard = Some(outcome);
+                        }
+                    }
+                });
+            }
+        });
+        slots
+            .into_iter()
+            .filter_map(|slot| {
+                slot.into_inner()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            })
+            .collect()
+    }
+
+    fn process_one_frame(
+        &self,
+        frame_ocr: &FrameOcr,
+        id: &str,
+        i: usize,
+        png: &[u8],
+    ) -> FrameOutcome {
+        if !is_decodable_png_frame(png) {
+            return FrameOutcome {
+                valid: false,
+                partial: true,
+                properties: vec![(
                     format!("{id}.stream.frame_decode[{i}]"),
                     "invalid PNG frame".to_string(),
-                ));
-                continue;
-            }
-            valid_frames += 1;
-            partial |= self.ocr_one_frame(frame_ocr, id, i, png, properties, channels);
+                )],
+                channels: Vec::new(),
+            };
         }
-        (valid_frames, partial)
+        let mut properties = Vec::new();
+        let mut channels = Vec::new();
+        let partial = self.ocr_one_frame(frame_ocr, id, i, png, &mut properties, &mut channels);
+        FrameOutcome {
+            valid: true,
+            partial,
+            properties,
+            channels,
+        }
     }
 
     fn ocr_one_frame(
@@ -263,6 +360,31 @@ impl VideoAdapter {
             }
         }
     }
+}
+
+struct FrameOutcome {
+    valid: bool,
+    partial: bool,
+    properties: Vec<(String, String)>,
+    channels: Vec<ExtractedChannel>,
+}
+
+fn fold_frame_outcomes(
+    outcomes: Vec<FrameOutcome>,
+    properties: &mut Vec<(String, String)>,
+    channels: &mut Vec<ExtractedChannel>,
+) -> (usize, bool) {
+    let mut valid_frames = 0usize;
+    let mut partial = false;
+    for outcome in outcomes {
+        if outcome.valid {
+            valid_frames += 1;
+        }
+        partial |= outcome.partial;
+        properties.extend(outcome.properties);
+        channels.extend(outcome.channels);
+    }
+    (valid_frames, partial)
 }
 
 fn truncated_meta(
