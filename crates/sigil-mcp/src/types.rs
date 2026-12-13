@@ -5,7 +5,7 @@ use sigil_core::{
     policy::TaintPolicy,
     types::{Provenance, Severity, SigilOutput, TrustLevel, Verdict},
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub type Result<T> = CoreResult<T>;
@@ -151,6 +151,16 @@ impl Default for McpScanConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaintLabel {
+    UntrustedInput,
+    SensitiveData,
+    ExternalTool,
+    CrossModalDerived,
+    InjectionAttempt,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct McpInspection {
     pub server_id: String,
@@ -160,6 +170,8 @@ pub struct McpInspection {
     pub schema_valid: bool,
     pub token_budget_used: usize,
     pub accumulated_taint: Severity,
+    #[serde(default)]
+    pub taint_labels: BTreeSet<TaintLabel>,
     pub context_output: SigilOutput,
     pub verdict: Verdict,
     pub evidence: McpEvidenceRecord,
@@ -179,6 +191,8 @@ pub struct McpEvidenceRecord {
     pub tokens_consumed: usize,
     pub schema_valid: bool,
     pub final_verdict: Verdict,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
     pub timestamp_unix_ms: u64,
     pub sigil_version: String,
 }
@@ -193,6 +207,7 @@ pub(crate) struct McpEvidenceRecordInput<'a> {
     pub(crate) final_verdict: Verdict,
     pub(crate) schema_valid: bool,
     pub(crate) tokens_consumed: usize,
+    pub(crate) reasons: Vec<String>,
     pub(crate) sigil_version: String,
 }
 
@@ -214,6 +229,7 @@ impl McpEvidenceRecord {
             tokens_consumed: input.tokens_consumed,
             schema_valid: input.schema_valid,
             final_verdict: input.final_verdict,
+            reasons: input.reasons,
             timestamp_unix_ms,
             sigil_version: input.sigil_version,
         }

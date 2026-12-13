@@ -7,14 +7,19 @@
 mod helpers;
 mod session;
 mod sink;
+mod tools;
 mod types;
 mod xml_schema;
 
 pub use session::{McpGate, McpSession};
 pub use sink::{EvidenceSink, JsonlEvidenceSink};
+pub use tools::{
+    McpToolCallInspection, ToolDefinition, ToolPinCheck, ToolPinRecord, ToolPinStore,
+    ToolRegistrationOutcome, canonical_json,
+};
 pub use types::{
     ContentType, McpEvidenceRecord, McpInspection, McpScanConfig, ResourcePolicy, ResponseSchema,
-    Result, ServerHistory, ServerTrustProfile,
+    Result, ServerHistory, ServerTrustProfile, TaintLabel,
 };
 
 #[cfg(test)]

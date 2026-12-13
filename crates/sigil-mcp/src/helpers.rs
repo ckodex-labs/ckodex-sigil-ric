@@ -4,8 +4,12 @@ use sigil_core::{
     engine::Sigil,
     policy::Mode,
     signing::sha384_hex,
-    types::{DenyReason, FlagReason, Provenance, Severity, SigilOutput, TextSegment, Verdict},
+    types::{
+        DenyReason, DetectorId, FlagReason, Provenance, Severity, SigilOutput, TextSegment,
+        TrustLevel, Verdict,
+    },
 };
+use std::collections::BTreeSet;
 
 pub(crate) struct ComposeInput<'a> {
     pub(crate) mode: &'a Mode,
@@ -56,7 +60,7 @@ pub(crate) fn escalate_verdict(current: Verdict, candidate: Verdict) -> Verdict 
     }
 }
 
-fn admit_mcp_text(sigil: &Sigil, text: &str) -> Result<SigilOutput> {
+pub(crate) fn admit_mcp_text(sigil: &Sigil, text: &str) -> Result<SigilOutput> {
     sigil.process_text_segments(&[TextSegment {
         text,
         provenance: Provenance::McpTool,
@@ -251,4 +255,170 @@ pub(crate) fn validate_schema(response: &str, schema: &ResponseSchema) -> bool {
 /// legacy 16-character FNV-1a digest from v0.3.x).
 pub(crate) fn stable_hash(input: &str) -> String {
     sha384_hex(input.as_bytes())
+}
+
+fn is_dlp_detector(detector: &DetectorId) -> bool {
+    matches!(
+        detector,
+        DetectorId::DlpCreditCard
+            | DetectorId::DlpSsn
+            | DetectorId::DlpApiKey
+            | DetectorId::DlpEmail
+            | DetectorId::DlpCustom
+    )
+}
+
+fn is_cross_modal_detector(detector: &DetectorId) -> bool {
+    matches!(
+        detector,
+        DetectorId::CrossModal | DetectorId::SubliminalAudio | DetectorId::AudioSteganography
+    )
+}
+
+fn is_injection_detector(detector: &DetectorId) -> bool {
+    matches!(
+        detector,
+        DetectorId::InjectionGrammar
+            | DetectorId::UnicodeControl
+            | DetectorId::Confusable
+            | DetectorId::TokenSmuggling
+            | DetectorId::MergeBoundary
+            | DetectorId::SlowRateInjection
+            | DetectorId::PerplexityAnomaly
+            | DetectorId::TerminalEscape
+            | DetectorId::EncodedPayload
+            | DetectorId::CrossModal
+    )
+}
+
+pub(crate) fn derive_taint_labels(
+    profile: &ServerTrustProfile,
+    output: &SigilOutput,
+) -> BTreeSet<TaintLabel> {
+    let mut labels = BTreeSet::new();
+    labels.insert(TaintLabel::ExternalTool);
+    if profile.trust_level == TrustLevel::Untrusted {
+        labels.insert(TaintLabel::UntrustedInput);
+    }
+    if !output.assessment.dlp_findings.is_empty() {
+        labels.insert(TaintLabel::SensitiveData);
+    }
+    for ann in &output.annotations {
+        apply_detector_labels(&ann.threat.detectors, ann.threat.severity, &mut labels);
+    }
+    if let Some(evidence) = &output.evidence {
+        for finding in &evidence.findings {
+            apply_detector_labels(&finding.detectors, finding.severity, &mut labels);
+        }
+    }
+    apply_verdict_labels(profile, output, &mut labels);
+    labels
+}
+
+fn apply_detector_labels(
+    detectors: &[DetectorId],
+    severity: Severity,
+    labels: &mut BTreeSet<TaintLabel>,
+) {
+    for detector in detectors {
+        if is_dlp_detector(detector) {
+            labels.insert(TaintLabel::SensitiveData);
+        }
+        if is_cross_modal_detector(detector) {
+            labels.insert(TaintLabel::CrossModalDerived);
+        }
+        if is_injection_detector(detector)
+            || (matches!(detector, DetectorId::EntropySpike) && severity >= Severity::Medium)
+        {
+            labels.insert(TaintLabel::InjectionAttempt);
+        }
+    }
+}
+
+fn apply_verdict_labels(
+    profile: &ServerTrustProfile,
+    output: &SigilOutput,
+    labels: &mut BTreeSet<TaintLabel>,
+) {
+    if let Verdict::Flag { reasons } = &output.assessment.verdict {
+        if reasons.contains(&FlagReason::CrossModalSmuggling) {
+            labels.insert(TaintLabel::CrossModalDerived);
+        }
+        if reasons.iter().any(|r| {
+            matches!(
+                r,
+                FlagReason::InjectionPattern
+                    | FlagReason::Smuggling
+                    | FlagReason::UnicodeAbuse
+                    | FlagReason::TerminalEscape
+                    | FlagReason::PerplexityAnomaly
+            )
+        }) {
+            labels.insert(TaintLabel::InjectionAttempt);
+        }
+    }
+    if output.assessment.injection_score >= profile.injection_threshold
+        && !labels.contains(&TaintLabel::SensitiveData)
+    {
+        labels.insert(TaintLabel::InjectionAttempt);
+    }
+}
+
+pub(crate) fn gate_finding_verdict(
+    profile: &ServerTrustProfile,
+    output: &SigilOutput,
+    reason_tag: &str,
+    reasons: &mut Vec<String>,
+) -> Verdict {
+    let flagged_or_denied = !matches!(output.assessment.verdict, Verdict::Allow);
+    let threshold_hit = output.assessment.injection_score >= profile.injection_threshold;
+    let medium_or_higher = output.assessment.max_severity >= Severity::Medium;
+    if !flagged_or_denied && !threshold_hit && !medium_or_higher {
+        return Verdict::Allow;
+    }
+    push_unique(reasons, reason_tag);
+    if output.assessment.max_severity >= Severity::Critical {
+        Verdict::Deny {
+            reasons: vec![DenyReason::CriticalFinding],
+        }
+    } else {
+        Verdict::Deny {
+            reasons: vec![DenyReason::PolicyViolation],
+        }
+    }
+}
+
+pub(crate) fn escalate_for_session_taint(
+    mut verdict: Verdict,
+    profile: &ServerTrustProfile,
+    labels: &BTreeSet<TaintLabel>,
+    reasons: &mut Vec<String>,
+) -> Verdict {
+    if labels.contains(&TaintLabel::InjectionAttempt) {
+        push_unique(reasons, "session_taint_injection_attempt");
+        verdict = escalate_verdict(
+            verdict,
+            Verdict::Deny {
+                reasons: vec![DenyReason::PolicyViolation],
+            },
+        );
+    }
+    let untrusted = labels.contains(&TaintLabel::UntrustedInput)
+        || profile.trust_level == TrustLevel::Untrusted;
+    if labels.contains(&TaintLabel::SensitiveData) && untrusted {
+        push_unique(reasons, "session_taint_sensitive_untrusted");
+        verdict = escalate_verdict(
+            verdict,
+            Verdict::Deny {
+                reasons: vec![DenyReason::ProvenanceViolation],
+            },
+        );
+    }
+    verdict
+}
+
+pub(crate) fn push_unique(reasons: &mut Vec<String>, tag: &str) {
+    if !reasons.iter().any(|existing| existing == tag) {
+        reasons.push(tag.to_string());
+    }
 }
