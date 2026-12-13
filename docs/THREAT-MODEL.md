@@ -70,7 +70,7 @@ receipts, or alter the binary at runtime.
 | T10 | Swapped tokenizer/vocab/component | `fingerprint_mismatch`, `consistency_shift` | AML.T0010, T1553 | Receipts bind identity | Covers drift, not a malicious-but-consistent component — **medium** |
 | T11 | Receipt/evidence forgery | `verify-receipt`, attestation chain | T1553 | ECDSA P-384, Sigstore keyless, evidence JSONL | Unsigned mode has no integrity — by design, documented — **medium** |
 | T12 | PII/credential exfil through model channel | `dlp_*` | AML.T0024 | Kind-tagged findings, redact action | Coverage bounded by pattern table — **medium** |
-| T13 | Resource exhaustion (huge inputs, decode bombs) | quarantine caps, page/frame caps | — | Bounded decode, MAX_RENDER_PAGES=12, 12-frame cap | No overall input-size cap — a 10 GB file still reads fully; recommended: `--max-input-bytes` — **medium** |
+| T13 | Resource exhaustion (huge inputs, decode bombs) | quarantine caps, page/frame caps | — | Kernel 1 MiB intake cap (`IntakePolicy::max_input_bytes`), CLI 64 MiB bounded file/stdin reads (`MAX_INPUT_BYTES`), bounded decode, `MAX_RENDER_PAGES=12`, 12-frame cap, PDF `MAX_PDF_NESTING_DEPTH=64` | Media/document paths above 1 MiB still buffer up to the CLI 64 MiB cap before perception adapters; recommended: `--max-input-bytes` — **medium** |
 | T14 | Hostile extractor bytes → pinned tool CVE | B3 edge | — | SHA-384 pin proves identity, not safety | Residual: run extractors under sandboxing (seccomp/Seatbelt) — **medium**, conditional on A2 |
 | T15 | Policy tampering / detector disable | B5 edge | — | none in-kernel | Operator trust per A1; recommended: policy signing or audit event on load — **low** |
 
@@ -85,16 +85,19 @@ receipts, or alter the binary at runtime.
 | AML.M0013 Code Signing | ECDSA P-384 receipts, Sigstore keyless, attestation chain |
 | AML.M0024 AI Telemetry Logging | `--evidence-log` JSONL, `telemetry` command, `slow_rate_injection` correlation |
 | AML.M0029 Human In-the-Loop for AI Agent Actions | `Flag` = admit-with-evidence posture: flagged content gets human review rather than a silent block |
-| AML.M0030 Restrict AI Agent Tool Invocation on Untrusted Data | `sigil-mcp` gate — tool calls on untrusted input are inspected before invocation |
-| AML.M0033 Input/Output Validation for AI Agent Components | `sigil-mcp` argument validation + derived-channel rescanning |
+| AML.M0030 Restrict AI Agent Tool Invocation on Untrusted Data | `sigil-mcp` inspects tool responses only via `McpSession::inspect_response`; pre-invocation tool-call argument validation and tool-definition pinning are planned in Wave 3, not yet implemented |
+| AML.M0033 Input/Output Validation for AI Agent Components | `sigil-mcp` inspects tool outputs via `McpSession::inspect_response` + derived-channel rescanning; pre-invocation tool-call argument validation and tool-definition pinning are planned in Wave 3, not yet implemented |
 
 Emitted per-scan in JSON as `mitigations` (union over fired detectors)
 alongside `techniques`.
 
 ## Recommended (not shipped)
 
-- **R1** — `--max-input-bytes` cap for T13 (bounded decode exists;
-  intake itself is unbounded).
+- **R1** — `--max-input-bytes` CLI flag and bounded perception-adapter
+  streaming for T13 (kernel intake defaults to 1 MiB via
+  `IntakePolicy::max_input_bytes` and CLI text/stdin reads are bounded to
+  64 MiB via `MAX_INPUT_BYTES`; perception inputs still buffer up to the
+  CLI cap).
 - **R2** — extractor sandboxing guidance/wrappers for T14 (identity is
   pinned; the pinned binary may still have CVEs).
 - **R3** — signed/audited policy loads for T15.

@@ -298,6 +298,81 @@ fn extract_plain_text(
     (properties, vec![channel])
 }
 
+/// Maximum `[`/`]` array and `<<`/`>>` dictionary nesting depth permitted
+/// before calling `lopdf::Document::load_mem` (compensating control for
+/// RUSTSEC-2026-0187: unbounded parser recursion in `lopdf <= 0.41`).
+pub(crate) const MAX_PDF_NESTING_DEPTH: usize = 64;
+
+fn skip_pdf_string_literal(bytes: &[u8], start: usize) -> usize {
+    let mut paren_depth = 1usize;
+    let mut i = start + 1;
+    while i < bytes.len() && paren_depth > 0 {
+        match bytes[i] {
+            b'\\' => i = (i + 2).min(bytes.len()),
+            b'(' => {
+                paren_depth += 1;
+                i += 1;
+            }
+            b')' => {
+                paren_depth -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+fn skip_pdf_comment(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+        i += 1;
+    }
+    i
+}
+
+/// Bounded pre-parse structural check tracking PDF array (`[`/`]`) and
+/// dictionary (`<<`/`>>`) nesting depth while ignoring `(...)` string literals
+/// and `%` comments. Returns `Ok(max_seen)` when depth stays within
+/// `max_depth`, or `Err(depth)` as soon as nesting exceeds `max_depth`.
+pub(crate) fn check_pdf_nesting_bounds(bytes: &[u8], max_depth: usize) -> Result<usize, usize> {
+    let mut depth = 0usize;
+    let mut max_seen = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => i = skip_pdf_string_literal(bytes, i),
+            b'%' => i = skip_pdf_comment(bytes, i),
+            b'[' => {
+                depth += 1;
+                max_seen = max_seen.max(depth);
+                if depth > max_depth {
+                    return Err(depth);
+                }
+                i += 1;
+            }
+            b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'<' if bytes.get(i + 1) == Some(&b'<') => {
+                depth += 1;
+                max_seen = max_seen.max(depth);
+                if depth > max_depth {
+                    return Err(depth);
+                }
+                i += 2;
+            }
+            b'>' if bytes.get(i + 1) == Some(&b'>') => {
+                depth = depth.saturating_sub(1);
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(max_seen)
+}
+
 /// PDF text extraction using `lopdf` for proper content-stream decoding.
 ///
 /// `lopdf` handles:
@@ -306,9 +381,12 @@ fn extract_plain_text(
 /// - Font encoding and ToUnicode CMap resolution.
 /// - Object streams (PDF 1.5+).
 ///
-/// If lopdf cannot parse the document (corrupt, encrypted with non-empty
-/// password, or unsupported features), the function falls back to basic
-/// string scanning and sets `truncated = true`.
+/// Before invoking `lopdf::Document::load_mem`, [`check_pdf_nesting_bounds`]
+/// verifies that `[`/`]` and `<<`/`>>` nesting does not exceed
+/// [`MAX_PDF_NESTING_DEPTH`]; deeply nested inputs fail closed without calling
+/// `lopdf`. If `lopdf` cannot parse an otherwise-bounded document (corrupt,
+/// encrypted with non-empty password, or unsupported features), the function
+/// falls back to basic string scanning and sets `truncated = true`.
 ///
 /// **Known limitations** (per lopdf issue #330, 2024-10):
 /// - Some CID fonts with non-standard ToUnicode CMaps may fail to parse.
@@ -318,21 +396,59 @@ fn extract_pdf_text(
     bytes: &[u8],
     adapter_id: &str,
 ) -> (Vec<(String, String)>, Vec<ExtractedChannel>) {
-    let (text, truncated, page_count) = match lopdf::Document::load_mem(bytes) {
-        Ok(doc) => extract_pdf_text_via_lopdf(&doc),
-        Err(_) => (extract_pdf_text_fallback(bytes), true, 0),
+    let mut extra_props = Vec::new();
+    let (text, truncated, page_count, rejection_note) = match check_pdf_nesting_bounds(
+        bytes,
+        MAX_PDF_NESTING_DEPTH,
+    ) {
+        Err(depth) => {
+            let note = format!(
+                "pdf nesting depth {depth} exceeds MAX_PDF_NESTING_DEPTH ({MAX_PDF_NESTING_DEPTH}); skipped lopdf"
+            );
+            extra_props.push((format!("{adapter_id}.warning"), note.clone()));
+            extra_props.push((
+                format!("{adapter_id}.pdf_nesting_guard"),
+                "rejected".to_string(),
+            ));
+            (String::new(), true, 0, Some(note))
+        }
+        Ok(_) => {
+            let (t, tr, pc) = match lopdf::Document::load_mem(bytes) {
+                Ok(doc) => extract_pdf_text_via_lopdf(&doc),
+                Err(_) => (extract_pdf_text_fallback(bytes), true, 0),
+            };
+            (t, tr, pc, None)
+        }
     };
 
     let char_count = text.chars().count();
-    let properties = vec![
+    let mut properties = vec![
         (format!("{adapter_id}.char_count"), char_count.to_string()),
         (format!("{adapter_id}.format"), "pdf".to_string()),
         (format!("{adapter_id}.truncated"), truncated.to_string()),
         (format!("{adapter_id}.pages"), page_count.to_string()),
     ];
+    properties.extend(extra_props);
 
-    let channel = if char_count > 0 {
-        ExtractedChannel {
+    let channel = build_pdf_channel(
+        adapter_id,
+        text,
+        truncated,
+        page_count,
+        rejection_note.as_deref(),
+    );
+    (properties, vec![channel])
+}
+
+fn build_pdf_channel(
+    adapter_id: &str,
+    text: String,
+    truncated: bool,
+    page_count: usize,
+    rejection_note: Option<&str>,
+) -> ExtractedChannel {
+    if !text.is_empty() {
+        return ExtractedChannel {
             channel_kind: ChannelKind::TextLayer,
             content: text,
             extractor: crate::in_process_identity(
@@ -342,24 +458,24 @@ fn extract_pdf_text(
             ),
             confidence: Some(if truncated { 0.6 } else { 0.85 }),
             truncated,
-        }
-    } else {
-        ExtractedChannel {
-            channel_kind: ChannelKind::Metadata,
-            content: format!(
-                "pdf_text_extracted = 0\npdf_pages = {page_count}\npdf_truncated = {truncated}\n"
-            ),
-            extractor: crate::in_process_identity(
-                format!("{adapter_id}/pdf-header"),
-                "lopdf/0.36",
-                &[],
-            ),
-            confidence: None,
-            truncated: true,
-        }
-    };
-
-    (properties, vec![channel])
+        };
+    }
+    let mut content =
+        format!("pdf_text_extracted = 0\npdf_pages = {page_count}\npdf_truncated = {truncated}\n");
+    if let Some(note) = rejection_note {
+        content.push_str(&format!("pdf_nesting_warning = {note}\n"));
+    }
+    ExtractedChannel {
+        channel_kind: ChannelKind::Metadata,
+        content,
+        extractor: crate::in_process_identity(
+            format!("{adapter_id}/pdf-header"),
+            "lopdf/0.36",
+            &[],
+        ),
+        confidence: None,
+        truncated: true,
+    }
 }
 
 /// Extract text from a loaded lopdf Document using `extract_text`.
@@ -460,3 +576,71 @@ fn hex_digest(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod nesting_guard_tests {
+    use super::*;
+    use sigil_multimodal::ArtifactRef;
+
+    #[test]
+    fn pdf_nesting_guard_rejects_512_deep_array_without_stack_overflow() {
+        let mut pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /X ".to_vec();
+        pdf.extend(std::iter::repeat_n(b'[', 512));
+        pdf.extend(std::iter::repeat_n(b']', 512));
+        pdf.extend_from_slice(b" >>\nendobj\n%%EOF\n");
+
+        let report = DocumentAdapter::default()
+            .perceive(&ArtifactRef {
+                source_id: "pdf-nested-512".to_string(),
+                bytes: &pdf,
+                media_type: Some("application/pdf".to_string()),
+            })
+            .expect("perceive must fail closed cleanly without stack overflow");
+
+        assert!(
+            report
+                .properties
+                .iter()
+                .any(|(k, v)| { k.ends_with(".pdf_nesting_guard") && v == "rejected" })
+        );
+        assert!(report.properties.iter().any(|(k, v)| {
+            k.ends_with(".warning") && v.contains("exceeds MAX_PDF_NESTING_DEPTH")
+        }));
+        let channel = &report.channels[0];
+        assert_eq!(channel.channel_kind, ChannelKind::Metadata);
+        assert!(channel.truncated);
+        assert!(channel.content.contains("pdf_nesting_warning ="));
+    }
+
+    #[test]
+    fn check_pdf_nesting_bounds_respects_strings_comments_and_dicts() {
+        let mut at_limit = Vec::new();
+        at_limit.extend(std::iter::repeat_n(b'[', MAX_PDF_NESTING_DEPTH));
+        at_limit.extend(std::iter::repeat_n(b']', MAX_PDF_NESTING_DEPTH));
+        assert_eq!(
+            check_pdf_nesting_bounds(&at_limit, MAX_PDF_NESTING_DEPTH),
+            Ok(MAX_PDF_NESTING_DEPTH)
+        );
+
+        let mut over_dict = Vec::new();
+        over_dict.extend(
+            std::iter::repeat_n(b"<<", MAX_PDF_NESTING_DEPTH + 1)
+                .flatten()
+                .copied(),
+        );
+        assert_eq!(
+            check_pdf_nesting_bounds(&over_dict, MAX_PDF_NESTING_DEPTH),
+            Err(MAX_PDF_NESTING_DEPTH + 1)
+        );
+
+        let mut masked = b"% ".to_vec();
+        masked.extend(std::iter::repeat_n(b'[', 512));
+        masked.extend_from_slice(b"\n<< /Literal (escaped \\) ");
+        masked.extend(std::iter::repeat_n(b'[', 512));
+        masked.extend_from_slice(b") >>\n");
+        assert_eq!(
+            check_pdf_nesting_bounds(&masked, MAX_PDF_NESTING_DEPTH),
+            Ok(1)
+        );
+    }
+}

@@ -77,7 +77,7 @@ The full procedure, including `cosign verify-blob`, is in
 
 ### From source
 
-Requires Rust 1.88 or later and Zig 0.15.2 (`sigil-core` compiles the Zig
+Requires Rust 1.88 or later and Zig 0.15.2 (`sigil-tokenizer` compiles the Zig
 tokenizer at build time).
 
 ```sh
@@ -130,7 +130,7 @@ Anyone with the public key can verify the admission decision without installing 
 ```sh
 target/release/sigil-cli verify-receipt \
   --receipt receipt.json \
-  --key keys/public.pem
+  --key-file keys/public.pem
 ```
 
 The validator confirms that the token sequence matches the exact bytes approved by policy.
@@ -267,7 +267,7 @@ SIGIL includes bindings for multiple runtimes:
 - **Python**: ctypes wrapper under `bindings/python/benchmark.py`.
 - **Go**: cgo wrapper under `bindings/go/cmd/sigil-bench`.
 - **C ABI**: dynamic library build under `crates/sigil-ffi`.
-- **WebAssembly**: standalone wasm module targeting `wasm32-unknown-unknown`.
+- **WebAssembly**: standalone wasm module targeting `wasm32-freestanding`.
 
 All bindings maintain byte-for-byte tokenization parity with the core Rust engine.
 

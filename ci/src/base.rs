@@ -17,7 +17,16 @@ pub fn source(client: &Query) -> Directory {
     client.host().directory_opts(
         ".",
         HostDirectoryOpts {
-            exclude: Some(vec!["target", "ci/target", ".git", "ci-out"]),
+            exclude: Some(vec![
+                "target",
+                "ci/target",
+                ".git",
+                "ci-out",
+                ".ref-models",
+                "reports",
+                "research_notes",
+                "claude-code-mission",
+            ]),
             include: None,
             no_cache: None,
             gitignore: None,
@@ -26,11 +35,15 @@ pub fn source(client: &Query) -> Directory {
 }
 
 /// rust:<ver> + rustfmt + llvm-tools-preview + pinned Zig, cargo
-/// caches mounted. Zig is a workspace build dependency — sigil-core's
+/// caches mounted. Zig is a workspace build dependency — sigil-tokenizer's
 /// build.rs compiles libzig_tiktoken.a unconditionally. Tesseract and
 /// ffmpeg are test dependencies: the model-view vectors run real OCR
 /// (CV-RIC-029) and the whisper/16k-filtered view runs real ffmpeg, and
 /// both fail rather than skip when the tool is missing.
+///
+/// Container image digest pinning: release-grade CI builds should pin
+/// `rust:{version}-bookworm@sha256:<digest>` per supported toolchain version
+/// (MSRV and conformance) so upstream tag mutability cannot alter builds.
 pub fn rust(client: &Query, version: &str) -> Container {
     let image = format!("rust:{version}-bookworm");
     let target_cache = client.cache_volume(format!("sigil-target-{version}"));
@@ -50,7 +63,10 @@ pub fn rust(client: &Query, version: &str) -> Container {
             "/usr/local/cargo/registry",
             client.cache_volume("sigil-cargo-registry"),
         )
-        .with_mounted_cache("/usr/local/cargo/git", client.cache_volume("sigil-cargo-git"))
+        .with_mounted_cache(
+            "/usr/local/cargo/git",
+            client.cache_volume("sigil-cargo-git"),
+        )
         .with_mounted_cache("/src/target", target_cache)
         .with_workdir("/src")
 }
@@ -61,7 +77,9 @@ pub fn rust(client: &Query, version: &str) -> Container {
 /// and skips any file already present with its pinned digest (a local run
 /// reuses the host's `.ref-models`).
 pub fn with_ref_assets(ctr: Container) -> Container {
-    ctr.with_exec(sh("scripts/reference/fetch_qwen2vl_assets.sh .ref-models/qwen2-vl-2b"))
+    ctr.with_exec(sh(
+        "scripts/reference/fetch_qwen2vl_assets.sh .ref-models/qwen2-vl-2b",
+    ))
 }
 
 /// `rust()` plus the Go 1.22 toolchain — only the bindings lane
@@ -87,6 +105,10 @@ curl -fsSL "https://go.dev/dl/go1.22.12.linux-${goarch}.tar.gz" \
 ln -sf /usr/local/go/bin/go /usr/local/bin/go && go version"#;
 
 /// cargo-llvm-cov pinned binary (taiki-e v0.6.16).
-pub const LLVM_COV_INSTALL: &str = r#"arch=$(uname -m) && \
+/// Release-grade builds should verify the downloaded archive against a pinned
+/// SHA-256 digest before extracting into `/usr/local/cargo/bin`.
+pub const LLVM_COV_INSTALL: &str = r#"set -eu
+arch=$(uname -m)
 curl -fsSL "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.6.16/cargo-llvm-cov-${arch}-unknown-linux-gnu.tar.gz" \
-  | tar -xz -C /usr/local/cargo/bin && cargo llvm-cov --version"#;
+  | tar -xz -C /usr/local/cargo/bin
+cargo llvm-cov --version"#;

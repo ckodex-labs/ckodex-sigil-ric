@@ -15,6 +15,8 @@ const STAGES: &[&str] = &[
     "all",
     "fmt",
     "contracts",
+    "deny",
+    "buf",
     "test",
     "clippy",
     "coverage",
@@ -80,6 +82,8 @@ async fn main() -> Result<()> {
                 }
             }
             "fmt" => stages::fmt(&client).await?,
+            "deny" => stages::deny(&client).await?,
+            "buf" => stages::buf(&client).await?,
             "release" => stages::release(&client, &source_date_epoch()?).await?,
             "sbom" => stages::sbom(&client, &workspace_version()?).await?,
             "contracts" => stages::contracts(&client).await?,
@@ -112,7 +116,9 @@ fn source_date_epoch() -> Result<String> {
         .args(["log", "-1", "--format=%ct"])
         .output()?;
     if !out.status.success() {
-        return Err(eyre!("git log failed: SOURCE_DATE_EPOCH needs a git checkout"));
+        return Err(eyre!(
+            "git log failed: SOURCE_DATE_EPOCH needs a git checkout"
+        ));
     }
     Ok(String::from_utf8(out.stdout)?.trim().to_string())
 }
@@ -122,7 +128,10 @@ fn workspace_version() -> Result<String> {
     let manifest = std::fs::read_to_string("Cargo.toml")?;
     manifest
         .lines()
-        .find_map(|l| l.strip_prefix("version = \"").and_then(|v| v.strip_suffix('"')))
+        .find_map(|l| {
+            l.strip_prefix("version = \"")
+                .and_then(|v| v.strip_suffix('"'))
+        })
         .map(str::to_string)
         .ok_or_else(|| eyre!("no version in Cargo.toml"))
 }

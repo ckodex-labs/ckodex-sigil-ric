@@ -5,6 +5,30 @@ use crate::base::{rust, rust_go, sh, source, with_ref_assets, LLVM_COV_INSTALL, 
 use dagger_sdk::Query;
 use eyre::Result;
 
+/// cargo deny check advisories bans sources
+pub async fn deny(client: &Query) -> Result<()> {
+    rust(client, MSRV)
+        .with_exec(sh("command -v cargo-deny >/dev/null 2>&1 || \
+             cargo install --locked cargo-deny --version 0.19.0"))
+        .with_exec(sh("cargo deny check advisories bans sources"))
+        .sync()
+        .await?;
+    Ok(())
+}
+
+/// buf lint in crates/sigil-grpc/proto
+pub async fn buf(client: &Query) -> Result<()> {
+    client
+        .container()
+        .from(BUF_IMAGE)
+        .with_mounted_directory("/src", source(client))
+        .with_workdir("/src/crates/sigil-grpc/proto")
+        .with_exec(vec!["lint".to_string()])
+        .sync()
+        .await?;
+    Ok(())
+}
+
 /// cargo fmt --all -- --check
 pub async fn fmt(client: &Query) -> Result<()> {
     rust(client, MSRV)
@@ -45,11 +69,11 @@ pub async fn clippy(client: &Query) -> Result<()> {
 pub async fn coverage(client: &Query) -> Result<()> {
     let ctr = with_ref_assets(rust(client, MSRV))
         .with_exec(sh(LLVM_COV_INSTALL))
-        .with_exec(sh(
-            "mkdir -p /out && cargo llvm-cov --workspace --lcov \
-             --output-path /out/lcov.info --fail-under-lines 80",
-        ));
-    ctr.file("/out/lcov.info").export("ci-out/lcov.info").await?;
+        .with_exec(sh("mkdir -p /out && cargo llvm-cov --workspace --lcov \
+             --output-path /out/lcov.info --fail-under-lines 80"));
+    ctr.file("/out/lcov.info")
+        .export("ci-out/lcov.info")
+        .await?;
     Ok(())
 }
 
@@ -75,7 +99,9 @@ pub async fn bench(client: &Query, preset: &str) -> Result<()> {
             "cargo run -p sigil-cli --release -- bench --preset {preset} \
              --format json --baseline-dir bench/baselines --output {out}"
         )));
-    ctr.file(&out).export(format!("ci-out/bench-{preset}.json")).await?;
+    ctr.file(&out)
+        .export(format!("ci-out/bench-{preset}.json"))
+        .await?;
     Ok(())
 }
 
@@ -83,15 +109,13 @@ pub async fn bench(client: &Query, preset: &str) -> Result<()> {
 /// libsigil cdylib + wasm artifact, Go test + bench binary.
 pub async fn bindings(client: &Query) -> Result<()> {
     rust_go(client, MSRV)
-        .with_exec(sh(
-            "mkdir -p zig/tiktoken/zig-out/lib && \
+        .with_exec(sh("mkdir -p zig/tiktoken/zig-out/lib && \
              zig build-lib -dynamic -O ReleaseSafe -fPIC -fcompiler-rt -fno-stack-check \
                -femit-bin=zig/tiktoken/zig-out/lib/libzig_tiktoken.so \
                zig/tiktoken/src/lib.zig && \
              zig build-lib -O ReleaseSafe -fPIC -fcompiler-rt -fno-stack-check \
                -femit-bin=zig/tiktoken/zig-out/lib/libzig_tiktoken.a \
-               zig/tiktoken/src/lib.zig",
-        ))
+               zig/tiktoken/src/lib.zig"))
         .with_exec(sh(
             "export SIGIL_TIKTOKEN_LIB=$PWD/zig/tiktoken/zig-out/lib/libzig_tiktoken.so \
              PYTHONPATH=$PWD/bindings/python && \
@@ -100,22 +124,18 @@ pub async fn bindings(client: &Query) -> Result<()> {
              python3 bindings/python/benchmark.py --json --rounds 1 \
                --corpus bench/corpora/small.json",
         ))
-        .with_exec(sh(
-            "cargo build -p sigil-ffi --release && \
+        .with_exec(sh("cargo build -p sigil-ffi --release && \
              bash scripts/build_ffi_shared.sh && scripts/build_wasm.sh && \
-             ls -l target/release/libsigil.* zig/tiktoken/zig-out/sigil.wasm",
-        ))
+             ls -l target/release/libsigil.* zig/tiktoken/zig-out/sigil.wasm"))
         .with_exec(sh(
             "export SIGIL_TIKTOKEN_LIB=$PWD/target/release/libsigil.so \
              PYTHONPATH=$PWD/bindings/python && \
              python3 bindings/python/benchmark.py --json --rounds 1 \
                --corpus bench/corpora/small.json",
         ))
-        .with_exec(sh(
-            "cd bindings/go && go test ./... && \
+        .with_exec(sh("cd bindings/go && go test ./... && \
              go run ./cmd/sigil-bench --json --rounds 1 \
-               --corpus ../../bench/corpora/small.json",
-        ))
+               --corpus ../../bench/corpora/small.json"))
         .sync()
         .await?;
     Ok(())
@@ -134,8 +154,7 @@ pub async fn bench_nightly(client: &Query) -> Result<()> {
         )));
     }
     ctr = ctr
-        .with_exec(sh(
-            "cargo run -p sigil-cli --release -- telemetry \
+        .with_exec(sh("cargo run -p sigil-cli --release -- telemetry \
              --benchmark /out/small.json --benchmark /out/medium.json \
              --benchmark /out/stress.json --deployment-mode monitor \
              --monitor-shadow-enabled --false-positive-rate 0.0 \
@@ -143,20 +162,15 @@ pub async fn bench_nightly(client: &Query) -> Result<()> {
              --unresolved-high-severity-findings 0 --rollback-ready \
              --source nightly-benchmark \
              --evidence-ref /out/small.json --evidence-ref /out/medium.json \
-             --evidence-ref /out/stress.json --output /out/telemetry.json",
-        ))
-        .with_exec(sh(
-            "python3 scripts/render_burn_in_report.py \
+             --evidence-ref /out/stress.json --output /out/telemetry.json"))
+        .with_exec(sh("python3 scripts/render_burn_in_report.py \
              --benchmark /out/stress.json --telemetry /out/telemetry.json \
-             --markdown-out /out/burn-in.md --json-out /out/burn-in.json",
-        ))
-        .with_exec(sh(
-            "python3 scripts/render_launch_readiness.py \
+             --markdown-out /out/burn-in.md --json-out /out/burn-in.json"))
+        .with_exec(sh("python3 scripts/render_launch_readiness.py \
              --stage staged_rollout --assume-commands-pass \
              --burn-in-report /out/burn-in.json \
              --markdown-out /out/staged-rollout.md \
-             --json-out /out/staged-rollout.json",
-        ));
+             --json-out /out/staged-rollout.json"));
     ctr.directory("/out").export("ci-out/nightly").await?;
     Ok(())
 }
@@ -166,10 +180,8 @@ pub async fn bench_nightly(client: &Query) -> Result<()> {
 pub async fn conformance(client: &Query) -> Result<()> {
     rust(client, "1.90")
         .with_exec(sh("cargo test -p sigil-vt --features conformance"))
-        .with_exec(sh(
-            "cargo clippy -p sigil-vt --features conformance \
-             --all-targets -- -D warnings",
-        ))
+        .with_exec(sh("cargo clippy -p sigil-vt --features conformance \
+             --all-targets -- -D warnings"))
         .sync()
         .await?;
     Ok(())
@@ -180,20 +192,15 @@ pub async fn conformance(client: &Query) -> Result<()> {
 pub async fn reports(client: &Query) -> Result<()> {
     let ctr = rust(client, MSRV)
         .with_exec(sh("mkdir -p /out"))
-        .with_exec(sh(
-            "python3 scripts/render_qa_scorecard.py \
+        .with_exec(sh("python3 scripts/render_qa_scorecard.py \
              --markdown-out /out/qa-scorecard.generated.md \
              --json-out /out/qa-scorecard.generated.json \
-             --comment-out /out/qa-scorecard.comment.md",
-        ))
-        .with_exec(sh(
-            "python3 scripts/render_launch_readiness.py \
+             --comment-out /out/qa-scorecard.comment.md"))
+        .with_exec(sh("python3 scripts/render_launch_readiness.py \
              --stage internal_qa --assume-commands-pass \
              --markdown-out /out/launch-readiness.generated.md \
-             --json-out /out/launch-readiness.generated.json",
-        ))
-        .with_exec(sh(
-            "cargo run -p sigil-cli -- telemetry \
+             --json-out /out/launch-readiness.generated.json"))
+        .with_exec(sh("cargo run -p sigil-cli -- telemetry \
              --benchmark bench/baselines/correctness/small.json \
              --benchmark bench/baselines/correctness/medium.json \
              --benchmark bench/baselines/correctness/stress.json \
@@ -204,23 +211,18 @@ pub async fn reports(client: &Query) -> Result<()> {
              --evidence-ref bench/baselines/correctness/small.json \
              --evidence-ref bench/baselines/correctness/medium.json \
              --evidence-ref bench/baselines/correctness/stress.json \
-             --output /out/burn-in-smoke.telemetry.json",
-        ))
-        .with_exec(sh(
-            "python3 scripts/render_burn_in_report.py \
+             --output /out/burn-in-smoke.telemetry.json"))
+        .with_exec(sh("python3 scripts/render_burn_in_report.py \
              --benchmark bench/baselines/correctness/stress.json \
              --telemetry /out/burn-in-smoke.telemetry.json \
              --markdown-out /out/burn-in-smoke.generated.md \
              --json-out /out/burn-in-smoke.generated.json \
-             --fail-on-not-ready",
-        ))
-        .with_exec(sh(
-            "python3 scripts/render_launch_readiness.py \
+             --fail-on-not-ready"))
+        .with_exec(sh("python3 scripts/render_launch_readiness.py \
              --stage staged_rollout --assume-commands-pass \
              --burn-in-report /out/burn-in-smoke.generated.json \
              --markdown-out /out/staged-rollout-smoke.generated.md \
-             --json-out /out/staged-rollout-smoke.generated.json",
-        ));
+             --json-out /out/staged-rollout-smoke.generated.json"));
     ctr.directory("/out").export("ci-out").await?;
     Ok(())
 }
@@ -271,6 +273,9 @@ pub async fn sbom(client: &Query, version: &str) -> Result<()> {
 
 /// Syft, pinned (the version the maintainer's host runs, 2026-11-23).
 const SYFT_IMAGE: &str = "anchore/syft:v1.57.2";
+
+/// Buf, pinned (the version the maintainer's host runs, 2026-12-13).
+const BUF_IMAGE: &str = "bufbuild/buf:1.76.0";
 
 const RELEASE_BUILD: &str = r#"set -eu
 ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
