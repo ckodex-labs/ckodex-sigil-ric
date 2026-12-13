@@ -3,10 +3,9 @@ use crate::cli::benchmark_render::*;
 use crate::cli::results::*;
 use crate::cli::types::*;
 use clap::Parser;
-use sigil_core::TokenizerActor;
-use sigil_core::Vocab;
+use sigil_core::{TokenizerActor, Vocab};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[allow(clippy::module_inception)]
 mod tests {
@@ -16,13 +15,13 @@ mod tests {
         PathBuf::from(BENCH_ROOT)
     }
 
-    fn preset_command() -> BenchCommand {
+    fn preset_command(preset: BenchmarkPreset) -> BenchCommand {
         BenchCommand {
             input: None,
             text: Vec::new(),
             manifest: None,
             corpus: None,
-            preset: BenchmarkPreset::Small,
+            preset,
             report_format: None,
             output: None,
             baseline_dir: None,
@@ -31,6 +30,87 @@ mod tests {
             batch_size: None,
             special_token_mode: None,
         }
+    }
+
+    fn run_preset(preset: BenchmarkPreset) -> BenchmarkResult {
+        let resolved = resolve_benchmark("cl100k_base", &preset_command(preset))
+            .expect("preset should resolve");
+        let vocab = Vocab::tiktoken(resolved.vocab.clone());
+        let actor = TokenizerActor::new(vocab.clone());
+        run_benchmark(&vocab, &actor, resolved).expect("benchmark should run")
+    }
+
+    fn sample_result(
+        name: &str,
+        mode: BenchmarkSpecialTokenMode,
+        rounds: usize,
+        batch_size: usize,
+        items: usize,
+        seq: [u128; 3],
+        par: [u128; 3],
+    ) -> BenchmarkResult {
+        let mk = |[tokens, elapsed_ns, ns_per_token]: [u128; 3]| BenchmarkTiming {
+            rounds,
+            items,
+            tokens: tokens as usize,
+            elapsed_ns,
+            ns_per_token,
+            median_round_ns: None,
+            p95_round_ns: None,
+        };
+        BenchmarkResult {
+            name: name.to_string(),
+            preset: name.to_string(),
+            corpus: name.to_string(),
+            vocab: "cl100k_base".to_string(),
+            rounds,
+            batch_size,
+            special_token_mode: mode,
+            expected_parity: true,
+            items,
+            sequential: mk(seq),
+            parallel: mk(par),
+            outputs_match: true,
+            environment: None,
+        }
+    }
+
+    fn write_baseline_fixture(label: &str) -> (PathBuf, BenchmarkResult) {
+        let result = sample_result(
+            "small",
+            BenchmarkSpecialTokenMode::AllowAll,
+            20,
+            2,
+            6,
+            [800, 54_643_583, 68_304],
+            [800, 29_557_417, 36_946],
+        );
+        let dir = temp_benchmark_dir(label);
+        write_benchmark_baselines(&dir, &result).expect("baselines should write");
+        (dir, result)
+    }
+
+    fn telemetry_command(benchmark: Vec<PathBuf>) -> BurnInTelemetryCommand {
+        BurnInTelemetryCommand {
+            benchmark,
+            deployment_mode: BurnInDeploymentMode::Monitor,
+            monitor_shadow_enabled: true,
+            false_positive_rate: Some(0.0),
+            false_positive_rate_threshold: Some(0.01),
+            unresolved_high_severity_findings: 0,
+            rollback_ready: true,
+            source: None,
+            captured_at_unix_ms: None,
+            note: None,
+            evidence_ref: Vec::new(),
+            output: None,
+        }
+    }
+
+    fn write_json(dir: &Path, name: &str, value: &impl serde::Serialize) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, serde_json::to_string_pretty(value).unwrap()).unwrap();
+        path
     }
 
     #[test]
@@ -62,23 +142,20 @@ mod tests {
 
     #[test]
     fn benchmark_runs_match_across_batch_sizes() {
-        let command = preset_command();
-        let resolved = resolve_benchmark("cl100k_base", &command).expect("preset should resolve");
+        let resolved = resolve_benchmark("cl100k_base", &preset_command(BenchmarkPreset::Small))
+            .expect("preset should resolve");
         let vocab = Vocab::tiktoken(resolved.vocab.clone());
         let actor = TokenizerActor::new(vocab.clone());
 
-        let mut batch_one = resolved.clone();
+        let (mut batch_one, mut batch_three) = (resolved.clone(), resolved);
         batch_one.batch_size = 1;
-        let mut batch_three = resolved;
         batch_three.batch_size = 3;
 
         let report_one =
             run_benchmark(&vocab, &actor, batch_one).expect("batch size 1 should work");
         let report_three =
             run_benchmark(&vocab, &actor, batch_three).expect("batch size 3 should work");
-
-        assert!(report_one.outputs_match);
-        assert!(report_three.outputs_match);
+        assert!(report_one.outputs_match && report_three.outputs_match);
         assert_eq!(report_one.sequential.tokens, report_three.sequential.tokens);
         assert_eq!(report_one.parallel.tokens, report_three.parallel.tokens);
         assert_eq!(report_one.expected_parity, report_three.expected_parity);
@@ -91,71 +168,41 @@ mod tests {
             BenchmarkPreset::Medium,
             BenchmarkPreset::Stress,
         ] {
-            let mut command = preset_command();
-            command.preset = preset;
-            let resolved =
-                resolve_benchmark("cl100k_base", &command).expect("preset should resolve");
-            let vocab = Vocab::tiktoken(resolved.vocab.clone());
-            let actor = TokenizerActor::new(vocab.clone());
-            let report = run_benchmark(&vocab, &actor, resolved).expect("benchmark should run");
-            assert!(report.outputs_match);
-            assert!(report.expected_parity);
+            let report = run_preset(preset);
+            assert!(report.outputs_match && report.expected_parity);
         }
     }
 
     #[test]
     fn benchmark_output_formats_are_stable() {
-        let result = BenchmarkResult {
-            name: "small".to_string(),
-            preset: "small".to_string(),
-            corpus: "small".to_string(),
-            vocab: "cl100k_base".to_string(),
-            rounds: 2,
-            batch_size: 2,
-            special_token_mode: BenchmarkSpecialTokenMode::AllowAll,
-            expected_parity: true,
-            items: 2,
-            sequential: BenchmarkTiming {
-                rounds: 2,
-                items: 2,
-                tokens: 8,
-                elapsed_ns: 100,
-                ns_per_token: 12,
-                median_round_ns: Some(50),
-                p95_round_ns: Some(55),
-            },
-            parallel: BenchmarkTiming {
-                rounds: 2,
-                items: 2,
-                tokens: 8,
-                elapsed_ns: 80,
-                ns_per_token: 10,
-                median_round_ns: Some(40),
-                p95_round_ns: Some(44),
-            },
-            outputs_match: true,
-            environment: None,
-        };
+        let mut result = sample_result(
+            "small",
+            BenchmarkSpecialTokenMode::AllowAll,
+            2,
+            2,
+            2,
+            [8, 100, 12],
+            [8, 80, 10],
+        );
+        result.sequential.median_round_ns = Some(50);
+        result.sequential.p95_round_ns = Some(55);
+        result.parallel.median_round_ns = Some(40);
+        result.parallel.p95_round_ns = Some(44);
 
         let human = render_benchmark_output(&result, BenchmarkOutputFormat::Human).unwrap();
-        assert!(human.contains("benchmark small"));
-        assert!(human.contains("outputs-match: true"));
-        assert!(human.contains("median_round_ns=50"));
-        assert!(human.contains("p95_round_ns=55"));
+        assert!(human.contains("benchmark small") && human.contains("outputs-match: true"));
+        assert!(human.contains("median_round_ns=50") && human.contains("p95_round_ns=55"));
 
         let json = render_benchmark_output(&result, BenchmarkOutputFormat::Json).unwrap();
-        assert!(json.contains("\"corpus\": \"small\""));
-        assert!(json.contains("\"outputs_match\": true"));
+        assert!(json.contains("\"corpus\": \"small\"") && json.contains("\"outputs_match\": true"));
         assert!(json.contains("\"median_round_ns\": 50"));
 
         let csv = render_benchmark_output(&result, BenchmarkOutputFormat::Csv).unwrap();
         assert!(csv.starts_with("name,preset,corpus,vocab"));
-        assert!(csv.contains("sequential_median_round_ns"));
-        assert!(csv.contains("\"small\""));
+        assert!(csv.contains("sequential_median_round_ns") && csv.contains("\"small\""));
 
         let jsonl = render_benchmark_output(&result, BenchmarkOutputFormat::Jsonl).unwrap();
-        assert!(jsonl.ends_with('\n'));
-        assert!(jsonl.contains("\"special_token_mode\":\"allow_all\""));
+        assert!(jsonl.ends_with('\n') && jsonl.contains("\"special_token_mode\":\"allow_all\""));
     }
 
     #[test]
@@ -163,54 +210,18 @@ mod tests {
         let command = BenchCommand {
             manifest: Some(bench_root().join("manifests/small.json")),
             rounds: Some(3),
-            ..preset_command()
+            ..preset_command(BenchmarkPreset::Small)
         };
-
         let err = resolve_benchmark("cl100k_base", &command).unwrap_err();
         assert!(err.to_string().contains("authoritative"));
     }
 
     #[test]
     fn benchmark_baselines_round_trip_and_compare() {
-        let result = BenchmarkResult {
-            name: "small".to_string(),
-            preset: "small".to_string(),
-            corpus: "small".to_string(),
-            vocab: "cl100k_base".to_string(),
-            rounds: 20,
-            batch_size: 2,
-            special_token_mode: BenchmarkSpecialTokenMode::AllowAll,
-            expected_parity: true,
-            items: 6,
-            sequential: BenchmarkTiming {
-                rounds: 20,
-                items: 6,
-                tokens: 800,
-                elapsed_ns: 54_643_583,
-                ns_per_token: 68_304,
-                median_round_ns: None,
-                p95_round_ns: None,
-            },
-            parallel: BenchmarkTiming {
-                rounds: 20,
-                items: 6,
-                tokens: 800,
-                elapsed_ns: 29_557_417,
-                ns_per_token: 36_946,
-                median_round_ns: None,
-                p95_round_ns: None,
-            },
-            outputs_match: true,
-            environment: None,
-        };
-
-        let dir = temp_benchmark_dir("roundtrip");
-        write_benchmark_baselines(&dir, &result).expect("baselines should write");
-
+        let (dir, result) = write_baseline_fixture("roundtrip");
         let correctness_path = benchmark_baseline_correctness_path(&dir, "small");
         let timing_path = benchmark_baseline_timing_path(&dir, "small");
-        assert!(correctness_path.exists());
-        assert!(timing_path.exists());
+        assert!(correctness_path.exists() && timing_path.exists());
 
         let report = compare_benchmark_baselines(&dir, &result).expect("comparison should pass");
         assert_eq!(report.expected_parity, report.observed_parity);
@@ -222,47 +233,13 @@ mod tests {
 
     #[test]
     fn benchmark_baseline_comparison_reports_regression() {
-        let baseline = BenchmarkResult {
-            name: "small".to_string(),
-            preset: "small".to_string(),
-            corpus: "small".to_string(),
-            vocab: "cl100k_base".to_string(),
-            rounds: 20,
-            batch_size: 2,
-            special_token_mode: BenchmarkSpecialTokenMode::AllowAll,
-            expected_parity: true,
-            items: 6,
-            sequential: BenchmarkTiming {
-                rounds: 20,
-                items: 6,
-                tokens: 800,
-                elapsed_ns: 54_643_583,
-                ns_per_token: 68_304,
-                median_round_ns: None,
-                p95_round_ns: None,
-            },
-            parallel: BenchmarkTiming {
-                rounds: 20,
-                items: 6,
-                tokens: 800,
-                elapsed_ns: 29_557_417,
-                ns_per_token: 36_946,
-                median_round_ns: None,
-                p95_round_ns: None,
-            },
-            outputs_match: true,
-            environment: None,
-        };
-        let dir = temp_benchmark_dir("regression");
-        write_benchmark_baselines(&dir, &baseline).expect("baselines should write");
-
-        let mut observed = baseline.clone();
+        let (dir, mut observed) = write_baseline_fixture("regression");
         observed.parallel.ns_per_token = 300_000;
-        let err = compare_benchmark_baselines(&dir, &observed).unwrap_err();
-        let message = err.to_string();
+        let message = compare_benchmark_baselines(&dir, &observed)
+            .unwrap_err()
+            .to_string();
         assert!(message.contains("benchmark comparison failed"));
-        assert!(message.contains("timing baseline"));
-        assert!(message.contains("parallel regression"));
+        assert!(message.contains("timing baseline") && message.contains("parallel regression"));
     }
 
     /// Writes the small, medium and stress reports under a fresh temp dir and
@@ -270,38 +247,30 @@ mod tests {
     fn write_telemetry_reports() -> Vec<PathBuf> {
         let root = temp_benchmark_dir("telemetry");
         fs::create_dir_all(&root).expect("temp dir should be creatable");
-
-        let reports = [
-            ("small", benchmark_result("small", "small", 2)),
-            ("medium", benchmark_result("medium", "medium", 4)),
-            ("stress", benchmark_result("stress", "stress", 6)),
-        ];
-        reports
-            .iter()
-            .map(|(name, report)| {
-                let path = root.join(format!("{name}.json"));
-                fs::write(&path, serde_json::to_string_pretty(report).unwrap()).unwrap();
-                path
+        [("small", 2), ("medium", 4), ("stress", 6)]
+            .into_iter()
+            .map(|(name, items)| {
+                let r = sample_result(
+                    name,
+                    BenchmarkSpecialTokenMode::Disallow,
+                    1,
+                    1,
+                    items,
+                    [1, 1, 1],
+                    [1, 1, 1],
+                );
+                write_json(&root, &format!("{name}.json"), &r)
             })
             .collect()
     }
 
     #[test]
     fn burn_in_telemetry_emitter_aggregates_benchmark_corpora() {
-        let command = BurnInTelemetryCommand {
-            benchmark: write_telemetry_reports(),
-            deployment_mode: BurnInDeploymentMode::Monitor,
-            monitor_shadow_enabled: true,
-            false_positive_rate: Some(0.0),
-            false_positive_rate_threshold: Some(0.01),
-            unresolved_high_severity_findings: 0,
-            rollback_ready: true,
-            source: Some("test-runtime".to_string()),
-            captured_at_unix_ms: Some(42),
-            note: Some("emitter smoke".to_string()),
-            evidence_ref: vec!["bench/run-123".to_string()],
-            output: None,
-        };
+        let mut command = telemetry_command(write_telemetry_reports());
+        command.source = Some("test-runtime".to_string());
+        command.captured_at_unix_ms = Some(42);
+        command.note = Some("emitter smoke".to_string());
+        command.evidence_ref = vec!["bench/run-123".to_string()];
 
         let telemetry = emit_burn_in_telemetry(&command).expect("telemetry should emit");
         assert_eq!(telemetry.schema_version, 1);
@@ -325,33 +294,20 @@ mod tests {
             telemetry
                 .evidence_refs
                 .iter()
-                .any(|value| value.contains("small.json"))
+                .any(|v| v.contains("small.json"))
         );
         assert!(
             telemetry
                 .evidence_refs
                 .iter()
-                .any(|value| value.contains("bench/run-123"))
+                .any(|v| v.contains("bench/run-123"))
         );
     }
 
     #[test]
     fn burn_in_telemetry_emitter_requires_benchmarks() {
-        let command = BurnInTelemetryCommand {
-            benchmark: Vec::new(),
-            deployment_mode: BurnInDeploymentMode::Monitor,
-            monitor_shadow_enabled: true,
-            false_positive_rate: Some(0.0),
-            false_positive_rate_threshold: None,
-            unresolved_high_severity_findings: 0,
-            rollback_ready: true,
-            source: None,
-            captured_at_unix_ms: None,
-            note: None,
-            evidence_ref: Vec::new(),
-            output: None,
-        };
-
+        let mut command = telemetry_command(Vec::new());
+        command.false_positive_rate_threshold = None;
         let err = emit_burn_in_telemetry(&command).unwrap_err();
         assert!(err.to_string().contains("at least one --benchmark"));
     }
@@ -360,93 +316,29 @@ mod tests {
     fn burn_in_telemetry_emitter_accepts_correctness_baselines() {
         let root = temp_benchmark_dir("telemetry-correctness");
         fs::create_dir_all(&root).expect("temp dir should be creatable");
-
         let summary = serde_json::json!({
-            "name": "small",
-            "preset": "small",
-            "corpus": "small",
-            "vocab": "cl100k_base",
-            "expected_parity": true,
-            "outputs_match": true,
+            "name": "small", "preset": "small", "corpus": "small",
+            "vocab": "cl100k_base", "expected_parity": true, "outputs_match": true,
         });
-        let summary_path = root.join("small.json");
-        fs::write(
-            &summary_path,
-            serde_json::to_string_pretty(&summary).unwrap(),
-        )
-        .unwrap();
+        let summary_path = write_json(&root, "small.json", &summary);
 
-        let command = BurnInTelemetryCommand {
-            benchmark: vec![summary_path],
-            deployment_mode: BurnInDeploymentMode::Monitor,
-            monitor_shadow_enabled: true,
-            false_positive_rate: Some(0.0),
-            false_positive_rate_threshold: Some(0.01),
-            unresolved_high_severity_findings: 0,
-            rollback_ready: true,
-            source: None,
-            captured_at_unix_ms: None,
-            note: None,
-            evidence_ref: Vec::new(),
-            output: None,
-        };
-
-        let telemetry = emit_burn_in_telemetry(&command).expect("telemetry should emit");
+        let telemetry = emit_burn_in_telemetry(&telemetry_command(vec![summary_path]))
+            .expect("telemetry should emit");
         assert_eq!(telemetry.representative_corpora, vec!["small".to_string()]);
         assert!(
             telemetry
                 .evidence_refs
                 .iter()
-                .any(|value| value.contains("small.json"))
+                .any(|v| v.contains("small.json"))
         );
-    }
-
-    fn benchmark_result(name: &str, corpus: &str, items: usize) -> BenchmarkResult {
-        BenchmarkResult {
-            name: name.to_string(),
-            preset: name.to_string(),
-            corpus: corpus.to_string(),
-            vocab: "cl100k_base".to_string(),
-            rounds: 1,
-            batch_size: 1,
-            special_token_mode: BenchmarkSpecialTokenMode::Disallow,
-            expected_parity: true,
-            items,
-            sequential: BenchmarkTiming {
-                rounds: 1,
-                items,
-                tokens: 1,
-                elapsed_ns: 1,
-                ns_per_token: 1,
-                median_round_ns: None,
-                p95_round_ns: None,
-            },
-            parallel: BenchmarkTiming {
-                rounds: 1,
-                items,
-                tokens: 1,
-                elapsed_ns: 1,
-                ns_per_token: 1,
-                median_round_ns: None,
-                p95_round_ns: None,
-            },
-            outputs_match: true,
-            environment: None,
-        }
     }
 
     #[test]
     fn benchmark_populates_environment_and_deserializes_legacy_json() {
-        let command = preset_command();
-        let resolved = resolve_benchmark("cl100k_base", &command).expect("preset should resolve");
-        let vocab = Vocab::tiktoken(resolved.vocab.clone());
-        let actor = TokenizerActor::new(vocab.clone());
-        let report = run_benchmark(&vocab, &actor, resolved).expect("benchmark should run");
+        let report = run_preset(BenchmarkPreset::Small);
         let env = report.environment.as_ref().expect("environment populated");
-        assert!(!env.os.is_empty());
-        assert!(!env.arch.is_empty());
-        assert!(env.cpu_threads >= 1);
-        assert!(env.rayon_threads >= 1);
+        assert!(!env.os.is_empty() && !env.arch.is_empty());
+        assert!(env.cpu_threads >= 1 && env.rayon_threads >= 1);
 
         let mut legacy = serde_json::to_value(&report).expect("serialize");
         legacy.as_object_mut().unwrap().remove("environment");
@@ -454,45 +346,36 @@ mod tests {
         assert!(parsed.environment.is_none());
     }
 
-    #[test]
-    fn bench_report_format_follows_global_json_and_explicit_override() {
-        let default_cli = Cli::try_parse_from(["sigil", "bench"]).expect("default bench");
-        let Commands::Bench(default_cmd) = default_cli.command else {
+    fn parse_bench_format(args: &[&str]) -> (OutputFormat, Option<BenchmarkOutputFormat>) {
+        let cli = Cli::try_parse_from(args).expect("bench cli should parse");
+        let Commands::Bench(cmd) = cli.command else {
             panic!("expected bench");
         };
-        assert_eq!(default_cli.format, OutputFormat::Auto);
-        assert_eq!(default_cmd.report_format, None);
+        (cli.format, cmd.report_format)
+    }
+
+    #[test]
+    fn bench_report_format_follows_global_json_and_explicit_override() {
+        let (fmt, rep) = parse_bench_format(&["sigil", "bench"]);
+        assert_eq!(fmt, OutputFormat::Auto);
+        assert_eq!(rep, None);
         assert_eq!(
-            resolve_report_format(default_cli.format, default_cmd.report_format),
+            resolve_report_format(fmt, rep),
             BenchmarkOutputFormat::Human
         );
 
-        let json_cli =
-            Cli::try_parse_from(["sigil", "--format", "json", "bench"]).expect("global json bench");
-        let Commands::Bench(json_cmd) = json_cli.command else {
-            panic!("expected bench");
-        };
-        assert_eq!(
-            resolve_report_format(json_cli.format, json_cmd.report_format),
-            BenchmarkOutputFormat::Json
-        );
+        let (fmt, rep) = parse_bench_format(&["sigil", "--format", "json", "bench"]);
+        assert_eq!(resolve_report_format(fmt, rep), BenchmarkOutputFormat::Json);
 
-        let override_cli = Cli::try_parse_from([
+        let (fmt, rep) = parse_bench_format(&[
             "sigil",
             "--format",
             "json",
             "bench",
             "--report-format",
             "csv",
-        ])
-        .expect("override bench");
-        let Commands::Bench(override_cmd) = override_cli.command else {
-            panic!("expected bench");
-        };
-        assert_eq!(
-            resolve_report_format(override_cli.format, override_cmd.report_format),
-            BenchmarkOutputFormat::Csv
-        );
+        ]);
+        assert_eq!(resolve_report_format(fmt, rep), BenchmarkOutputFormat::Csv);
     }
 
     #[test]
@@ -506,25 +389,19 @@ mod tests {
         let twenty: Vec<u128> = (1..=20).rev().map(|v| v * 100).collect();
         assert_eq!(compute_round_percentiles(&twenty), (Some(1050), Some(1900)));
 
-        let command = preset_command();
-        let resolved = resolve_benchmark("cl100k_base", &command).expect("preset should resolve");
-        let vocab = Vocab::tiktoken(resolved.vocab.clone());
-        let actor = TokenizerActor::new(vocab.clone());
-        let report = run_benchmark(&vocab, &actor, resolved).expect("benchmark should run");
+        let report = run_preset(BenchmarkPreset::Small);
         let seq_med = report.sequential.median_round_ns.expect("seq median");
         let seq_p95 = report.sequential.p95_round_ns.expect("seq p95");
         let par_med = report.parallel.median_round_ns.expect("par median");
         let par_p95 = report.parallel.p95_round_ns.expect("par p95");
-        assert!(seq_p95 >= seq_med);
-        assert!(par_p95 >= par_med);
+        assert!(seq_p95 >= seq_med && par_p95 >= par_med);
     }
 
     #[test]
     fn throughput_preset_resolves_checked_in_manifest_and_corpus() {
-        let mut command = preset_command();
-        command.preset = BenchmarkPreset::Throughput;
         let resolved =
-            resolve_benchmark("cl100k_base", &command).expect("throughput preset should resolve");
+            resolve_benchmark("cl100k_base", &preset_command(BenchmarkPreset::Throughput))
+                .expect("throughput preset should resolve");
         assert_eq!(resolved.name, "throughput");
         assert_eq!(resolved.preset, "throughput");
         assert_eq!(resolved.corpus, "throughput");
