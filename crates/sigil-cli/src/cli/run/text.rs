@@ -26,7 +26,7 @@ pub(super) fn scan(ctx: Context, command: &TextCommand) -> Result<()> {
         ctx.receipt_signer.as_ref(),
         ctx.evidence_sink.as_ref(),
     )?;
-    let text = read_text(command)?;
+    let text = read_text_with_limit(command, ctx.max_input_bytes)?;
     let output = sigil.process_text_segments(&[TextSegment {
         text: &text,
         provenance: Provenance::User,
@@ -45,7 +45,7 @@ pub(super) fn scan(ctx: Context, command: &TextCommand) -> Result<()> {
 
 pub(super) fn tokenize_batch(ctx: &Context, command: &BatchTextCommand) -> Result<()> {
     let printer = ctx.printer;
-    let inputs = read_batch_text(command)?;
+    let inputs = read_batch_text_with_limit(command, ctx.max_input_bytes)?;
     let encoded = if command.allow_specials {
         ctx.actor
             .encode_batch_with_specials(&inputs, SpecialTokenMode::AllowAll)?
@@ -68,7 +68,7 @@ pub(super) fn decode(ctx: &Context, command: &TokenIdsCommand) -> Result<()> {
 
 pub(super) fn decode_batch(ctx: &Context, command: &TokenIdsBatchCommand) -> Result<()> {
     let printer = ctx.printer;
-    let batches = read_token_batches(command)?;
+    let batches = read_token_batches_with_limit(command, ctx.max_input_bytes)?;
     let texts = ctx.actor.decode_batch(&batches)?;
     let result = BatchDecodeResult { batches, texts };
     printer.emit(&result, |r| {

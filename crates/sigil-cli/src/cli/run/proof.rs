@@ -20,19 +20,14 @@ pub(super) fn keygen(printer: Printer, command: &KeygenCommand) -> Result<()> {
     printer.emit(&outcome, |o| human_reports::render_keygen(o, printer.color))
 }
 
-pub(super) fn verify_receipt(printer: Printer, command: &VerifyReceiptCommand) -> Result<()> {
-    let outcome = verify_receipt_command(command)?;
+pub(super) fn verify_receipt(
+    printer: Printer,
+    command: &VerifyReceiptCommand,
+    max_input_bytes: u64,
+) -> Result<()> {
+    let outcome = verify_receipt_command_with_limit(command, max_input_bytes)?;
     printer.emit(&outcome, |o| {
-        human_reports::render_verification(
-            o.valid,
-            &format!(
-                "  algorithm   {}\n  key id      {}\n",
-                o.algorithm.as_deref().unwrap_or("-"),
-                o.key_id.as_deref().unwrap_or("-")
-            ),
-            o.error.as_deref(),
-            printer.color,
-        )
+        human_reports::render_receipt_verification(o, command.explain, printer.color)
     })?;
     exit_unless_valid(outcome.valid);
     Ok(())
@@ -52,18 +47,11 @@ pub(super) fn attest(
 pub(super) fn verify_attestation(
     printer: Printer,
     command: &VerifyAttestationCommand,
+    max_input_bytes: u64,
 ) -> Result<()> {
-    let outcome = verify_attestation_command(command)?;
+    let outcome = verify_attestation_command_with_limit(command, max_input_bytes)?;
     printer.emit(&outcome, |o| {
-        human_reports::render_verification(
-            o.valid,
-            &format!(
-                "  payload     {}\n",
-                o.payload_type.as_deref().unwrap_or("-")
-            ),
-            o.error.as_deref(),
-            printer.color,
-        )
+        human_reports::render_attestation_verification(o, command.explain, printer.color)
     })?;
     exit_unless_valid(outcome.valid);
     Ok(())

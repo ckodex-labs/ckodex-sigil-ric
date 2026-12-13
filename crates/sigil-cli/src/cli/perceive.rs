@@ -3,7 +3,7 @@
 
 use crate::cli::helpers::*;
 use crate::cli::types::*;
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sigil_core::Vocab;
 use sigil_core::policy::Policy;
@@ -13,7 +13,6 @@ use sigil_multimodal::{ArtifactRef, Modality, PerceptionReport};
 use sigil_perception::preprocess::PreprocessorProfile;
 use sigil_perception::vlm::Qwen2VlInterpreter;
 use sigil_perception::{ImageAdapter, PerceptionAdapter};
-use std::fs;
 use std::sync::Arc;
 
 fn sniff_modality(bytes: &[u8]) -> Option<&'static str> {
@@ -371,8 +370,17 @@ pub fn perceive_command(
     vocab: Vocab,
     receipt_signer: Option<&std::sync::Arc<dyn ReceiptSigner>>,
 ) -> Result<PerceiveOutcome> {
-    let bytes =
-        fs::read(&command.input).with_context(|| format!("read {}", command.input.display()))?;
+    perceive_command_with_limit(command, policy, vocab, receipt_signer, MAX_INPUT_BYTES)
+}
+
+pub fn perceive_command_with_limit(
+    command: PerceiveCommand,
+    policy: Policy,
+    vocab: Vocab,
+    receipt_signer: Option<&std::sync::Arc<dyn ReceiptSigner>>,
+    max_input_bytes: u64,
+) -> Result<PerceiveOutcome> {
+    let bytes = read_bounded_bytes(&command.input, max_input_bytes, "input")?;
     let artifact = ArtifactRef {
         source_id: command.input.display().to_string(),
         bytes: &bytes,

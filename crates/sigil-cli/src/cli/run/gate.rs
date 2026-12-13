@@ -27,7 +27,8 @@ pub(super) fn mcp(ctx: Context, command: McpCommand) -> Result<()> {
         }
         None => McpSession::new(gate),
     };
-    let response = read_command_text(&command.input, &command.text)?;
+    let response =
+        read_command_text_with_limit(&command.input, &command.text, ctx.max_input_bytes)?;
     let schema = match command.schema {
         Some(path) => Some(parse_schema(&path)?),
         None => None,
@@ -45,12 +46,17 @@ pub(super) fn mcp(ctx: Context, command: McpCommand) -> Result<()> {
 
 pub(super) fn probe(ctx: &Context, command: &ProbeCommand) -> Result<()> {
     let printer = ctx.printer;
-    let samples: Vec<ProbeSample> = load_json_array(command.samples.as_ref())?;
-    let canaries: Vec<CanaryCase> = load_json_array(command.canaries.as_ref())?;
-    let fingerprints: Vec<FingerprintProbe> = load_json_array(command.fingerprints.as_ref())?;
-    let boundaries: Vec<BoundaryProbe> = load_json_array(command.boundaries.as_ref())?;
+    let samples: Vec<ProbeSample> =
+        load_json_array_with_limit(command.samples.as_ref(), ctx.max_input_bytes)?;
+    let canaries: Vec<CanaryCase> =
+        load_json_array_with_limit(command.canaries.as_ref(), ctx.max_input_bytes)?;
+    let fingerprints: Vec<FingerprintProbe> =
+        load_json_array_with_limit(command.fingerprints.as_ref(), ctx.max_input_bytes)?;
+    let boundaries: Vec<BoundaryProbe> =
+        load_json_array_with_limit(command.boundaries.as_ref(), ctx.max_input_bytes)?;
     let baseline = if let Some(ref baseline_path) = command.baseline {
-        let baseline_samples: Vec<ProbeSample> = load_json_array(Some(baseline_path))?;
+        let baseline_samples: Vec<ProbeSample> =
+            load_json_array_with_limit(Some(baseline_path), ctx.max_input_bytes)?;
         BaselineProfile::from_samples(&baseline_samples)
     } else {
         eprintln!(
@@ -114,7 +120,13 @@ fn modal_inputs(command: MultimodalCommand) -> Vec<ModalInput> {
 pub(super) fn perceive(ctx: Context, command: PerceiveCommand) -> Result<()> {
     let printer = ctx.printer;
     let fail_on = command.fail_on;
-    let outcome = perceive_command(command, ctx.policy, ctx.vocab, ctx.receipt_signer.as_ref())?;
+    let outcome = perceive_command_with_limit(
+        command,
+        ctx.policy,
+        ctx.vocab,
+        ctx.receipt_signer.as_ref(),
+        ctx.max_input_bytes,
+    )?;
     printer.emit(&outcome, |o| {
         human_reports::render_perceive(o, printer.color)
     })?;
@@ -132,7 +144,7 @@ pub(super) fn vlm_request(ctx: &Context, command: &VlmRequestCommand) -> Result<
 pub(super) fn sentinel(ctx: Context, command: &SentinelCommand) -> Result<()> {
     let printer = ctx.printer;
     let model = SentinelModel::default();
-    let text = read_command_text(&command.input, &command.text)?;
+    let text = read_command_text_with_limit(&command.input, &command.text, ctx.max_input_bytes)?;
     let sigil_output = build_sigil(
         ctx.vocab,
         ctx.policy,

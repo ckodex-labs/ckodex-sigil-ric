@@ -115,6 +115,13 @@ fn report_runtime_error(format: OutputFormat, err: &anyhow::Error) {
 
 fn classify_error(err: &anyhow::Error) -> (&'static str, String, Option<String>) {
     let message = format!("{err:#}");
+    if message.contains("exceeds maximum allowed size") {
+        return (
+            "input_too_large",
+            message,
+            Some("Reduce input size or pass `--max-input-bytes` (up to 67108864).".to_string()),
+        );
+    }
     for cause in err.chain() {
         if let Some(sigil_err) = cause.downcast_ref::<SigilError>() {
             let code = match sigil_err {
@@ -184,6 +191,7 @@ struct Context {
     actor: TokenizerActor,
     receipt_signer: Option<Arc<dyn ReceiptSigner>>,
     evidence_sink: Option<Arc<Mutex<JsonlEvidenceSink>>>,
+    max_input_bytes: u64,
 }
 
 struct GlobalOpts<'a> {
@@ -193,6 +201,7 @@ struct GlobalOpts<'a> {
     signing_key_passphrase_file: Option<&'a std::path::PathBuf>,
     sigstore_keyless: bool,
     evidence_log: Option<&'a std::path::PathBuf>,
+    max_input_bytes: u64,
     format: OutputFormat,
     color: ColorMode,
 }
@@ -235,6 +244,7 @@ impl Context {
             actor,
             receipt_signer,
             evidence_sink,
+            max_input_bytes: opts.max_input_bytes,
         })
     }
 }
@@ -267,6 +277,7 @@ fn resolve_receipt_signer(
 }
 
 fn dispatch(cli: Cli) -> Result<()> {
+    let max_input_bytes = resolve_max_input_bytes(cli.max_input_bytes)?;
     let opts = GlobalOpts {
         policy: cli.policy.as_ref(),
         vocab: &cli.vocab,
@@ -274,6 +285,7 @@ fn dispatch(cli: Cli) -> Result<()> {
         signing_key_passphrase_file: cli.signing_key_passphrase_file.as_ref(),
         sigstore_keyless: cli.sigstore_keyless,
         evidence_log: cli.evidence_log.as_ref(),
+        max_input_bytes,
         format: cli.format,
         color: cli.color,
     };
@@ -285,11 +297,15 @@ fn dispatch(cli: Cli) -> Result<()> {
             Ok(())
         }
         Commands::Telemetry(command) => bench::telemetry(&command),
-        Commands::VerifyReceipt(command) => proof::verify_receipt(printer, &command),
+        Commands::VerifyReceipt(command) => {
+            proof::verify_receipt(printer, &command, max_input_bytes)
+        }
         Commands::Attest(command) => {
             proof::attest(printer, &command, opts.signing_key_passphrase_file)
         }
-        Commands::VerifyAttestation(command) => proof::verify_attestation(printer, &command),
+        Commands::VerifyAttestation(command) => {
+            proof::verify_attestation(printer, &command, max_input_bytes)
+        }
         Commands::LeaseVerify(command) => proof::lease_verify(printer, &command),
         Commands::EnvelopeVerify(command) => proof::envelope_verify(printer, &command),
         Commands::LeaseRevoke(command) => proof::lease_revoke(printer, &command),

@@ -18,13 +18,22 @@ pub const MAX_PASSPHRASE_BYTES: u64 = 4096;
 pub const MAX_SCHEMA_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Validate and resolve `--max-input-bytes`. `None` defaults to
+/// [`MAX_INPUT_BYTES`] (64 MiB); `0` and values above 64 MiB fail closed.
+pub fn resolve_max_input_bytes(flag: Option<u64>) -> Result<u64> {
+    match flag {
+        None => Ok(MAX_INPUT_BYTES),
+        Some(0) => Err(anyhow!("--max-input-bytes must be greater than 0")),
+        Some(n) if n > MAX_INPUT_BYTES => Err(anyhow!(
+            "--max-input-bytes ({n}) exceeds hard ceiling of {MAX_INPUT_BYTES} bytes (64 MiB)"
+        )),
+        Some(n) => Ok(n),
+    }
+}
+
 /// Open `path`, verify via `fstat` on the open descriptor that it is a regular
-/// file within `max_bytes`, and read at most `max_bytes` bytes into UTF-8 text.
-pub fn read_bounded_to_string(
-    path: &std::path::Path,
-    max_bytes: u64,
-    label: &str,
-) -> Result<String> {
+/// file within `max_bytes`, and read at most `max_bytes` bytes.
+pub fn read_bounded_bytes(path: &std::path::Path, max_bytes: u64, label: &str) -> Result<Vec<u8>> {
     use std::io::Read;
     let file = fs::File::open(path).with_context(|| format!("read {label} {}", path.display()))?;
     let metadata = file
@@ -51,6 +60,17 @@ pub fn read_bounded_to_string(
             path.display()
         ));
     }
+    Ok(bytes)
+}
+
+/// Open `path`, verify via `fstat` on the open descriptor that it is a regular
+/// file within `max_bytes`, and read at most `max_bytes` bytes into UTF-8 text.
+pub fn read_bounded_to_string(
+    path: &std::path::Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<String> {
+    let bytes = read_bounded_bytes(path, max_bytes, label)?;
     String::from_utf8(bytes)
         .with_context(|| format!("{label} {} is not valid UTF-8", path.display()))
 }
@@ -242,13 +262,26 @@ pub fn build_multimodal_engine(
 }
 
 pub fn read_text(command: &TextCommand) -> Result<String> {
-    read_command_text(&command.input, &command.text)
+    read_text_with_limit(command, MAX_INPUT_BYTES)
+}
+
+pub fn read_text_with_limit(command: &TextCommand, max_bytes: u64) -> Result<String> {
+    read_command_text_with_limit(&command.input, &command.text, max_bytes)
 }
 
 pub fn read_batch_text(command: &BatchTextCommand) -> Result<Vec<String>> {
+    read_batch_text_with_limit(command, MAX_INPUT_BYTES)
+}
+
+pub fn read_batch_text_with_limit(
+    command: &BatchTextCommand,
+    max_bytes: u64,
+) -> Result<Vec<String>> {
     match (&command.input, command.text.is_empty()) {
-        (Some(path), true) if path.as_os_str() == "-" => Ok(serde_json::from_str(&read_stdin()?)?),
-        (Some(path), true) => load_json_array(Some(path)),
+        (Some(path), true) if path.as_os_str() == "-" => {
+            Ok(serde_json::from_str(&read_stdin_with_limit(max_bytes)?)?)
+        }
+        (Some(path), true) => load_json_array_with_limit(Some(path), max_bytes),
         (None, false) => Ok(command.text.clone()),
         (Some(_), false) => Err(anyhow!("--input and --text are mutually exclusive")),
         (None, true) => Err(anyhow!(
@@ -266,9 +299,18 @@ pub fn read_token_ids(command: &TokenIdsCommand) -> Result<Vec<u32>> {
 }
 
 pub fn read_token_batches(command: &TokenIdsBatchCommand) -> Result<Vec<Vec<u32>>> {
+    read_token_batches_with_limit(command, MAX_INPUT_BYTES)
+}
+
+pub fn read_token_batches_with_limit(
+    command: &TokenIdsBatchCommand,
+    max_bytes: u64,
+) -> Result<Vec<Vec<u32>>> {
     match command.input.as_ref() {
-        Some(path) if path.as_os_str() == "-" => Ok(serde_json::from_str(&read_stdin()?)?),
-        Some(path) => load_json_array(Some(path)),
+        Some(path) if path.as_os_str() == "-" => {
+            Ok(serde_json::from_str(&read_stdin_with_limit(max_bytes)?)?)
+        }
+        Some(path) => load_json_array_with_limit(Some(path), max_bytes),
         None => Err(anyhow!(
             "provide --input with a JSON array of token-id arrays"
         )),
@@ -276,16 +318,24 @@ pub fn read_token_batches(command: &TokenIdsBatchCommand) -> Result<Vec<Vec<u32>
 }
 
 pub fn read_command_text(input: &Option<PathBuf>, text: &Option<String>) -> Result<String> {
+    read_command_text_with_limit(input, text, MAX_INPUT_BYTES)
+}
+
+pub fn read_command_text_with_limit(
+    input: &Option<PathBuf>,
+    text: &Option<String>,
+    max_bytes: u64,
+) -> Result<String> {
     match (input, text) {
-        (Some(path), None) if path.as_os_str() == "-" => read_stdin(),
-        (Some(path), None) => read_bounded_to_string(path, MAX_INPUT_BYTES, "input"),
+        (Some(path), None) if path.as_os_str() == "-" => read_stdin_with_limit(max_bytes),
+        (Some(path), None) => read_bounded_to_string(path, max_bytes, "input"),
         (None, Some(text)) => Ok(text.clone()),
         (Some(_), Some(_)) => Err(anyhow!("--input and --text are mutually exclusive")),
         // Piped stdin is an implicit source so `cat payload | sigil-cli scan`
         // works; an interactive terminal errors instead of blocking. Empty
         // piped stdin still errors — a vacuous Allow must never be silent.
         (None, None) if !std::io::stdin().is_terminal() => {
-            let piped = read_stdin()?;
+            let piped = read_stdin_with_limit(max_bytes)?;
             if piped.is_empty() {
                 Err(anyhow!(
                     "stdin was empty — provide --input, --text, or piped input"
@@ -298,13 +348,16 @@ pub fn read_command_text(input: &Option<PathBuf>, text: &Option<String>) -> Resu
     }
 }
 
-fn read_stdin() -> Result<String> {
+pub fn read_stdin_with_limit(max_bytes: u64) -> Result<String> {
     use std::io::Read;
     let mut buf = String::new();
-    let mut handle = std::io::stdin().lock().take(MAX_INPUT_BYTES + 1);
+    let limit = max_bytes.saturating_add(1);
+    let mut handle = std::io::stdin().lock().take(limit);
     handle.read_to_string(&mut buf).context("read stdin")?;
-    if buf.len() > usize::try_from(MAX_INPUT_BYTES).unwrap_or(usize::MAX) {
-        return Err(anyhow!("input exceeds maximum allowed size (64 MiB)"));
+    if buf.len() > usize::try_from(max_bytes).unwrap_or(usize::MAX) {
+        return Err(anyhow!(
+            "input exceeds maximum allowed size ({max_bytes} bytes)"
+        ));
     }
     Ok(buf)
 }
@@ -334,9 +387,16 @@ pub fn parse_schema(path: &std::path::Path) -> Result<ResponseSchema> {
 pub fn load_json_array<T: for<'de> serde::Deserialize<'de>>(
     path: Option<&PathBuf>,
 ) -> Result<Vec<T>> {
+    load_json_array_with_limit(path, MAX_INPUT_BYTES)
+}
+
+pub fn load_json_array_with_limit<T: for<'de> serde::Deserialize<'de>>(
+    path: Option<&PathBuf>,
+    max_bytes: u64,
+) -> Result<Vec<T>> {
     match path {
         Some(path) => {
-            let text = read_bounded_to_string(path, MAX_INPUT_BYTES, "input")?;
+            let text = read_bounded_to_string(path, max_bytes, "input")?;
             Ok(serde_json::from_str(&text)?)
         }
         None => Ok(Vec::new()),

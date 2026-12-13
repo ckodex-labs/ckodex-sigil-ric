@@ -3,15 +3,15 @@ use super::args::{
     VerifySessionReceiptCommand,
 };
 use super::ops::{looks_like_signed_snapshot, unix_now_secs};
-use crate::cli::helpers::{MAX_INPUT_BYTES, MAX_POLICY_BYTES, read_bounded_to_string};
-use anyhow::{Context, Result, anyhow};
+use crate::cli::helpers::{
+    MAX_INPUT_BYTES, MAX_POLICY_BYTES, read_bounded_bytes, read_bounded_to_string,
+};
+use anyhow::{Result, anyhow};
 use sigil_session::{
     Disposition, ExpectedBinding, FileHighWaterMarkStore, Freshness, HighWaterMarkStore, Rejection,
     RejectionDetail, SignedSessionReceipt, SignedTrustSnapshot, TrustError, TrustRootPolicy,
     TrustSnapshot, VerificationReport, verify_session_receipt,
 };
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 pub fn trust_verify_command(cmd: &TrustVerifyCommand) -> Result<TrustVerifyOutcome> {
@@ -181,32 +181,4 @@ pub(crate) fn freshness_str(freshness: Freshness) -> &'static str {
         Freshness::NotYetValid => "not_yet_valid",
         Freshness::Expired => "expired",
     }
-}
-
-fn read_bounded_bytes(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>> {
-    let file = File::open(path).with_context(|| format!("read {label} {}", path.display()))?;
-    let metadata = file
-        .metadata()
-        .with_context(|| format!("stat {label} {}", path.display()))?;
-    if !metadata.is_file() {
-        return Err(anyhow!("{} is not a regular file", path.display()));
-    }
-    if metadata.len() > max_bytes {
-        return Err(anyhow!(
-            "{label} {} exceeds maximum allowed size ({max_bytes} bytes)",
-            path.display()
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .with_context(|| format!("read {label} {}", path.display()))?;
-    let max_usize = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-    if bytes.len() > max_usize {
-        return Err(anyhow!(
-            "{label} {} exceeds maximum allowed size ({max_bytes} bytes)",
-            path.display()
-        ));
-    }
-    Ok(bytes)
 }

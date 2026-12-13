@@ -419,3 +419,228 @@ fn lazy_context_commands_skip_unused_vocab_policy_and_sigstore() {
     ]);
     assert_eq!(completions.status.code(), Some(0));
 }
+
+fn setup_signed_artifacts(dir: &Path) -> (PathBuf, PathBuf, String, String) {
+    let priv_k = dir.join("k.pem");
+    let pub_k = dir.join("k.pub.pem");
+    let key_hex = ok_result(&sigil(&[
+        "keygen",
+        "--out-private",
+        priv_k.to_str().unwrap(),
+        "--out-public",
+        pub_k.to_str().unwrap(),
+    ]))["verification_key_hex"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let scan = sigil(&[
+        "--signing-key",
+        priv_k.to_str().unwrap(),
+        "scan",
+        "--text",
+        "verify diagnostics",
+    ]);
+    assert!(scan.status.success());
+    let receipt = dir.join("receipt.json");
+    std::fs::write(&receipt, &scan.stdout).unwrap();
+    let att = sigil(&[
+        "attest",
+        "--receipt",
+        receipt.to_str().unwrap(),
+        "--signing-key",
+        priv_k.to_str().unwrap(),
+    ]);
+    assert!(att.status.success());
+    let envelope = dir.join("envelope.json");
+    std::fs::write(&envelope, &att.stdout).unwrap();
+    let wrong_priv = dir.join("wrong.pem");
+    let wrong_pub = dir.join("wrong.pub.pem");
+    let wrong_key = ok_result(&sigil(&[
+        "keygen",
+        "--out-private",
+        wrong_priv.to_str().unwrap(),
+        "--out-public",
+        wrong_pub.to_str().unwrap(),
+    ]))["verification_key_hex"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (receipt, envelope, key_hex, wrong_key)
+}
+
+#[test]
+fn verify_receipt_json_includes_checks_and_reasons() {
+    let dir = tmpdir();
+    let (receipt, _, key_hex, wrong_key) = setup_signed_artifacts(dir.path());
+    let rec_ok = ok_result(&sigil(&[
+        "--format",
+        "json",
+        "verify-receipt",
+        "--receipt",
+        receipt.to_str().unwrap(),
+        "--key",
+        &key_hex,
+    ]));
+    assert_eq!(rec_ok["checks"].as_array().unwrap().len(), 4);
+    assert_eq!(rec_ok["reasons"].as_array().unwrap().len(), 0);
+
+    let rec_bad = sigil(&[
+        "--format",
+        "json",
+        "verify-receipt",
+        "--receipt",
+        receipt.to_str().unwrap(),
+        "--key",
+        &wrong_key,
+    ]);
+    assert_eq!(rec_bad.status.code(), Some(1));
+    let rec_bad_j: serde_json::Value = serde_json::from_slice(&rec_bad.stdout).unwrap();
+    assert_eq!(rec_bad_j["result"]["reasons"][0]["code"], "key_id_mismatch");
+}
+
+#[test]
+fn verify_attestation_json_includes_checks_and_reasons() {
+    let dir = tmpdir();
+    let (_, envelope, key_hex, wrong_key) = setup_signed_artifacts(dir.path());
+    let att_ok = ok_result(&sigil(&[
+        "--format",
+        "json",
+        "verify-attestation",
+        "--attestation",
+        envelope.to_str().unwrap(),
+        "--key",
+        &key_hex,
+    ]));
+    assert_eq!(att_ok["checks"].as_array().unwrap().len(), 4);
+    assert_eq!(att_ok["reasons"].as_array().unwrap().len(), 0);
+
+    let att_bad = sigil(&[
+        "--format",
+        "json",
+        "verify-attestation",
+        "--attestation",
+        envelope.to_str().unwrap(),
+        "--key",
+        &wrong_key,
+    ]);
+    assert_eq!(att_bad.status.code(), Some(1));
+    let att_bad_j: serde_json::Value = serde_json::from_slice(&att_bad.stdout).unwrap();
+    assert_eq!(
+        att_bad_j["result"]["reasons"][0]["code"],
+        "signature_invalid"
+    );
+}
+
+#[test]
+fn verify_receipt_human_explain_prints_check_status_and_remediation() {
+    let dir = tmpdir();
+    let (receipt, _, key_hex, wrong_key) = setup_signed_artifacts(dir.path());
+    let rec_ok = sigil(&[
+        "--format",
+        "human",
+        "--color",
+        "never",
+        "verify-receipt",
+        "--receipt",
+        receipt.to_str().unwrap(),
+        "--key",
+        &key_hex,
+        "--explain",
+    ]);
+    assert!(rec_ok.status.success());
+    let rec_ok_s = String::from_utf8_lossy(&rec_ok.stdout);
+    assert!(rec_ok_s.contains("[PASS] signature_present"), "{rec_ok_s}");
+    assert!(rec_ok_s.contains("remediation:"), "{rec_ok_s}");
+
+    let rec_bad = sigil(&[
+        "--format",
+        "human",
+        "--color",
+        "never",
+        "verify-receipt",
+        "--receipt",
+        receipt.to_str().unwrap(),
+        "--key",
+        &wrong_key,
+        "--explain",
+    ]);
+    assert_eq!(rec_bad.status.code(), Some(1));
+    let rec_bad_s = String::from_utf8_lossy(&rec_bad.stdout);
+    assert!(
+        rec_bad_s.contains("[FAIL] cryptographic_signature"),
+        "{rec_bad_s}"
+    );
+    assert!(rec_bad_s.contains("key_id_mismatch"), "{rec_bad_s}");
+    assert!(rec_bad_s.contains("remediation:"), "{rec_bad_s}");
+}
+
+#[test]
+fn verify_attestation_human_explain_prints_check_status_and_remediation() {
+    let dir = tmpdir();
+    let (_, envelope, _, wrong_key) = setup_signed_artifacts(dir.path());
+    let att_bad = sigil(&[
+        "--format",
+        "human",
+        "--color",
+        "never",
+        "verify-attestation",
+        "--attestation",
+        envelope.to_str().unwrap(),
+        "--key",
+        &wrong_key,
+        "--explain",
+    ]);
+    assert_eq!(att_bad.status.code(), Some(1));
+    let att_bad_s = String::from_utf8_lossy(&att_bad.stdout);
+    assert!(att_bad_s.contains("[FAIL] dsse_signature"), "{att_bad_s}");
+    assert!(att_bad_s.contains("remediation:"), "{att_bad_s}");
+}
+
+#[test]
+fn max_input_bytes_enforces_limit_on_scan_stdin_and_perceive() {
+    let dir = tmpdir();
+    let big_file = dir.path().join("32bytes.txt");
+    std::fs::write(&big_file, "a".repeat(32)).unwrap();
+
+    let file_out = sigil(&[
+        "scan",
+        "--max-input-bytes",
+        "16",
+        "--input",
+        big_file.to_str().unwrap(),
+    ]);
+    assert_eq!(file_out.status.code(), Some(1));
+    let file_err: serde_json::Value = serde_json::from_slice(&file_out.stderr).unwrap();
+    assert_eq!(file_err["error"]["code"], "input_too_large");
+
+    let stdin_out = sigil_stdin(&["scan", "--max-input-bytes", "16"], &"b".repeat(32));
+    assert_eq!(stdin_out.status.code(), Some(1));
+    let stdin_err: serde_json::Value = serde_json::from_slice(&stdin_out.stderr).unwrap();
+    assert_eq!(stdin_err["error"]["code"], "input_too_large");
+
+    let png = dir.path().join("8bytes.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+    let perc_out = sigil(&[
+        "perceive",
+        "--max-input-bytes",
+        "4",
+        "--input",
+        png.to_str().unwrap(),
+    ]);
+    assert_eq!(perc_out.status.code(), Some(1));
+    let perc_err: serde_json::Value = serde_json::from_slice(&perc_out.stderr).unwrap();
+    assert_eq!(perc_err["error"]["code"], "input_too_large");
+}
+
+#[test]
+fn max_input_bytes_zero_and_above_ceiling_fail_closed() {
+    let zero = sigil(&["scan", "--max-input-bytes", "0", "--text", "hi"]);
+    assert!(!zero.status.success());
+    let zero_s = String::from_utf8_lossy(&zero.stderr);
+    assert!(zero_s.contains("greater than 0"), "stderr: {zero_s}");
+
+    let over = sigil(&["scan", "--max-input-bytes", "999999999", "--text", "hi"]);
+    assert!(!over.status.success());
+    let over_s = String::from_utf8_lossy(&over.stderr);
+    assert!(over_s.contains("hard ceiling"), "stderr: {over_s}");
+}

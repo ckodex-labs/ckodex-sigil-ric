@@ -49,6 +49,10 @@ pub struct Cli {
     /// `NO_COLOR` is set; `always`/`never` force.
     #[arg(long, value_enum, default_value = "auto", global = true)]
     pub color: ColorMode,
+    /// Maximum input size in bytes for bounded file and stdin reads
+    /// (defaults to 64 MiB; hard ceiling 64 MiB).
+    #[arg(long, global = true)]
+    pub max_input_bytes: Option<u64>,
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -396,6 +400,10 @@ pub struct VerifyReceiptCommand {
     /// Path to a file containing the hex or SPKI PEM verification key.
     #[arg(long, conflicts_with = "key", required_unless_present = "key")]
     pub key_file: Option<PathBuf>,
+    /// Show per-check diagnostics, reason codes, and remediation guidance
+    /// (human format).
+    #[arg(long, default_value_t = false)]
+    pub explain: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -432,6 +440,10 @@ pub struct VerifyAttestationCommand {
     /// Path to a file containing the hex or SPKI PEM verification key.
     #[arg(long, conflicts_with = "key", required_unless_present = "key")]
     pub key_file: Option<PathBuf>,
+    /// Show per-check diagnostics, reason codes, and remediation guidance
+    /// (human format).
+    #[arg(long, default_value_t = false)]
+    pub explain: bool,
 }
 
 #[derive(clap::Args, Debug)]
