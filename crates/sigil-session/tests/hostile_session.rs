@@ -2,11 +2,11 @@ use serde_json::{Value, json};
 use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner, sha384_hex};
 use sigil_session::{
     ArtifactRole, AttemptOutcome, CanonicalError, Disposition, EvidenceClaim, EvidenceKind,
-    ExpectedBinding, MAX_EVIDENCE_CLAIMS, MAX_ID_LEN, MAX_IDENTITY_LEN, Rejection,
-    RevocationStatus, RootTrustKey, SESSION_SIGNING_DOMAIN, SessionReceiptError,
+    ExpectedBinding, MAX_EVIDENCE_CLAIMS, MAX_ID_LEN, MAX_IDENTITY_LEN, ParentKind, ParentRef,
+    Rejection, RevocationStatus, RootTrustKey, SESSION_SIGNING_DOMAIN, SessionReceiptError,
     SignedSessionReceipt, SignedTrustSnapshot, TerminalStatus, TrustRootPolicy, TrustSnapshot,
     TrustTier, TrustedKey, canonicalize, issue_session_receipt, spki_key_id_for_signer,
-    verify_session_receipt,
+    validate_outcome, verify_session_receipt,
 };
 use std::panic::AssertUnwindSafe;
 
@@ -318,4 +318,129 @@ fn two_hundred_fifty_six_seeded_mutated_json_payloads_never_panic() {
         }));
         assert!(p_res.is_ok(), "panicked on mutated policy #{idx}");
     }
+}
+
+#[test]
+fn jcs_utf16_html_and_safe_int_profile_boundaries() {
+    let sorted = canonicalize(&json!({"\u{E000}": 1, "\u{1F600}": 2})).expect("utf16 sort");
+    assert_eq!(
+        String::from_utf8(sorted).expect("utf8"),
+        "{\"\u{1F600}\":2,\"\u{E000}\":1}"
+    );
+    let html = canonicalize(&json!({"k<>&": "v<>&"})).expect("html chars");
+    assert_eq!(
+        String::from_utf8(html).expect("utf8"),
+        "{\"k<>&\":\"v<>&\"}"
+    );
+    assert!(canonicalize(&json!(9_007_199_254_740_991_i64)).is_ok());
+    assert!(canonicalize(&json!(-9_007_199_254_740_991_i64)).is_ok());
+    assert_eq!(
+        canonicalize(&json!(9_007_199_254_740_992_i64)),
+        Err(CanonicalError::UnsafeInteger)
+    );
+    assert_eq!(
+        canonicalize(&json!(-9_007_199_254_740_992_i64)),
+        Err(CanonicalError::UnsafeInteger)
+    );
+    let frac: Value = serde_json::from_str("1.0").expect("float");
+    assert_eq!(canonicalize(&frac), Err(CanonicalError::NonInteger));
+    assert_eq!(canonicalize(&json!(-0.25)), Err(CanonicalError::NonInteger));
+}
+
+#[test]
+fn caller_identity_and_verifier_id_enforce_graphic_ascii_bounds() {
+    let signer = test_signer(21);
+    let snap = good_snapshot(&signer);
+    let spki = spki_key_id_for_signer(&signer).expect("spki");
+    let base = valid_receipt(&signer);
+    let max_ident = "x".repeat(MAX_IDENTITY_LEN);
+    let over_ident = "x".repeat(MAX_IDENTITY_LEN + 1);
+    let bad_values = [
+        "id\0x",
+        "id\nx",
+        "id\x1bx",
+        "id\x7fx",
+        "id space",
+        "id\u{e9}",
+        "",
+        over_ident.as_str(),
+    ];
+
+    for bad in bad_values {
+        let mut r = base.clone();
+        r.body.caller_identity = Some(bad.to_string());
+        assert_invalid_body(&r, &snap);
+
+        let mut v = base.clone();
+        v.body.attempt.evidence_claims[0].verifier_id = bad.to_string();
+        assert_invalid_body(&v, &snap);
+        assert!(validate_outcome(&v.body.attempt).is_err());
+    }
+
+    let mut ok_outcome = base_outcome();
+    ok_outcome.evidence_claims[0].verifier_id = max_ident.clone();
+    let ok_receipt = issue_session_receipt(
+        ok_outcome,
+        b"artifact",
+        1_000,
+        &signer,
+        &spki,
+        Some(max_ident),
+    )
+    .expect("256-byte graphic ASCII accepted");
+    assert_eq!(
+        verify_session_receipt(&ok_receipt, b"artifact", &default_binding(), &snap, 1_500)
+            .disposition,
+        Disposition::Accept
+    );
+}
+
+#[test]
+fn lineage_and_evidence_claim_count_boundaries() {
+    let signer = test_signer(23);
+    let snap = good_snapshot(&signer);
+    let base = valid_receipt(&signer);
+
+    let mut deriv_no_parent = base_outcome();
+    deriv_no_parent.artifact_role = ArtifactRole::Derivative;
+    assert!(matches!(
+        validate_outcome(&deriv_no_parent),
+        Err(SessionReceiptError::Lineage(_))
+    ));
+
+    let mut deriv_receipt_parent = deriv_no_parent;
+    deriv_receipt_parent.parent = Some(ParentRef {
+        kind: ParentKind::Receipt,
+        digest: sha384_hex(b"parent"),
+    });
+    assert!(matches!(
+        validate_outcome(&deriv_receipt_parent),
+        Err(SessionReceiptError::Lineage(_))
+    ));
+
+    let mut orig_art_parent = base_outcome();
+    orig_art_parent.parent = Some(ParentRef {
+        kind: ParentKind::Artifact,
+        digest: sha384_hex(b"orig"),
+    });
+    assert!(matches!(
+        validate_outcome(&orig_art_parent),
+        Err(SessionReceiptError::Lineage(_))
+    ));
+
+    let mut zero_claims = base.clone();
+    zero_claims.body.attempt.evidence_claims.clear();
+    assert_eq!(
+        validate_outcome(&zero_claims.body.attempt),
+        Err(SessionReceiptError::MissingEvidenceBasis)
+    );
+    assert_invalid_body(&zero_claims, &snap);
+
+    let mut max_claims = base_outcome();
+    max_claims.evidence_claims = vec![gateway_claim(); MAX_EVIDENCE_CLAIMS];
+    assert_eq!(validate_outcome(&max_claims), Ok(()));
+
+    let mut over_claims = base;
+    over_claims.body.attempt.evidence_claims = vec![gateway_claim(); MAX_EVIDENCE_CLAIMS + 1];
+    assert_invalid_body(&over_claims, &snap);
 }

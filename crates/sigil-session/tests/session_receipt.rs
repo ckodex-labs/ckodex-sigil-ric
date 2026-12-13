@@ -1,14 +1,16 @@
 //! Session receipt v2 issue, signed trust snapshots, and offline verification.
 
+use base64ct::{Base64, Encoding as _};
 use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner, receipt_message, sha384_hex};
 use sigil_session::{
-    ArtifactRole, AttemptOutcome, Disposition, DsseEnvelope, EvidenceClaim, EvidenceKind,
-    ExpectedBinding, FileHighWaterMarkStore, Freshness, HighWaterMarkStore, ParentKind, ParentRef,
-    Rejection, RevocationStatus, RootTrustKey, SESSION_PREDICATE_TYPE_V2, SESSION_RECEIPT_VERSION,
-    SESSION_SIGNING_DOMAIN, SessionReceiptError, SignedSessionReceipt, SignedTrustSnapshot,
-    TerminalStatus, TrustError, TrustRootPolicy, TrustSnapshot, TrustTier, TrustedKey,
-    append_dsse_signature, issue_session_receipt, project_session_receipt_to_dsse, signing_message,
-    spki_key_id, spki_key_id_for_signer, verify_dsse_session_receipt, verify_session_receipt,
+    ArtifactRole, AttemptOutcome, Disposition, DsseEnvelope, DsseSignature, EvidenceClaim,
+    EvidenceKind, ExpectedBinding, FileHighWaterMarkStore, Freshness, HighWaterMarkStore,
+    ParentKind, ParentRef, Rejection, RevocationStatus, RootTrustKey, SESSION_PREDICATE_TYPE_V2,
+    SESSION_RECEIPT_VERSION, SESSION_SIGNING_DOMAIN, SessionReceiptError, SignedSessionReceipt,
+    SignedTrustSnapshot, TerminalStatus, TrustError, TrustRootPolicy, TrustSnapshot, TrustTier,
+    TrustedKey, append_dsse_signature, issue_session_receipt, project_session_receipt_to_dsse,
+    signing_message, spki_key_id, spki_key_id_for_signer, verify_dsse_session_receipt,
+    verify_session_receipt,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -869,5 +871,141 @@ fn verify_golden_vector(
         assert_eq!(reissued, vec.receipt);
         let reddsse = project_session_receipt_to_dsse(&reissued, key).expect("reproject");
         assert_eq!(reddsse, vec.dsse_envelope);
+    }
+}
+
+#[test]
+fn test_dsse_multisig_finds_matching_signature_after_unknown_or_wrong_keyid() {
+    let key = signer(7);
+    let cosigner = signer(9);
+    let receipt = issue(outcome("attempt-1"), b"dsse payload", &key);
+    let base = project_session_receipt_to_dsse(&receipt, &key).expect("dsse");
+    let matching = base.signatures[0].clone();
+
+    let mut cosigner_env = DsseEnvelope {
+        signatures: Vec::new(),
+        ..base.clone()
+    };
+    append_dsse_signature(&mut cosigner_env, &cosigner).expect("append cosigner");
+    let cosigner_sig = cosigner_env.signatures[0].clone();
+    let trust = snapshot(vec![
+        trusted(&key, RevocationStatus::Good),
+        trusted(&cosigner, RevocationStatus::Good),
+    ]);
+
+    for first in [
+        DsseSignature {
+            keyid: "unknown-key-id".into(),
+            sig: "AAAA".into(),
+        },
+        cosigner_sig,
+    ] {
+        let env = DsseEnvelope {
+            signatures: vec![first, matching.clone()],
+            ..base.clone()
+        };
+        let report = verify_dsse_session_receipt(
+            &env,
+            b"dsse payload",
+            &expect_attempt("attempt-1"),
+            &trust,
+            NOW,
+        );
+        assert_eq!(
+            report.disposition,
+            Disposition::Accept,
+            "{:?}",
+            report.reasons
+        );
+        assert!(report.signature_valid);
+    }
+}
+
+#[test]
+fn test_dsse_rejects_missing_or_only_wrong_keyid_signatures() {
+    let key = signer(7);
+    let cosigner = signer(9);
+    let receipt = issue(outcome("attempt-1"), b"dsse payload", &key);
+    let base = project_session_receipt_to_dsse(&receipt, &key).expect("dsse");
+    let mut cosigner_env = DsseEnvelope {
+        signatures: Vec::new(),
+        ..base.clone()
+    };
+    append_dsse_signature(&mut cosigner_env, &cosigner).expect("append cosigner");
+    let trust = snapshot(vec![
+        trusted(&key, RevocationStatus::Good),
+        trusted(&cosigner, RevocationStatus::Good),
+    ]);
+
+    let only_wrong = verify_dsse_session_receipt(
+        &cosigner_env,
+        b"dsse payload",
+        &expect_attempt("attempt-1"),
+        &trust,
+        NOW,
+    );
+    assert_eq!(only_wrong.reasons, vec![Rejection::KeyIdMismatch]);
+
+    let empty_sigs = DsseEnvelope {
+        signatures: Vec::new(),
+        ..base
+    };
+    let empty_report = verify_dsse_session_receipt(
+        &empty_sigs,
+        b"dsse payload",
+        &expect_attempt("attempt-1"),
+        &trust,
+        NOW,
+    );
+    assert_eq!(empty_report.reasons, vec![Rejection::SignatureInvalid]);
+}
+
+#[test]
+fn test_dsse_rejects_unknown_fields_in_in_toto_statement() {
+    let key = signer(7);
+    let receipt = issue(outcome("attempt-1"), b"dsse payload", &key);
+    let base = project_session_receipt_to_dsse(&receipt, &key).expect("dsse");
+    let decoded = Base64::decode_vec(&base.payload).expect("base64");
+    let template: serde_json::Value = serde_json::from_slice(&decoded).expect("json");
+    let trust = snapshot(vec![trusted(&key, RevocationStatus::Good)]);
+
+    let mutations: [fn(&mut serde_json::Value); 4] = [
+        |v| v["extra_top"] = serde_json::json!("bad"),
+        |v| v["subject"][0]["extra_subject"] = serde_json::json!("bad"),
+        |v| v["subject"][0]["digest"]["sha256"] = serde_json::json!("00"),
+        |v| v["predicate"]["unsigned_extra"] = serde_json::json!(1),
+    ];
+
+    for mutate in mutations {
+        let mut mutated = template.clone();
+        mutate(&mut mutated);
+        let payload_bytes = serde_json::to_vec(&mutated).expect("encode");
+        let pae = format!(
+            "DSSEv1 {} {} {} ",
+            base.payload_type.len(),
+            base.payload_type,
+            payload_bytes.len()
+        );
+        let mut pae_bytes = pae.into_bytes();
+        pae_bytes.extend_from_slice(&payload_bytes);
+        let env = DsseEnvelope {
+            payload_type: base.payload_type.clone(),
+            payload: Base64::encode_string(&payload_bytes),
+            signatures: vec![DsseSignature {
+                keyid: key.key_id(),
+                sig: Base64::encode_string(&key.sign(&pae_bytes)),
+            }],
+        };
+        let report = verify_dsse_session_receipt(
+            &env,
+            b"dsse payload",
+            &expect_attempt("attempt-1"),
+            &trust,
+            NOW,
+        );
+        assert_eq!(
+            report.reasons,
+            vec![Rejection::InvalidBody(SessionReceiptError::Encoding)]
+        );
     }
 }

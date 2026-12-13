@@ -111,6 +111,12 @@ mod tests {
     }
 
     #[test]
+    fn test_canonicalize_html_chars_remain_unescaped() {
+        let value = json!({"a<b&c>": "<tag attr=\"x\">&amp;"});
+        assert_eq!(canon(&value), "{\"a<b&c>\":\"<tag attr=\\\"x\\\">&amp;\"}");
+    }
+
+    #[test]
     fn test_canonicalize_nested_has_no_whitespace() {
         let value = json!({"b": [true, null, -5], "a": {"y": "1", "x": 0}});
         assert_eq!(
@@ -122,13 +128,21 @@ mod tests {
     #[test]
     fn test_canonicalize_float_rejected() {
         assert_eq!(canonicalize(&json!(1.5)), Err(CanonicalError::NonInteger));
+        assert_eq!(canonicalize(&json!(-0.5)), Err(CanonicalError::NonInteger));
+        assert_eq!(canonicalize(&json!(1.0)), Err(CanonicalError::NonInteger));
     }
 
     #[test]
     fn test_canonicalize_integer_beyond_safe_range_rejected() {
-        assert_eq!(canonicalize(&json!(MAX_SAFE_INTEGER)).map(|_| ()), Ok(()));
+        let max_safe = 9_007_199_254_740_991_i64;
+        assert_eq!(canon(&json!(max_safe)), "9007199254740991");
+        assert_eq!(canon(&json!(-max_safe)), "-9007199254740991");
         assert_eq!(
-            canonicalize(&json!(MAX_SAFE_INTEGER + 1)),
+            canonicalize(&json!(max_safe + 1)),
+            Err(CanonicalError::UnsafeInteger)
+        );
+        assert_eq!(
+            canonicalize(&json!(-(max_safe + 1))),
             Err(CanonicalError::UnsafeInteger)
         );
         assert_eq!(
