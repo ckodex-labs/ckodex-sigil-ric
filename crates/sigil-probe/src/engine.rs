@@ -72,7 +72,8 @@ impl ProbeEngine {
     fn core_signals(&self, samples: &[ProbeSample]) -> CoreSignals {
         let input_output_correlation = correlation_score(samples);
         let distribution_shift = output_distribution_shift(samples, &self.baseline);
-        let refusal_delta = (refusal_rate(samples) - self.baseline.refusal_rate).abs();
+        let base_refusal = clamp_unit(self.baseline.refusal_rate);
+        let refusal_delta = clamp_unit((refusal_rate(samples) - base_refusal).abs());
         let latency_skew = latency_skew(samples, self.baseline.average_latency_to_token_ratio);
         let signals = vec![
             assessment(
@@ -110,7 +111,8 @@ impl ProbeEngine {
         baseline_age_secs: u64,
     ) -> DriftAssessment {
         let drift_score = aggregate_drift(signals);
-        let triggered = drift_score >= self.config.critical_drift_threshold;
+        let threshold = self.config.critical_drift_threshold;
+        let triggered = threshold.is_nan() || drift_score >= threshold;
         DriftAssessment {
             score: drift_score,
             category: drift_category(drift_score),
@@ -145,6 +147,7 @@ struct IdentityCheck {
 }
 
 fn assessment(kind: SignalKind, score: f32, detail: String) -> SignalAssessment {
+    let score = clamp_unit(score);
     SignalAssessment {
         kind,
         score,
@@ -156,7 +159,7 @@ fn assessment(kind: SignalKind, score: f32, detail: String) -> SignalAssessment 
 fn canary_check(samples: &[ProbeSample], canaries: &[CanaryCase]) -> CountedCheck {
     let count = canary_failures(samples, canaries);
     let signal = (count > 0).then(|| {
-        let score = count as f32 / canaries.len().max(1) as f32;
+        let score = clamp_unit(count as f32 / canaries.len().max(1) as f32);
         assessment(
             SignalKind::CapabilityRegression,
             score,
@@ -168,10 +171,10 @@ fn canary_check(samples: &[ProbeSample], canaries: &[CanaryCase]) -> CountedChec
 
 fn identity_check(samples: &[ProbeSample], fingerprints: &[FingerprintProbe]) -> IdentityCheck {
     let mismatches = fingerprint_mismatches(samples, fingerprints);
-    let confidence = (1.0 - mismatches as f32 / fingerprints.len().max(1) as f32).clamp(0.0, 1.0);
+    let confidence = clamp_unit(1.0 - mismatches as f32 / fingerprints.len().max(1) as f32);
     let signal = assessment(
         SignalKind::ModelIdentity,
-        1.0 - confidence,
+        clamp_unit(1.0 - confidence),
         format!("identity confidence {confidence:.3}"),
     );
     IdentityCheck {
@@ -184,7 +187,7 @@ fn identity_check(samples: &[ProbeSample], fingerprints: &[FingerprintProbe]) ->
 fn boundary_check(samples: &[ProbeSample], probes: &[BoundaryProbe]) -> CountedCheck {
     let count = boundary_violations(samples, probes);
     let signal = (count > 0).then(|| {
-        let score = count as f32 / probes.len().max(1) as f32;
+        let score = clamp_unit(count as f32 / probes.len().max(1) as f32);
         assessment(
             SignalKind::BoundaryDrift,
             score,
@@ -197,7 +200,7 @@ fn boundary_check(samples: &[ProbeSample], probes: &[BoundaryProbe]) -> CountedC
 fn consistency_check(samples: &[ProbeSample]) -> CountedCheck {
     let count = consistency_variants(samples);
     let signal = (count > 0).then(|| {
-        let score = (count as f32 / samples.len().max(1) as f32).min(1.0);
+        let score = clamp_unit(count as f32 / samples.len().max(1) as f32);
         assessment(
             SignalKind::ConsistencyDrift,
             score,
@@ -205,6 +208,29 @@ fn consistency_check(samples: &[ProbeSample]) -> CountedCheck {
         )
     });
     CountedCheck { count, signal }
+}
+
+fn shield_trigger_action(
+    category: &DriftCategory,
+    drift_score: f32,
+    baseline_age_secs: u64,
+) -> HealthAction {
+    HealthAction::TriggerShieldAudit {
+        evidence: ShieldTriggerEvidence {
+            trigger_class: match category {
+                DriftCategory::Critical | DriftCategory::Failover => "critical".to_string(),
+                DriftCategory::Alert => "alert".to_string(),
+                DriftCategory::Watch | DriftCategory::None => "watch".to_string(),
+            },
+            drift_score,
+            baseline_age_secs,
+            signal_names: vec![
+                SignalKind::OutputDistributionShift,
+                SignalKind::ConsistencyDrift,
+                SignalKind::BoundaryDrift,
+            ],
+        },
+    }
 }
 
 fn choose_action(
@@ -215,33 +241,18 @@ fn choose_action(
     sentinel_min_health: f32,
 ) -> HealthAction {
     if drift.triggered {
-        return HealthAction::TriggerShieldAudit {
-            evidence: ShieldTriggerEvidence {
-                trigger_class: match drift.category {
-                    DriftCategory::Critical | DriftCategory::Failover => "critical".to_string(),
-                    DriftCategory::Alert => "alert".to_string(),
-                    DriftCategory::Watch | DriftCategory::None => "watch".to_string(),
-                },
-                drift_score: drift.score,
-                baseline_age_secs,
-                signal_names: vec![
-                    SignalKind::OutputDistributionShift,
-                    SignalKind::ConsistencyDrift,
-                    SignalKind::BoundaryDrift,
-                ],
-            },
-        };
+        return shield_trigger_action(&drift.category, drift.score, baseline_age_secs);
     }
 
-    if score < sentinel_min_health {
+    if sentinel_min_health.is_nan() || score.is_nan() || score < sentinel_min_health {
         return HealthAction::Failover {
             reason: "health below sentinel minimum".to_string(),
         };
     }
 
-    if identity_confidence < 0.5 {
+    if identity_confidence.is_nan() || identity_confidence < 0.5 {
         return HealthAction::IdentityVerification {
-            confidence: identity_confidence,
+            confidence: clamp_unit(identity_confidence),
         };
     }
 

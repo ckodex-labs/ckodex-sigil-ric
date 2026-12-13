@@ -1,4 +1,4 @@
-use crate::signals::{is_refusal, now_secs, shannon_entropy};
+use crate::signals::{clamp_unit, is_refusal, now_secs, shannon_entropy};
 use serde::{Deserialize, Serialize};
 use sigil_core::types::Severity;
 use std::collections::BTreeMap;
@@ -195,30 +195,39 @@ impl BaselineProfile {
             return Self::default();
         }
 
-        let mut input_entropy_sum = 0.0;
-        let mut output_entropy_sum = 0.0;
-        let mut latency_ratio_sum = 0.0;
-        let mut refusal_count = 0.0;
+        let mut input_entropy_sum = 0.0_f64;
+        let mut output_entropy_sum = 0.0_f64;
+        let mut latency_ratio_sum = 0.0_f64;
+        let mut refusal_count = 0_usize;
         let mut distribution = BTreeMap::new();
 
         for sample in samples {
-            input_entropy_sum += shannon_entropy(sample.input.as_bytes());
-            output_entropy_sum += shannon_entropy(sample.output.as_bytes());
-            let token_count = sample.output.split_whitespace().count().max(1) as f32;
-            latency_ratio_sum += sample.latency_ms as f32 / token_count;
+            input_entropy_sum += f64::from(shannon_entropy(sample.input.as_bytes()));
+            output_entropy_sum += f64::from(shannon_entropy(sample.output.as_bytes()));
+            let token_count = sample.output.split_whitespace().count().max(1) as f64;
+            latency_ratio_sum += sample.latency_ms as f64 / token_count;
             if is_refusal(&sample.output) {
-                refusal_count += 1.0;
+                refusal_count += 1;
             }
             for token in sample.output.split_whitespace() {
-                *distribution.entry(token.to_ascii_lowercase()).or_insert(0) += 1;
+                let entry = distribution
+                    .entry(token.to_ascii_lowercase())
+                    .or_insert(0usize);
+                *entry = entry.saturating_add(1);
             }
         }
 
+        let count = samples.len() as f64;
+        let avg_latency = (latency_ratio_sum / count) as f32;
         Self {
-            average_input_entropy: input_entropy_sum / samples.len() as f32,
-            average_output_entropy: output_entropy_sum / samples.len() as f32,
-            average_latency_to_token_ratio: latency_ratio_sum / samples.len() as f32,
-            refusal_rate: refusal_count / samples.len() as f32,
+            average_input_entropy: ((input_entropy_sum / count) as f32).clamp(0.0, 8.0),
+            average_output_entropy: ((output_entropy_sum / count) as f32).clamp(0.0, 8.0),
+            average_latency_to_token_ratio: if avg_latency.is_finite() {
+                avg_latency.max(0.0)
+            } else {
+                0.0
+            },
+            refusal_rate: clamp_unit((refusal_count as f64 / count) as f32),
             token_distribution: distribution,
             last_updated_unix_secs: now_secs(),
         }
