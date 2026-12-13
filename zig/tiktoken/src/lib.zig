@@ -1,5 +1,11 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const unicode_props = @import("unicode_props.zig");
+
+const tiktoken_allocator: std.mem.Allocator = if (builtin.target.cpu.arch.isWasm())
+    std.heap.page_allocator
+else
+    std.heap.smp_allocator;
 
 pub const EncodingFamily = enum {
     gpt2_like,
@@ -755,9 +761,9 @@ fn sliceFromPtr(comptime T: type, ptr: ?[*]const T, len: usize) ?[]const T {
 pub export fn zig_tiktoken_open(name_ptr: ?[*]const u8, name_len: usize, out_handle: ?*?*Tokenizer) c_int {
     const out = out_handle orelse return code(.invalid_input);
     const name = sliceFromPtr(u8, name_ptr, name_len) orelse return code(.invalid_input);
-    const handle = std.heap.page_allocator.create(Tokenizer) catch return code(.alloc_failed);
-    handle.* = Tokenizer.init(std.heap.page_allocator, name) catch |err| {
-        std.heap.page_allocator.destroy(handle);
+    const handle = tiktoken_allocator.create(Tokenizer) catch return code(.alloc_failed);
+    handle.* = Tokenizer.init(tiktoken_allocator, name) catch |err| {
+        tiktoken_allocator.destroy(handle);
         return switch (err) {
             error.UnknownEncoding => code(.unknown_encoding),
             error.OutOfMemory => code(.alloc_failed),
@@ -771,7 +777,7 @@ pub export fn zig_tiktoken_open(name_ptr: ?[*]const u8, name_len: usize, out_han
 pub export fn zig_tiktoken_close(handle: ?*Tokenizer) void {
     if (handle) |ptr| {
         ptr.deinit();
-        std.heap.page_allocator.destroy(ptr);
+        tiktoken_allocator.destroy(ptr);
     }
 }
 
@@ -779,7 +785,7 @@ pub export fn zig_tiktoken_encode_ordinary(handle: ?*Tokenizer, text_ptr: ?[*]co
     const out_buf = out orelse return code(.invalid_input);
     const tokenizer = handle orelse return code(.invalid_input);
     const text = sliceFromPtr(u8, text_ptr, text_len) orelse return code(.invalid_input);
-    const spans = tokenizer.encodeOrdinaryAlloc(std.heap.page_allocator, text) catch |err| {
+    const spans = tokenizer.encodeOrdinaryAlloc(tiktoken_allocator, text) catch |err| {
         return switch (err) {
             error.InvalidUtf8 => code(.invalid_utf8),
             error.TokenNotFound => code(.token_not_found),
@@ -788,7 +794,7 @@ pub export fn zig_tiktoken_encode_ordinary(handle: ?*Tokenizer, text_ptr: ?[*]co
         };
     };
     if (spans.len == 0) {
-        std.heap.page_allocator.free(spans);
+        tiktoken_allocator.free(spans);
         out_buf.items = null;
         out_buf.len = 0;
     } else {
@@ -802,7 +808,7 @@ pub export fn zig_tiktoken_encode_piece(handle: ?*Tokenizer, text_ptr: ?[*]const
     const out_buf = out orelse return code(.invalid_input);
     const tokenizer = handle orelse return code(.invalid_input);
     const text = sliceFromPtr(u8, text_ptr, text_len) orelse return code(.invalid_input);
-    const spans = tokenizer.encodePieceAlloc(std.heap.page_allocator, text, 0) catch |err| {
+    const spans = tokenizer.encodePieceAlloc(tiktoken_allocator, text, 0) catch |err| {
         return switch (err) {
             error.InvalidUtf8 => code(.invalid_utf8),
             error.TokenNotFound => code(.token_not_found),
@@ -811,7 +817,7 @@ pub export fn zig_tiktoken_encode_piece(handle: ?*Tokenizer, text_ptr: ?[*]const
         };
     };
     if (spans.len == 0) {
-        std.heap.page_allocator.free(spans);
+        tiktoken_allocator.free(spans);
         out_buf.items = null;
         out_buf.len = 0;
     } else {
@@ -826,7 +832,7 @@ pub export fn zig_tiktoken_free_tokens(handle: ?*Tokenizer, buffer: ?*TokenBuffe
     const buf = buffer orelse return;
     if (buf.items) |items| {
         if (buf.len > 0) {
-            std.heap.page_allocator.free(items[0..buf.len]);
+            tiktoken_allocator.free(items[0..buf.len]);
         }
         buf.items = null;
         buf.len = 0;
@@ -850,14 +856,14 @@ pub export fn zig_tiktoken_decode_bytes(handle: ?*Tokenizer, ids_ptr: ?[*]const 
     const out_buf = out orelse return code(.invalid_input);
     const tokenizer = handle orelse return code(.invalid_input);
     const ids = sliceFromPtr(u32, ids_ptr, ids_len) orelse return code(.invalid_input);
-    const bytes = tokenizer.decodeBytesAlloc(std.heap.page_allocator, ids) catch |err| {
+    const bytes = tokenizer.decodeBytesAlloc(tiktoken_allocator, ids) catch |err| {
         return switch (err) {
             error.TokenNotFound => code(.token_not_found),
             error.OutOfMemory => code(.alloc_failed),
         };
     };
     if (bytes.len == 0) {
-        std.heap.page_allocator.free(bytes);
+        tiktoken_allocator.free(bytes);
         out_buf.items = null;
         out_buf.len = 0;
     } else {
@@ -872,7 +878,7 @@ pub export fn zig_tiktoken_free_bytes(handle: ?*Tokenizer, buffer: ?*ByteBuffer)
     const buf = buffer orelse return;
     if (buf.items) |items| {
         if (buf.len > 0) {
-            std.heap.page_allocator.free(items[0..buf.len]);
+            tiktoken_allocator.free(items[0..buf.len]);
         }
         buf.items = null;
         buf.len = 0;

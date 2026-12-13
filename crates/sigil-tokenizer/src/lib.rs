@@ -8,9 +8,11 @@
 //!   is freed exactly once, by `Drop`.
 //! - After `open`, every exported function only reads the handle's maps; the
 //!   maps are written during `Tokenizer.init` and never again.
-//! - Output buffers are allocated from `std.heap.page_allocator` (thread-safe),
-//!   are valid for `len` elements on return code 0, and are released through the
-//!   matching `zig_tiktoken_free_*` call.
+//! - Output buffers are allocated from the thread-safe `tiktoken_allocator`
+//!   (`std.heap.smp_allocator` on native targets with per-thread slab freelists,
+//!   `std.heap.page_allocator` on wasm32-freestanding), are valid for `len`
+//!   elements on return code 0, and are released through the matching
+//!   `zig_tiktoken_free_*` call.
 #![allow(
     unsafe_code,
     reason = "FFI boundary to the Zig tokenizer; each unsafe block documents its invariant"
@@ -21,7 +23,7 @@ use std::{
     ffi::c_void,
     ptr::{NonNull, null_mut},
     slice,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, OnceLock, RwLock},
 };
 use thiserror::Error;
 
@@ -96,7 +98,9 @@ pub struct ZigTokenizer {
 unsafe impl Send for ZigTokenizer {}
 // SAFETY: after `open` the Zig side only reads the handle (all map writes happen
 // in `Tokenizer.init`), and per-call output buffers come from the thread-safe
-// `page_allocator`, so concurrent `&self` calls do not race.
+// `tiktoken_allocator` (`std.heap.smp_allocator` on native targets using
+// per-thread locked slab freelists and thread-safe page mapping, or
+// `std.heap.page_allocator` on wasm), so concurrent `&self` calls do not race.
 unsafe impl Sync for ZigTokenizer {}
 
 impl ZigTokenizer {
@@ -265,20 +269,20 @@ impl ZigTokenizerError {
     }
 }
 
-static TOKENIZER_CACHE: OnceLock<Mutex<HashMap<String, Arc<ZigTokenizer>>>> = OnceLock::new();
+static TOKENIZER_CACHE: OnceLock<RwLock<HashMap<String, Arc<ZigTokenizer>>>> = OnceLock::new();
 
 pub fn tokenizer_for_name(name: &str) -> Result<Arc<ZigTokenizer>, ZigTokenizerError> {
-    let cache = TOKENIZER_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(tokenizer) = cache.lock().expect("tokenizer cache").get(name).cloned() {
+    let cache = TOKENIZER_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Some(tokenizer) = cache.read().expect("tokenizer cache").get(name).cloned() {
         return Ok(tokenizer);
     }
 
     let tokenizer = ZigTokenizer::open(name)?;
-    cache
-        .lock()
-        .expect("tokenizer cache")
-        .insert(name.to_string(), tokenizer.clone());
-    Ok(tokenizer)
+    let mut guard = cache.write().expect("tokenizer cache");
+    let entry = guard
+        .entry(name.to_string())
+        .or_insert_with(|| tokenizer.clone());
+    Ok(entry.clone())
 }
 
 #[cfg(test)]
@@ -377,6 +381,31 @@ mod tests {
         let a = tokenizer_for_name("cl100k_base").expect("first");
         let b = tokenizer_for_name("cl100k_base").expect("second");
         assert!(Arc::ptr_eq(&a, &b));
+    }
+
+    #[test]
+    fn concurrent_tokenizer_cache_and_roundtrip() {
+        let handles: Vec<_> = (0..8)
+            .map(|idx| {
+                std::thread::spawn(move || {
+                    let tok = tokenizer_for_name("cl100k_base").expect("cached tokenizer");
+                    let text = format!("concurrent thread {idx} roundtrip payload");
+                    let spans = tok.encode_ordinary(&text).expect("encode");
+                    let ids: Vec<u32> = spans.iter().map(|s| s.token_id).collect();
+                    let decoded = tok.decode_bytes(&ids).expect("decode");
+                    assert_eq!(decoded, text.as_bytes());
+                    tok
+                })
+            })
+            .collect();
+
+        let first = handles
+            .into_iter()
+            .map(|h| h.join().expect("thread join"))
+            .collect::<Vec<_>>();
+        for tok in &first[1..] {
+            assert!(Arc::ptr_eq(&first[0], tok));
+        }
     }
 
     #[test]

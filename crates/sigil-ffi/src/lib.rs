@@ -3,8 +3,8 @@
 //!
 //! The public ABI is the `zig_tiktoken_*` surface documented in
 //! `bindings/c/sigil_tiktoken.h`: the same symbols the Python `ctypes` and
-//! Go `cgo` bindings already load. This crate compiles the Zig tokenizer
-//! static library and re-exports its symbols from a Rust-produced cdylib,
+//! Go `cgo` bindings already load. This crate links the Zig tokenizer static
+//! library built by `sigil-tokenizer` and re-exports its symbols from a Rust-produced cdylib,
 //! so consumers get one artifact (`libsigil.{so,dylib,dll}`) built by
 //! `cargo build -p sigil-ffi --release` plus `scripts/build_ffi_shared.sh`,
 //! without a separate Zig toolchain invocation.
@@ -17,6 +17,7 @@
 //! The `sigil.wasm` sibling artifact is produced from the same Zig source
 //! via `scripts/build_wasm.sh` (wasm32-freestanding reactor module).
 
+use sigil_tokenizer as _;
 use std::ffi::c_char;
 use std::os::raw::c_int;
 

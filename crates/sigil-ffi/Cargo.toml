@@ -18,6 +18,7 @@ name = "sigil"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+sigil-tokenizer = { path = "../sigil-tokenizer" }
 
 [lints]
 workspace = true

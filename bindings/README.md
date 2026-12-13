@@ -1,6 +1,6 @@
 # Language Bindings
 
-The tokenizer core is exposed through a small C ABI in `crates/sigil-core/src/tokenizer_ffi.rs`.
+The tokenizer core is exposed through a small C ABI in `crates/sigil-tokenizer/src/lib.rs` and `crates/sigil-ffi/src/lib.rs`.
 
 Available bindings:
 
