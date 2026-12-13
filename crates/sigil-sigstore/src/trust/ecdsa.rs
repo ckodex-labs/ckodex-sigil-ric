@@ -163,6 +163,7 @@ mod tests {
         asn1_alg: &'static EcdsaSigningAlgorithm,
         fixed_alg: &'static EcdsaSigningAlgorithm,
         digest_alg: &'static DigestAlgorithm,
+        expected_compressed_len: usize,
     ) {
         let rng = SystemRandom::new();
         let asn1_kp = EcdsaKeyPair::generate(asn1_alg).expect("asn1 keypair");
@@ -177,6 +178,8 @@ mod tests {
         let uncompressed = asn1_kp.public_key().as_ref();
         let compressed: EcPublicKeyCompressedBin<'_> =
             asn1_kp.public_key().as_be_bytes().expect("compressed");
+        assert_eq!(compressed.as_ref().len(), expected_compressed_len);
+        assert_eq!(uncompressed.len(), expected_compressed_len * 2 - 1);
 
         for key in [spki.as_ref(), uncompressed, compressed.as_ref()] {
             verify_ecdsa_spki_or_sec1(key, msg, sig_asn1.as_ref()).expect("asn1 sig");
@@ -190,6 +193,7 @@ mod tests {
         verify_cert_prehash(spki.as_ref(), d.as_ref(), sig_asn1.as_ref()).expect("prehash");
         assert!(verify_cert_prehash(spki.as_ref(), &[0u8; 16], sig_asn1.as_ref()).is_err());
         assert!(verify_cert_prehash(uncompressed, d.as_ref(), sig_asn1.as_ref()).is_err());
+        assert!(verify_cert_prehash(compressed.as_ref(), d.as_ref(), sig_asn1.as_ref()).is_err());
     }
 
     #[test]
@@ -198,6 +202,7 @@ mod tests {
             &ECDSA_P256_SHA256_ASN1_SIGNING,
             &ECDSA_P256_SHA256_FIXED_SIGNING,
             &SHA256,
+            33,
         );
     }
 
@@ -207,6 +212,7 @@ mod tests {
             &ECDSA_P384_SHA384_ASN1_SIGNING,
             &ECDSA_P384_SHA384_FIXED_SIGNING,
             &SHA384,
+            49,
         );
     }
 
@@ -220,14 +226,26 @@ mod tests {
         let sig384 = p384.sign(&rng, msg).expect("sig384");
         let spki256 = p256.public_key().as_der().expect("spki256");
         let spki384 = p384.public_key().as_der().expect("spki384");
+        let comp256: EcPublicKeyCompressedBin<'_> =
+            p256.public_key().as_be_bytes().expect("comp256");
+        let comp384: EcPublicKeyCompressedBin<'_> =
+            p384.public_key().as_be_bytes().expect("comp384");
+        assert_eq!(comp256.as_ref().len(), 33);
+        assert_eq!(comp384.as_ref().len(), 49);
 
         assert!(verify_ecdsa_spki_or_sec1(spki256.as_ref(), msg, sig384.as_ref()).is_err());
         assert!(verify_ecdsa_spki_or_sec1(spki384.as_ref(), msg, sig256.as_ref()).is_err());
+        assert!(verify_ecdsa_spki_or_sec1(comp256.as_ref(), msg, sig384.as_ref()).is_err());
+        assert!(verify_ecdsa_spki_or_sec1(comp384.as_ref(), msg, sig256.as_ref()).is_err());
 
         let d256 = digest(&SHA256, msg);
         let d384 = digest(&SHA384, msg);
         assert!(verify_cert_prehash(spki256.as_ref(), d384.as_ref(), sig256.as_ref()).is_err());
+        assert!(verify_cert_prehash(spki256.as_ref(), d384.as_ref(), sig384.as_ref()).is_err());
         assert!(verify_cert_prehash(spki384.as_ref(), d256.as_ref(), sig384.as_ref()).is_err());
+        assert!(verify_cert_prehash(spki384.as_ref(), d256.as_ref(), sig256.as_ref()).is_err());
+        assert!(select_curve_spec(Some(SECP256R1_OID), 49).is_err());
+        assert!(select_curve_spec(Some(SECP384R1_OID), 33).is_err());
         assert!(verify_ecdsa_spki_or_sec1(&[0x04; 65], msg, sig256.as_ref()).is_err());
         assert!(verify_ecdsa_spki_or_sec1(&[0x04; 10], msg, sig256.as_ref()).is_err());
     }

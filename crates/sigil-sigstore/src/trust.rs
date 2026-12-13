@@ -15,8 +15,14 @@ pub use verify::{
 };
 
 #[cfg(test)]
+pub(crate) mod e2e_fixture;
+#[cfg(test)]
+mod e2e_p384_tests;
+#[cfg(test)]
 pub(crate) mod e2e_tests;
 #[cfg(test)]
 mod interop_tests;
+#[cfg(test)]
+mod rekor_tests;
 #[cfg(test)]
 mod tests;
