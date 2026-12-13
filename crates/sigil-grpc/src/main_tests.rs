@@ -248,3 +248,153 @@ fn disk_reload_updates_snapshot_and_keeps_active_on_error() {
         (1, 1, 2)
     );
 }
+
+fn build_test_cert_der(cn: Option<&str>, san_bytes: Option<Vec<u8>>) -> Vec<u8> {
+    use der::asn1::{BitString, ObjectIdentifier, OctetString, UtcTime};
+    use der::{Decode as _, Encode as _};
+    use p256::ecdsa::{Signature as P256Sig, SigningKey as P256Key, signature::Signer as _};
+    use p256::pkcs8::EncodePublicKey as _;
+    use std::str::FromStr as _;
+    use std::time::Duration;
+    use x509_cert::certificate::{Certificate as X509Cert, TbsCertificate, Version};
+    use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
+    use x509_cert::time::{Time, Validity};
+    use x509_cert::{ext::Extension, name::Name, serial_number::SerialNumber};
+
+    let key = P256Key::from_bytes(&[7u8; 32].into()).expect("p256 key");
+    let spki_der = key.verifying_key().to_public_key_der().expect("spki");
+    let alg = AlgorithmIdentifierOwned {
+        oid: ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2"),
+        parameters: None,
+    };
+    let utc = |s| Time::UtcTime(UtcTime::from_unix_duration(Duration::from_secs(s)).expect("t"));
+    let extensions = san_bytes.map(|raw| {
+        vec![Extension {
+            extn_id: ObjectIdentifier::new_unwrap("2.5.29.17"),
+            critical: false,
+            extn_value: OctetString::new(raw).expect("octet"),
+        }]
+    });
+    let tbs = TbsCertificate {
+        version: Version::V3,
+        serial_number: SerialNumber::new(&[1]).expect("serial"),
+        signature: alg.clone(),
+        issuer: Name::from_str("CN=sigil-ca").expect("issuer"),
+        validity: Validity {
+            not_before: utc(1_700_000_000),
+            not_after: utc(1_700_086_400),
+        },
+        subject: Name::from_str(&cn.map_or_else(|| "O=sigil".into(), |c| format!("CN={c}")))
+            .expect("sub"),
+        subject_public_key_info: SubjectPublicKeyInfoOwned::from_der(spki_der.as_bytes())
+            .expect("spki"),
+        issuer_unique_id: None,
+        subject_unique_id: None,
+        extensions,
+    };
+    let sig: P256Sig = key.sign(&tbs.to_der().expect("tbs"));
+    X509Cert {
+        tbs_certificate: tbs,
+        signature_algorithm: alg,
+        signature: BitString::new(0, sig.to_der().as_bytes().to_vec()).expect("sig"),
+    }
+    .to_der()
+    .expect("cert der")
+}
+
+#[test]
+fn peer_identity_from_der_rejects_malformed_and_extracts_valid() {
+    use der::Encode as _;
+    use der::asn1::Ia5String;
+    use sigil_grpc::{AuthzError, PeerIdentity};
+    use x509_cert::ext::pkix::name::GeneralName;
+
+    let san = vec![GeneralName::UniformResourceIdentifier(
+        Ia5String::new("spiffe://sigil.local/gw").expect("ia5"),
+    )]
+    .to_der()
+    .expect("san der");
+    let valid_der = build_test_cert_der(Some("gw-cn"), Some(san));
+    let parsed = PeerIdentity::from_der(&valid_der).expect("valid cert");
+    assert_eq!(parsed.subject_cn.as_deref(), Some("gw-cn"));
+    assert_eq!(parsed.uri_sans, vec!["spiffe://sigil.local/gw"]);
+    assert_eq!(parsed.spki_sha256.len(), 64);
+
+    assert!(matches!(
+        PeerIdentity::from_der(&[]),
+        Err(AuthzError::InvalidClientCert(_))
+    ));
+    assert!(matches!(
+        PeerIdentity::from_der(b"not-der"),
+        Err(AuthzError::InvalidClientCert(_))
+    ));
+    assert!(matches!(
+        PeerIdentity::from_der(&valid_der[..valid_der.len() / 2]),
+        Err(AuthzError::InvalidClientCert(_))
+    ));
+    let bad_san_der = build_test_cert_der(Some("gw-cn"), Some(vec![0x30, 0x80, 0xff]));
+    assert!(matches!(
+        PeerIdentity::from_der(&bad_san_der),
+        Err(AuthzError::InvalidClientCert(_))
+    ));
+}
+
+#[test]
+fn caller_identity_prefers_uri_san_then_subject_cn_then_spki() {
+    use sigil_grpc::PeerIdentity;
+
+    let mut id = PeerIdentity {
+        subject_cn: Some("gw-cn".into()),
+        uri_sans: vec!["spiffe://sigil.local/gw".into()],
+        spki_sha256: "ab".repeat(32),
+    };
+    assert_eq!(id.caller_identity(), "spiffe://sigil.local/gw");
+
+    id.uri_sans = vec!["invalid space uri".into()];
+    assert_eq!(id.caller_identity(), "gw-cn");
+
+    id.subject_cn = Some("bad cn".into());
+    assert_eq!(id.caller_identity(), format!("spki:{}", "ab".repeat(32)));
+
+    id.subject_cn = None;
+    id.uri_sans.clear();
+    assert_eq!(id.caller_identity(), format!("spki:{}", "ab".repeat(32)));
+}
+
+#[test]
+fn peer_authz_policy_lookup_precedence() {
+    use sigil_grpc::{PeerAuthzPolicy, PeerIdentity, PeerPermissions};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let perms = |tag: &str| PeerPermissions {
+        can_issue: true,
+        can_verify: false,
+        tenants: BTreeSet::from([tag.to_string()]),
+    };
+    let spki = "cd".repeat(32);
+    let peer = PeerIdentity {
+        subject_cn: Some("gw-cn".into()),
+        uri_sans: vec!["spiffe://sigil.local/gw".into()],
+        spki_sha256: spki.clone(),
+    };
+    let mut map = BTreeMap::new();
+    map.insert(spki.clone(), perms("raw-spki"));
+    map.insert(format!("spki:{spki}"), perms("prefixed-spki"));
+    map.insert("spiffe://sigil.local/gw".into(), perms("uri-san"));
+    map.insert("gw-cn".into(), perms("raw-cn"));
+    map.insert("cn:gw-cn".into(), perms("prefixed-cn"));
+
+    let mut policy = PeerAuthzPolicy { peers: map };
+    for (removed_key, expected_tag) in [
+        (spki.as_str(), "raw-spki"),
+        (&format!("spki:{spki}"), "prefixed-spki"),
+        ("spiffe://sigil.local/gw", "uri-san"),
+        ("gw-cn", "raw-cn"),
+        ("cn:gw-cn", "prefixed-cn"),
+    ] {
+        let found = policy.lookup(&peer).expect("match");
+        assert!(found.tenants.contains(expected_tag));
+        policy.peers.remove(removed_key);
+    }
+    assert!(policy.lookup(&peer).is_none());
+}

@@ -13,7 +13,9 @@ pub mod convert;
 mod idempotency;
 pub mod server;
 pub mod service;
+mod service_rpc;
 pub mod telemetry;
+mod telemetry_prom;
 
 /// Generated protobuf and tonic code for `sigil.session.v1`.
 pub mod proto {
