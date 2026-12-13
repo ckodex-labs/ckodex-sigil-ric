@@ -23,7 +23,7 @@ mod tests {
             manifest: None,
             corpus: None,
             preset: BenchmarkPreset::Small,
-            report_format: BenchmarkOutputFormat::Human,
+            report_format: None,
             output: None,
             baseline_dir: None,
             refresh_baselines: false,
@@ -121,6 +121,8 @@ mod tests {
                 tokens: 8,
                 elapsed_ns: 100,
                 ns_per_token: 12,
+                median_round_ns: Some(50),
+                p95_round_ns: Some(55),
             },
             parallel: BenchmarkTiming {
                 rounds: 2,
@@ -128,6 +130,8 @@ mod tests {
                 tokens: 8,
                 elapsed_ns: 80,
                 ns_per_token: 10,
+                median_round_ns: Some(40),
+                p95_round_ns: Some(44),
             },
             outputs_match: true,
             environment: None,
@@ -136,13 +140,17 @@ mod tests {
         let human = render_benchmark_output(&result, BenchmarkOutputFormat::Human).unwrap();
         assert!(human.contains("benchmark small"));
         assert!(human.contains("outputs-match: true"));
+        assert!(human.contains("median_round_ns=50"));
+        assert!(human.contains("p95_round_ns=55"));
 
         let json = render_benchmark_output(&result, BenchmarkOutputFormat::Json).unwrap();
         assert!(json.contains("\"corpus\": \"small\""));
         assert!(json.contains("\"outputs_match\": true"));
+        assert!(json.contains("\"median_round_ns\": 50"));
 
         let csv = render_benchmark_output(&result, BenchmarkOutputFormat::Csv).unwrap();
         assert!(csv.starts_with("name,preset,corpus,vocab"));
+        assert!(csv.contains("sequential_median_round_ns"));
         assert!(csv.contains("\"small\""));
 
         let jsonl = render_benchmark_output(&result, BenchmarkOutputFormat::Jsonl).unwrap();
@@ -180,6 +188,8 @@ mod tests {
                 tokens: 800,
                 elapsed_ns: 54_643_583,
                 ns_per_token: 68_304,
+                median_round_ns: None,
+                p95_round_ns: None,
             },
             parallel: BenchmarkTiming {
                 rounds: 20,
@@ -187,6 +197,8 @@ mod tests {
                 tokens: 800,
                 elapsed_ns: 29_557_417,
                 ns_per_token: 36_946,
+                median_round_ns: None,
+                p95_round_ns: None,
             },
             outputs_match: true,
             environment: None,
@@ -226,6 +238,8 @@ mod tests {
                 tokens: 800,
                 elapsed_ns: 54_643_583,
                 ns_per_token: 68_304,
+                median_round_ns: None,
+                p95_round_ns: None,
             },
             parallel: BenchmarkTiming {
                 rounds: 20,
@@ -233,6 +247,8 @@ mod tests {
                 tokens: 800,
                 elapsed_ns: 29_557_417,
                 ns_per_token: 36_946,
+                median_round_ns: None,
+                p95_round_ns: None,
             },
             outputs_match: true,
             environment: None,
@@ -402,6 +418,8 @@ mod tests {
                 tokens: 1,
                 elapsed_ns: 1,
                 ns_per_token: 1,
+                median_round_ns: None,
+                p95_round_ns: None,
             },
             parallel: BenchmarkTiming {
                 rounds: 1,
@@ -409,6 +427,8 @@ mod tests {
                 tokens: 1,
                 elapsed_ns: 1,
                 ns_per_token: 1,
+                median_round_ns: None,
+                p95_round_ns: None,
             },
             outputs_match: true,
             environment: None,
@@ -432,6 +452,91 @@ mod tests {
         legacy.as_object_mut().unwrap().remove("environment");
         let parsed: BenchmarkResult = serde_json::from_value(legacy).expect("legacy JSON");
         assert!(parsed.environment.is_none());
+    }
+
+    #[test]
+    fn bench_report_format_follows_global_json_and_explicit_override() {
+        let default_cli = Cli::try_parse_from(["sigil", "bench"]).expect("default bench");
+        let Commands::Bench(default_cmd) = default_cli.command else {
+            panic!("expected bench");
+        };
+        assert_eq!(default_cli.format, OutputFormat::Auto);
+        assert_eq!(default_cmd.report_format, None);
+        assert_eq!(
+            resolve_report_format(default_cli.format, default_cmd.report_format),
+            BenchmarkOutputFormat::Human
+        );
+
+        let json_cli =
+            Cli::try_parse_from(["sigil", "--format", "json", "bench"]).expect("global json bench");
+        let Commands::Bench(json_cmd) = json_cli.command else {
+            panic!("expected bench");
+        };
+        assert_eq!(
+            resolve_report_format(json_cli.format, json_cmd.report_format),
+            BenchmarkOutputFormat::Json
+        );
+
+        let override_cli = Cli::try_parse_from([
+            "sigil",
+            "--format",
+            "json",
+            "bench",
+            "--report-format",
+            "csv",
+        ])
+        .expect("override bench");
+        let Commands::Bench(override_cmd) = override_cli.command else {
+            panic!("expected bench");
+        };
+        assert_eq!(
+            resolve_report_format(override_cli.format, override_cmd.report_format),
+            BenchmarkOutputFormat::Csv
+        );
+    }
+
+    #[test]
+    fn benchmark_computes_median_and_p95_round_durations() {
+        assert_eq!(compute_round_percentiles(&[]), (None, None));
+        assert_eq!(compute_round_percentiles(&[42]), (Some(42), Some(42)));
+        assert_eq!(
+            compute_round_percentiles(&[40, 10, 30, 20]),
+            (Some(25), Some(40))
+        );
+        let twenty: Vec<u128> = (1..=20).rev().map(|v| v * 100).collect();
+        assert_eq!(compute_round_percentiles(&twenty), (Some(1050), Some(1900)));
+
+        let command = preset_command();
+        let resolved = resolve_benchmark("cl100k_base", &command).expect("preset should resolve");
+        let vocab = Vocab::tiktoken(resolved.vocab.clone());
+        let actor = TokenizerActor::new(vocab.clone());
+        let report = run_benchmark(&vocab, &actor, resolved).expect("benchmark should run");
+        let seq_med = report.sequential.median_round_ns.expect("seq median");
+        let seq_p95 = report.sequential.p95_round_ns.expect("seq p95");
+        let par_med = report.parallel.median_round_ns.expect("par median");
+        let par_p95 = report.parallel.p95_round_ns.expect("par p95");
+        assert!(seq_p95 >= seq_med);
+        assert!(par_p95 >= par_med);
+    }
+
+    #[test]
+    fn throughput_preset_resolves_checked_in_manifest_and_corpus() {
+        let mut command = preset_command();
+        command.preset = BenchmarkPreset::Throughput;
+        let resolved =
+            resolve_benchmark("cl100k_base", &command).expect("throughput preset should resolve");
+        assert_eq!(resolved.name, "throughput");
+        assert_eq!(resolved.preset, "throughput");
+        assert_eq!(resolved.corpus, "throughput");
+        assert_eq!(resolved.vocab, "cl100k_base");
+        assert_eq!(resolved.rounds, 3);
+        assert_eq!(resolved.batch_size, 64);
+        assert_eq!(
+            resolved.special_token_mode,
+            BenchmarkSpecialTokenMode::Disallow
+        );
+        assert!(resolved.expected_parity);
+        assert_eq!(resolved.texts.len(), 64);
     }
 
     fn temp_benchmark_dir(label: &str) -> PathBuf {

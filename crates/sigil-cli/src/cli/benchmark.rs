@@ -168,6 +168,7 @@ pub fn preset_name(preset: BenchmarkPreset) -> &'static str {
         BenchmarkPreset::Small => "small",
         BenchmarkPreset::Medium => "medium",
         BenchmarkPreset::Stress => "stress",
+        BenchmarkPreset::Throughput => "throughput",
     }
 }
 
@@ -182,8 +183,9 @@ pub fn run_benchmark(
 
     let mode = benchmark.special_token_mode.as_runtime_mode();
     warmup_benchmark(vocab, actor, &benchmark, &mode)?;
-    let (sequential_tokens, sequential_elapsed) = time_sequential(vocab, &benchmark, &mode)?;
-    let (parallel_tokens, parallel_elapsed) = time_parallel(actor, &benchmark)?;
+    let (sequential_tokens, sequential_elapsed, sequential_rounds) =
+        time_sequential(vocab, &benchmark, &mode)?;
+    let (parallel_tokens, parallel_elapsed, parallel_rounds) = time_parallel(actor, &benchmark)?;
     let outputs_match = verify_parity(vocab, actor, &benchmark, &mode)?;
 
     let result = BenchmarkResult {
@@ -201,12 +203,14 @@ pub fn run_benchmark(
             benchmark.texts.len(),
             sequential_tokens,
             sequential_elapsed,
+            &sequential_rounds,
         ),
         parallel: benchmark_timing(
             benchmark.rounds,
             benchmark.texts.len(),
             parallel_tokens,
             parallel_elapsed,
+            &parallel_rounds,
         ),
         outputs_match,
         environment: Some(BenchmarkEnvironment::current()),
@@ -228,14 +232,36 @@ fn benchmark_timing(
     items: usize,
     tokens: usize,
     elapsed: Duration,
+    round_durations_ns: &[u128],
 ) -> BenchmarkTiming {
+    let (median_round_ns, p95_round_ns) = compute_round_percentiles(round_durations_ns);
     BenchmarkTiming {
         rounds,
         items,
         tokens,
         elapsed_ns: elapsed.as_nanos(),
         ns_per_token: ns_per_token(elapsed, tokens),
+        median_round_ns,
+        p95_round_ns,
     }
+}
+
+pub fn compute_round_percentiles(round_durations_ns: &[u128]) -> (Option<u128>, Option<u128>) {
+    if round_durations_ns.is_empty() {
+        return (None, None);
+    }
+    let mut sorted = round_durations_ns.to_vec();
+    sorted.sort_unstable();
+    let n = sorted.len();
+    let median = if n.is_multiple_of(2) {
+        let low = sorted[n / 2 - 1];
+        let high = sorted[n / 2];
+        low / 2 + high / 2 + (low % 2 + high % 2) / 2
+    } else {
+        sorted[n / 2]
+    };
+    let p95_idx = (n * 95).div_ceil(100).saturating_sub(1).min(n - 1);
+    (Some(median), Some(sorted[p95_idx]))
 }
 
 /// Runs one untimed warm-up pass across both sequential and parallel paths.
@@ -253,21 +279,25 @@ fn warmup_benchmark(
     Ok(())
 }
 
-/// Encodes every chunk one text at a time; returns total tokens and wall time.
+/// Encodes every chunk one text at a time; returns total tokens, wall time,
+/// and per-round durations in nanoseconds.
 fn time_sequential(
     vocab: &Vocab,
     benchmark: &ResolvedBenchmark,
     mode: &SpecialTokenMode,
-) -> Result<(usize, Duration)> {
+) -> Result<(usize, Duration, Vec<u128>)> {
     let start = Instant::now();
     let mut tokens = 0usize;
+    let mut round_ns = Vec::with_capacity(benchmark.rounds);
     for _ in 0..benchmark.rounds {
+        let round_start = Instant::now();
         for chunk in benchmark.texts.chunks(benchmark.batch_size) {
             let expected = encode_sequential(vocab, chunk, mode)?;
             tokens += count_tokens(&expected);
         }
+        round_ns.push(round_start.elapsed().as_nanos());
     }
-    Ok((tokens, start.elapsed()))
+    Ok((tokens, start.elapsed(), round_ns))
 }
 
 /// Encodes every chunk through the actor's batch path without sequential parity
@@ -275,7 +305,7 @@ fn time_sequential(
 fn time_parallel(
     actor: &TokenizerActor,
     benchmark: &ResolvedBenchmark,
-) -> Result<(usize, Duration)> {
+) -> Result<(usize, Duration, Vec<u128>)> {
     let chunks: Vec<Vec<String>> = benchmark
         .texts
         .chunks(benchmark.batch_size)
@@ -283,13 +313,16 @@ fn time_parallel(
         .collect();
     let start = Instant::now();
     let mut tokens = 0usize;
+    let mut round_ns = Vec::with_capacity(benchmark.rounds);
     for _ in 0..benchmark.rounds {
+        let round_start = Instant::now();
         for owned_chunk in &chunks {
             let actual = encode_parallel_chunk(actor, owned_chunk, benchmark.special_token_mode)?;
             tokens += count_tokens(&actual);
         }
+        round_ns.push(round_start.elapsed().as_nanos());
     }
-    Ok((tokens, start.elapsed()))
+    Ok((tokens, start.elapsed(), round_ns))
 }
 
 /// Verifies sequential vs parallel token parity outside the benchmark timers.

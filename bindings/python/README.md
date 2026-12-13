@@ -1,24 +1,46 @@
-# Python binding
+# Python binding (`sigil-tiktoken`)
 
-The Python binding uses `ctypes` and the `sigil_core` Zig ABI.
+The Python binding uses `ctypes` and the SIGIL C ABI (`bindings/c/sigil_tiktoken.h`).
+
+## Install the Python package
+
+```bash
+pip install -e bindings/python
+```
 
 ## Build the native library
+
+Either build the Rust-produced `libsigil` shared library (recommended):
+
+```bash
+cargo build -p sigil-ffi --release
+```
+
+Or build `zig/tiktoken` directly as a shared library:
 
 ```bash
 cd zig/tiktoken
 zig build-lib -dynamic -O ReleaseSafe -fPIC -fcompiler-rt -fno-stack-check -femit-bin=zig-out/lib/libzig_tiktoken.dylib src/lib.zig
 ```
 
-On Linux the file will usually be `libzig_tiktoken.so`; on Windows, `zig_tiktoken.dll`.
+On Linux the output extension is `.so` (`libzig_tiktoken.so` / `libsigil.so`); on Windows, `.dll`.
+
+By default, `sigil_tiktoken` searches:
+1. `SIGIL_TIKTOKEN_LIB` (if set in the environment)
+2. `target/release/libsigil.{dylib,so,dll}` and `target/debug/libsigil.{dylib,so,dll}`
+3. `zig/tiktoken/zig-out/lib/libzig_tiktoken.{dylib,so,dll}` (and `zig_tiktoken.dll`)
 
 ## Usage
 
 ```python
-from sigil_tiktoken import Tokenizer
+from sigil_tiktoken import Tokenizer, library_version
+
+print("libsigil version:", library_version())
 
 with Tokenizer.open("cl100k_base") as tok:
     ids = tok.encode("hello world")
     text = tok.decode(ids)
+    ver = tok.library_version()
 ```
 
-Set `SIGIL_TIKTOKEN_LIB` to point at a custom library path if the default search path is not correct.
+Set `SIGIL_TIKTOKEN_LIB` to point at a custom shared library path if the package is installed outside the workspace tree.

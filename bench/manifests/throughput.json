@@ -1,0 +1,9 @@
+{
+  "name": "throughput",
+  "corpus": "throughput",
+  "vocab": "cl100k_base",
+  "rounds": 3,
+  "batch_size": 64,
+  "special_token_mode": "disallow",
+  "expected_parity": true
+}

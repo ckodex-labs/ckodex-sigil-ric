@@ -192,6 +192,7 @@ pub enum BenchmarkPreset {
     Small,
     Medium,
     Stress,
+    Throughput,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,9 +238,10 @@ pub struct BenchCommand {
     #[arg(long, value_enum, default_value_t = BenchmarkPreset::Small)]
     pub preset: BenchmarkPreset,
     /// Benchmark report serialization (distinct from the global
-    /// `--format` presentation mode).
-    #[arg(long = "report-format", value_enum, default_value_t = BenchmarkOutputFormat::Human)]
-    pub report_format: BenchmarkOutputFormat,
+    /// `--format` presentation mode; defaults to JSON when `--format json`
+    /// is passed and human otherwise).
+    #[arg(long = "report-format", value_enum)]
+    pub report_format: Option<BenchmarkOutputFormat>,
     /// Write the rendered report to this file instead of stdout.
     #[arg(long)]
     pub output: Option<PathBuf>,

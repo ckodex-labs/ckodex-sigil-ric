@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"sigiltiktoken/tiktoken"
+	"github.com/ckodex-labs/ckodex-sigil-ric/bindings/go/tiktoken"
 )
 
 type result struct {

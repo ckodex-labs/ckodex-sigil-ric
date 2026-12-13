@@ -81,6 +81,10 @@ pub struct BenchmarkTiming {
     pub tokens: usize,
     pub elapsed_ns: u128,
     pub ns_per_token: u128,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_round_ns: Option<u128>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p95_round_ns: Option<u128>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

@@ -758,6 +758,18 @@ fn sliceFromPtr(comptime T: type, ptr: ?[*]const T, len: usize) ?[]const T {
     return p[0..len];
 }
 
+pub export fn zig_tiktoken_alloc(len: usize) ?[*]u8 {
+    if (len == 0) return null;
+    const buf = tiktoken_allocator.alloc(u8, len) catch return null;
+    return buf.ptr;
+}
+
+pub export fn zig_tiktoken_free(ptr: ?[*]u8, len: usize) void {
+    if (len == 0) return;
+    const p = ptr orelse return;
+    tiktoken_allocator.free(p[0..len]);
+}
+
 pub export fn zig_tiktoken_open(name_ptr: ?[*]const u8, name_len: usize, out_handle: ?*?*Tokenizer) c_int {
     const out = out_handle orelse return code(.invalid_input);
     const name = sliceFromPtr(u8, name_ptr, name_len) orelse return code(.invalid_input);
@@ -948,4 +960,20 @@ test "large single piece bpe merges in sublinear heap passes" {
     try std.testing.expect(spans.len > 0);
     const total_decoded = spans[spans.len - 1].end;
     try std.testing.expectEqual(big.len, total_decoded);
+}
+
+test "wasm safe alloc and free handles zero, null, and roundtrip" {
+    try std.testing.expectEqual(@as(?[*]u8, null), zig_tiktoken_alloc(0));
+    zig_tiktoken_free(null, 0);
+    zig_tiktoken_free(null, 32);
+
+    const ptr = zig_tiktoken_alloc(64) orelse return error.OutOfMemory;
+    const slice = ptr[0..64];
+    @memset(slice, 0xA5);
+    try std.testing.expectEqual(@as(u8, 0xA5), slice[0]);
+    try std.testing.expectEqual(@as(u8, 0xA5), slice[63]);
+
+    // Zero length free is a safe no-op; actual free releases the buffer.
+    zig_tiktoken_free(ptr, 0);
+    zig_tiktoken_free(ptr, 64);
 }

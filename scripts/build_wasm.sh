@@ -28,4 +28,12 @@ echo "sigil.wasm → $OUT"
 if command -v wasm-tools >/dev/null 2>&1; then
     wasm-tools validate "$OUT" >/dev/null
     echo "wasm-tools validate: OK"
+    wasm_wat="$(wasm-tools print "$OUT")"
+    for sym in zig_tiktoken_alloc zig_tiktoken_free; do
+        if ! grep -q "(export \"$sym\"" <<<"$wasm_wat"; then
+            echo "missing expected wasm export: $sym" >&2
+            exit 1
+        fi
+    done
+    echo "wasm-tools exports (zig_tiktoken_alloc, zig_tiktoken_free): OK"
 fi

@@ -35,6 +35,9 @@ enum zig_tiktoken_status {
     ZIG_TIKTOKEN_INVALID_INPUT = 5,
 };
 
+uint8_t *zig_tiktoken_alloc(size_t len);
+void zig_tiktoken_free(uint8_t *ptr, size_t len);
+
 int zig_tiktoken_open(const uint8_t *name_ptr, size_t name_len, zig_tiktoken_handle **out_handle);
 void zig_tiktoken_close(zig_tiktoken_handle *handle);
 

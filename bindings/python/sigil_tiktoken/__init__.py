@@ -42,29 +42,71 @@ class _ByteBuffer(ctypes.Structure):
     ]
 
 
+def _repo_root() -> Path | None:
+    parents = Path(__file__).resolve().parents
+    return parents[3] if len(parents) > 3 else None
+
+
 def _default_library_candidates() -> list[Path]:
-    root = Path(__file__).resolve().parents[3]
-    candidates = [
-        Path(os.environ["SIGIL_TIKTOKEN_LIB"]) if os.environ.get("SIGIL_TIKTOKEN_LIB") else None,
-        root / "zig" / "tiktoken" / "zig-out" / "lib" / "libzig_tiktoken.dylib",
-        root / "zig" / "tiktoken" / "zig-out" / "lib" / "libzig_tiktoken.so",
-        root / "zig" / "tiktoken" / "zig-out" / "lib" / "libzig_tiktoken.dll",
-        root / "zig" / "tiktoken" / "zig-out" / "lib" / "zig_tiktoken.dll",
-    ]
-    return [candidate for candidate in candidates if candidate is not None]
+    candidates: list[Path] = []
+    env_lib = os.environ.get("SIGIL_TIKTOKEN_LIB")
+    if env_lib:
+        candidates.append(Path(env_lib))
+    root = _repo_root()
+    if root is not None:
+        for profile in ("release", "debug"):
+            for filename in ("libsigil.dylib", "libsigil.so", "libsigil.dll"):
+                candidates.append(root / "target" / profile / filename)
+        zig_lib = root / "zig" / "tiktoken" / "zig-out" / "lib"
+        for filename in (
+            "libzig_tiktoken.dylib",
+            "libzig_tiktoken.so",
+            "libzig_tiktoken.dll",
+            "zig_tiktoken.dll",
+        ):
+            candidates.append(zig_lib / filename)
+    return candidates
 
 
 def _load_library(library_path: str | os.PathLike[str] | None = None) -> ctypes.CDLL:
     if library_path is not None:
         return ctypes.CDLL(str(library_path))
 
+    env_lib = os.environ.get("SIGIL_TIKTOKEN_LIB")
+    if env_lib:
+        try:
+            return ctypes.CDLL(env_lib)
+        except OSError as exc:
+            raise SigilTokenizerError(
+                f"unable to load SIGIL_TIKTOKEN_LIB={env_lib!r}: {exc}"
+            ) from exc
+
     for candidate in _default_library_candidates():
         if candidate.exists():
             return ctypes.CDLL(str(candidate))
 
     raise SigilTokenizerError(
-        "unable to locate libzig_tiktoken; set SIGIL_TIKTOKEN_LIB or build zig/tiktoken as a shared library"
+        "unable to locate libsigil or libzig_tiktoken; set SIGIL_TIKTOKEN_LIB, "
+        "build `sigil-ffi`, or build zig/tiktoken as a shared library"
     )
+
+
+def _probe_library_version(lib: ctypes.CDLL) -> str | None:
+    try:
+        fn = lib.sigil_version
+    except AttributeError:
+        return None
+    fn.argtypes = []
+    fn.restype = ctypes.c_char_p
+    raw = fn()
+    if not raw:
+        return None
+    return raw.decode("utf-8")
+
+
+def library_version(library_path: str | os.PathLike[str] | None = None) -> str | None:
+    """Return the `libsigil` artifact version string, or None for raw Zig builds."""
+    return _probe_library_version(_load_library(library_path))
 
 
 def _check_status(code: int) -> None:
@@ -162,13 +204,24 @@ class Tokenizer:
         ]
         self._lib.zig_tiktoken_special_token_id.restype = ctypes.c_int
 
+    def _ensure_open(self) -> ctypes.c_void_p:
+        handle = getattr(self, "_handle", None)
+        if not handle:
+            raise SigilTokenizerError("tokenizer handle is closed")
+        return handle
+
+    def library_version(self) -> str | None:
+        """Return the loaded `libsigil` version string, or None for raw Zig builds."""
+        return _probe_library_version(self._lib)
+
     def encode_spans(self, text: str) -> list[TokenSpan]:
+        handle = self._ensure_open()
         payload = text.encode("utf-8")
         if not payload:
             return []
         buffer = _TokenBuffer()
         rc = self._lib.zig_tiktoken_encode_ordinary(
-            self._handle,
+            handle,
             (ctypes.c_uint8 * len(payload)).from_buffer_copy(payload),
             len(payload),
             ctypes.byref(buffer),
@@ -182,18 +235,19 @@ class Tokenizer:
                 for item in ctypes.cast(buffer.items, ctypes.POINTER(_TokenSpan * buffer.len)).contents
             ]
         finally:
-            self._lib.zig_tiktoken_free_tokens(self._handle, ctypes.byref(buffer))
+            self._lib.zig_tiktoken_free_tokens(handle, ctypes.byref(buffer))
 
     def encode(self, text: str) -> list[int]:
         return [span.token_id for span in self.encode_spans(text)]
 
     def encode_piece_spans(self, text: str) -> list[TokenSpan]:
+        handle = self._ensure_open()
         payload = text.encode("utf-8")
         if not payload:
             return []
         buffer = _TokenBuffer()
         rc = self._lib.zig_tiktoken_encode_piece(
-            self._handle,
+            handle,
             (ctypes.c_uint8 * len(payload)).from_buffer_copy(payload),
             len(payload),
             ctypes.byref(buffer),
@@ -207,15 +261,16 @@ class Tokenizer:
                 for item in ctypes.cast(buffer.items, ctypes.POINTER(_TokenSpan * buffer.len)).contents
             ]
         finally:
-            self._lib.zig_tiktoken_free_tokens(self._handle, ctypes.byref(buffer))
+            self._lib.zig_tiktoken_free_tokens(handle, ctypes.byref(buffer))
 
     def encode_single_token(self, token: str | bytes) -> int:
+        handle = self._ensure_open()
         payload = token.encode("utf-8") if isinstance(token, str) else token
         if not payload:
             raise SigilTokenizerError("empty token")
         out_id = ctypes.c_uint32()
         rc = self._lib.zig_tiktoken_encode_single_token(
-            self._handle,
+            handle,
             (ctypes.c_uint8 * len(payload)).from_buffer_copy(payload),
             len(payload),
             ctypes.byref(out_id),
@@ -224,12 +279,13 @@ class Tokenizer:
         return int(out_id.value)
 
     def decode_bytes(self, token_ids: Sequence[int]) -> bytes:
+        handle = self._ensure_open()
         if not token_ids:
             return b""
         ids = (ctypes.c_uint32 * len(token_ids))(*[int(item) for item in token_ids])
         buffer = _ByteBuffer()
         rc = self._lib.zig_tiktoken_decode_bytes(
-            self._handle,
+            handle,
             ids,
             len(token_ids),
             ctypes.byref(buffer),
@@ -238,18 +294,19 @@ class Tokenizer:
         try:
             return ctypes.string_at(buffer.items, buffer.len)
         finally:
-            self._lib.zig_tiktoken_free_bytes(self._handle, ctypes.byref(buffer))
+            self._lib.zig_tiktoken_free_bytes(handle, ctypes.byref(buffer))
 
     def decode(self, token_ids: Sequence[int]) -> str:
         return self.decode_bytes(token_ids).decode("utf-8")
 
     def special_token_id(self, name: str) -> int | None:
+        handle = self._ensure_open()
         payload = name.encode("utf-8")
         if not payload:
             return None
         out_id = ctypes.c_uint32()
         rc = self._lib.zig_tiktoken_special_token_id(
-            self._handle,
+            handle,
             (ctypes.c_uint8 * len(payload)).from_buffer_copy(payload),
             len(payload),
             ctypes.byref(out_id),
@@ -260,4 +317,4 @@ class Tokenizer:
         return int(out_id.value)
 
 
-__all__ = ["SigilTokenizerError", "TokenSpan", "Tokenizer"]
+__all__ = ["SigilTokenizerError", "TokenSpan", "Tokenizer", "library_version"]

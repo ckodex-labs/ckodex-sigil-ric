@@ -45,6 +45,17 @@ pub fn ns_per_token(elapsed: Duration, tokens: usize) -> u128 {
     }
 }
 
+pub fn resolve_report_format(
+    global_format: OutputFormat,
+    report_format: Option<BenchmarkOutputFormat>,
+) -> BenchmarkOutputFormat {
+    report_format.unwrap_or(if global_format == OutputFormat::Json {
+        BenchmarkOutputFormat::Json
+    } else {
+        BenchmarkOutputFormat::Human
+    })
+}
+
 pub fn render_benchmark_output(
     result: &BenchmarkResult,
     format: BenchmarkOutputFormat,
@@ -59,7 +70,7 @@ pub fn render_benchmark_output(
 
 pub fn render_benchmark_human(result: &BenchmarkResult) -> String {
     format!(
-        "benchmark {name}\n  preset: {preset}\n  corpus: {corpus}\n  vocab: {vocab}\n  special-token-mode: {mode}\n  expected-parity: {expected}\n  outputs-match: {match_ok}\n  rounds: {rounds}\n  batch-size: {batch_size}\n  items: {items}\n  sequential: tokens={seq_tokens} elapsed_ns={seq_elapsed} ns_per_token={seq_rate}\n  parallel: tokens={par_tokens} elapsed_ns={par_elapsed} ns_per_token={par_rate}\n",
+        "benchmark {name}\n  preset: {preset}\n  corpus: {corpus}\n  vocab: {vocab}\n  special-token-mode: {mode}\n  expected-parity: {expected}\n  outputs-match: {match_ok}\n  rounds: {rounds}\n  batch-size: {batch_size}\n  items: {items}\n{seq_line}\n{par_line}\n",
         name = result.name,
         preset = result.preset,
         corpus = result.corpus,
@@ -70,13 +81,27 @@ pub fn render_benchmark_human(result: &BenchmarkResult) -> String {
         rounds = result.rounds,
         batch_size = result.batch_size,
         items = result.items,
-        seq_tokens = result.sequential.tokens,
-        seq_elapsed = result.sequential.elapsed_ns,
-        seq_rate = result.sequential.ns_per_token,
-        par_tokens = result.parallel.tokens,
-        par_elapsed = result.parallel.elapsed_ns,
-        par_rate = result.parallel.ns_per_token,
+        seq_line = render_timing_line("sequential", &result.sequential),
+        par_line = render_timing_line("parallel", &result.parallel),
     )
+}
+
+fn render_timing_line(label: &str, timing: &BenchmarkTiming) -> String {
+    let mut line = format!(
+        "  {label}: tokens={} elapsed_ns={} ns_per_token={}",
+        timing.tokens, timing.elapsed_ns, timing.ns_per_token
+    );
+    if let Some(median) = timing.median_round_ns {
+        line.push_str(&format!(" median_round_ns={median}"));
+    }
+    if let Some(p95) = timing.p95_round_ns {
+        line.push_str(&format!(" p95_round_ns={p95}"));
+    }
+    line
+}
+
+fn optional_u128_csv(value: Option<u128>) -> String {
+    csv_field(&value.map_or_else(String::new, |v| v.to_string()))
 }
 
 pub fn render_benchmark_csv(result: &BenchmarkResult) -> String {
@@ -94,9 +119,13 @@ pub fn render_benchmark_csv(result: &BenchmarkResult) -> String {
         "sequential_tokens",
         "sequential_elapsed_ns",
         "sequential_ns_per_token",
+        "sequential_median_round_ns",
+        "sequential_p95_round_ns",
         "parallel_tokens",
         "parallel_elapsed_ns",
         "parallel_ns_per_token",
+        "parallel_median_round_ns",
+        "parallel_p95_round_ns",
     ];
     let values = [
         csv_field(&result.name),
@@ -112,9 +141,13 @@ pub fn render_benchmark_csv(result: &BenchmarkResult) -> String {
         csv_field(&result.sequential.tokens.to_string()),
         csv_field(&result.sequential.elapsed_ns.to_string()),
         csv_field(&result.sequential.ns_per_token.to_string()),
+        optional_u128_csv(result.sequential.median_round_ns),
+        optional_u128_csv(result.sequential.p95_round_ns),
         csv_field(&result.parallel.tokens.to_string()),
         csv_field(&result.parallel.elapsed_ns.to_string()),
         csv_field(&result.parallel.ns_per_token.to_string()),
+        optional_u128_csv(result.parallel.median_round_ns),
+        optional_u128_csv(result.parallel.p95_round_ns),
     ];
 
     format!("{}\n{}\n", headers.join(","), values.join(","))

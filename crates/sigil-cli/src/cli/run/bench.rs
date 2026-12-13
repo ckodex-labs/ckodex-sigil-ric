@@ -27,7 +27,9 @@ pub(super) fn bench(ctx: &Context, command: &BenchCommand) -> Result<()> {
     if let Some(baseline_dir) = command.baseline_dir.as_ref() {
         compare_benchmark_baselines(baseline_dir, &result)?;
     }
-    let rendered = render_benchmark_output(&result, command.report_format)?;
+    let report_format =
+        resolve_report_format(super::detect_format_from_args(), command.report_format);
+    let rendered = render_benchmark_output(&result, report_format)?;
     write_report(command, &rendered)
 }
 
