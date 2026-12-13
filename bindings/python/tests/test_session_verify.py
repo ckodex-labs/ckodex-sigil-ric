@@ -439,3 +439,43 @@ def test_key_validity_window_boundaries_and_non_short_circuiting() -> None:
             sv.REASON_KEY_REVOKED,
         ]
     )
+
+
+def test_package_exports_and_submodules() -> None:
+    from sigil_tiktoken.session_verify import (
+        CheckResult,
+        ParsedPublicKey,
+        VerificationReport,
+        canonicalize_json,
+        canonicalize_json_bytes,
+        derive_key_ids,
+        dsse_pae,
+        parse_public_key,
+        sha384_hex,
+        validate_body,
+        validate_outcome,
+        verify_direct,
+        verify_dsse,
+        verify_p384_signature,
+        verify_signed_trust_snapshot,
+    )
+
+    assert verify_direct is sv.verify_direct
+    assert verify_dsse is sv.verify_dsse
+    assert verify_signed_trust_snapshot is sv.verify_signed_trust_snapshot
+    assert canonicalize_json is sv.canonicalize_json
+    assert canonicalize_json_bytes is sv.canonicalize_json_bytes
+    assert VerificationReport is sv.VerificationReport
+    assert CheckResult is sv.CheckResult
+    assert ParsedPublicKey is sv.ParsedPublicKey
+    assert derive_key_ids is sv.derive_key_ids
+    assert dsse_pae is sv.dsse_pae
+    assert parse_public_key is sv.parse_public_key
+    assert sha384_hex is sv.sha384_hex
+    assert validate_body is sv.validate_body
+    assert validate_outcome is sv.validate_outcome
+    assert verify_p384_signature is sv.verify_p384_signature
+
+    for symbol in sv.__all__:
+        assert hasattr(sv, symbol), f"missing export {symbol}"
+
