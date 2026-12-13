@@ -1,0 +1,313 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// Upper bound on the authority any downstream consumer or delegated agent may exercise.
+/// Ordered strictly from lowest authority to highest authority:
+/// Escalate < Observe < Draft < Act.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorityCeiling {
+    /// Human escalation gate required; autonomous execution prohibited.
+    Escalate = 0,
+    /// Read-only observation.
+    Observe = 1,
+    /// Draft proposals or pending changes without applying mutations.
+    Draft = 2,
+    /// Full autonomous execution.
+    Act = 3,
+}
+
+impl AuthorityCeiling {
+    /// Returns true if this ceiling permits the requested child ceiling.
+    pub fn permits(self, child: AuthorityCeiling) -> bool {
+        child <= self
+    }
+}
+
+impl std::fmt::Display for AuthorityCeiling {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AuthorityCeiling::Escalate => write!(f, "escalate"),
+            AuthorityCeiling::Observe => write!(f, "observe"),
+            AuthorityCeiling::Draft => write!(f, "draft"),
+            AuthorityCeiling::Act => write!(f, "act"),
+        }
+    }
+}
+
+impl std::str::FromStr for AuthorityCeiling {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "escalate" => Ok(AuthorityCeiling::Escalate),
+            "observe" => Ok(AuthorityCeiling::Observe),
+            "draft" => Ok(AuthorityCeiling::Draft),
+            "act" => Ok(AuthorityCeiling::Act),
+            other => Err(format!(
+                "unknown authority ceiling `{other}`, expected escalate, observe, draft, or act"
+            )),
+        }
+    }
+}
+
+/// Typed capability granted to an agent within an execution boundary.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", content = "target", rename_all = "snake_case")]
+pub enum Capability {
+    /// Read-only access to a path, file, or resource.
+    Read { path: String },
+    /// Write access to a path, file, or resource.
+    Write { path: String },
+    /// Command execution capability.
+    Execute { command: String },
+    /// Network egress access to host or domain.
+    Network { host: String },
+    /// Tool invocation capability such as an MCP tool.
+    Tool { name: String },
+    /// Domain-specific custom action.
+    Custom { action: String },
+}
+
+impl std::fmt::Display for Capability {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Capability::Read { path } => write!(f, "read:{path}"),
+            Capability::Write { path } => write!(f, "write:{path}"),
+            Capability::Execute { command } => write!(f, "execute:{command}"),
+            Capability::Network { host } => write!(f, "network:{host}"),
+            Capability::Tool { name } => write!(f, "tool:{name}"),
+            Capability::Custom { action } => write!(f, "custom:{action}"),
+        }
+    }
+}
+
+impl std::str::FromStr for Capability {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let trimmed = s.trim();
+        if trimmed.starts_with('{') {
+            return serde_json::from_str(trimmed).map_err(|e| e.to_string());
+        }
+        if let Some((kind, target)) = trimmed.split_once(':') {
+            match kind.to_ascii_lowercase().as_str() {
+                "read" => Ok(Capability::Read {
+                    path: target.to_string(),
+                }),
+                "write" => Ok(Capability::Write {
+                    path: target.to_string(),
+                }),
+                "execute" | "exec" => Ok(Capability::Execute {
+                    command: target.to_string(),
+                }),
+                "network" | "net" => Ok(Capability::Network {
+                    host: target.to_string(),
+                }),
+                "tool" => Ok(Capability::Tool {
+                    name: target.to_string(),
+                }),
+                "custom" => Ok(Capability::Custom {
+                    action: target.to_string(),
+                }),
+                other => Err(format!(
+                    "unknown capability kind `{other}`, expected read, write, execute, network, tool, or custom"
+                )),
+            }
+        } else {
+            Err(format!(
+                "invalid capability `{trimmed}`, expected format `kind:target` such as `read:src/*`"
+            ))
+        }
+    }
+}
+
+impl Capability {
+    /// Returns true if this capability is covered by or attenuated from the parent capability.
+    pub fn is_covered_by(&self, parent: &Capability) -> bool {
+        match (self, parent) {
+            (Capability::Read { path: child_p }, Capability::Read { path: parent_p }) => {
+                matches_path(child_p, parent_p)
+            }
+            (Capability::Write { path: child_p }, Capability::Write { path: parent_p }) => {
+                matches_path(child_p, parent_p)
+            }
+            (
+                Capability::Execute { command: child_c },
+                Capability::Execute { command: parent_c },
+            ) => matches_execute(child_c, parent_c),
+            (Capability::Network { host: child_h }, Capability::Network { host: parent_h }) => {
+                matches_network(child_h, parent_h)
+            }
+            (Capability::Tool { name: child_n }, Capability::Tool { name: parent_n }) => {
+                matches_generic(child_n, parent_n)
+            }
+            (Capability::Custom { action: child_a }, Capability::Custom { action: parent_a }) => {
+                matches_generic(child_a, parent_a)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn matches_path(child: &str, pattern: &str) -> bool {
+    if child.contains('\0') || child.contains('\\') || child.chars().any(char::is_control) {
+        return false;
+    }
+    let child_path = std::path::Path::new(child);
+    for component in child_path.components() {
+        if matches!(component, std::path::Component::ParentDir) {
+            return false;
+        }
+    }
+    if pattern == "*" || child == pattern {
+        return true;
+    }
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        if prefix.is_empty() {
+            return true;
+        }
+        if prefix.ends_with('/') {
+            return child.starts_with(prefix);
+        }
+        child == prefix || child.starts_with(&format!("{prefix}/"))
+    } else {
+        false
+    }
+}
+
+fn matches_execute(child: &str, pattern: &str) -> bool {
+    if child.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                ';' | '&' | '|' | '`' | '>' | '<' | '$' | '(' | ')' | '{' | '}' | '\\'
+            )
+    }) {
+        return false;
+    }
+    if pattern == "*" || child == pattern {
+        return true;
+    }
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        if prefix.ends_with(' ') {
+            child.starts_with(prefix)
+        } else {
+            child == prefix
+                || child
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with(' '))
+        }
+    } else {
+        false
+    }
+}
+
+fn is_valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && !host.contains("..")
+        && !host.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '/' | '?' | '#' | '@' | '\\' | ':')
+        })
+}
+
+fn is_valid_port(port_str: &str) -> Option<u16> {
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port: u16 = port_str.parse().ok()?;
+    (port >= 1).then_some(port)
+}
+
+fn parse_network_target(target: &str) -> Option<(&str, Option<u16>)> {
+    if let Some(after_open) = target.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        let inner = &after_open[..close];
+        inner.parse::<core::net::Ipv6Addr>().ok()?;
+        let host = &target[..=close + 1];
+        let rest = &after_open[close + 1..];
+        if rest.is_empty() {
+            return Some((host, None));
+        }
+        let port = is_valid_port(rest.strip_prefix(':')?)?;
+        return Some((host, Some(port)));
+    }
+    if let Some((host, port_str)) = target.split_once(':') {
+        if !is_valid_host(host) {
+            return None;
+        }
+        let port = is_valid_port(port_str)?;
+        return Some((host, Some(port)));
+    }
+    is_valid_host(target).then_some((target, None))
+}
+
+fn network_host_matches(child_host: &str, pattern_host: &str) -> bool {
+    if child_host.starts_with('[') && pattern_host.starts_with('[') {
+        let c_ip = child_host[1..child_host.len() - 1].parse::<core::net::Ipv6Addr>();
+        let p_ip = pattern_host[1..pattern_host.len() - 1].parse::<core::net::Ipv6Addr>();
+        return matches!((c_ip, p_ip), (Ok(a), Ok(b)) if a == b);
+    }
+    child_host == pattern_host
+}
+
+fn port_covered(child_port: Option<u16>, pattern_port: Option<u16>) -> bool {
+    child_port == pattern_port
+}
+
+fn matches_network(child: &str, pattern: &str) -> bool {
+    if pattern == "*" {
+        if let Some(suffix) = child.strip_prefix("*.") {
+            return parse_network_target(suffix).is_some_and(|(h, _)| !h.starts_with('['));
+        }
+        return parse_network_target(child).is_some();
+    }
+    if let Some(pat_suffix) = pattern.strip_prefix("*.") {
+        let Some((p_host, p_port)) = parse_network_target(pat_suffix) else {
+            return false;
+        };
+        if p_host.starts_with('[') {
+            return false;
+        }
+        let c_raw = child.strip_prefix("*.").unwrap_or(child);
+        let Some((c_host, c_port)) = parse_network_target(c_raw) else {
+            return false;
+        };
+        return !c_host.starts_with('[')
+            && (c_host == p_host || c_host.ends_with(&format!(".{p_host}")))
+            && port_covered(c_port, p_port);
+    }
+    let (Some((c_host, c_port)), Some((p_host, p_port))) =
+        (parse_network_target(child), parse_network_target(pattern))
+    else {
+        return false;
+    };
+    network_host_matches(c_host, p_host) && port_covered(c_port, p_port)
+}
+
+fn matches_generic(child: &str, pattern: &str) -> bool {
+    if child.chars().any(char::is_control) {
+        return false;
+    }
+    if pattern == "*" || child == pattern {
+        return true;
+    }
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        return child.starts_with(prefix);
+    }
+    false
+}
+
+/// Checks that all child capabilities are covered by at least one parent capability.
+pub fn is_attenuated(
+    child_caps: &BTreeSet<Capability>,
+    parent_caps: &BTreeSet<Capability>,
+) -> Result<(), Capability> {
+    for child in child_caps {
+        let covered = parent_caps.iter().any(|parent| child.is_covered_by(parent));
+        if !covered {
+            return Err(child.clone());
+        }
+    }
+    Ok(())
+}
