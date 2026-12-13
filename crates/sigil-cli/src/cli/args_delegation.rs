@@ -44,9 +44,13 @@ pub struct LeaseVerifyCommand {
     /// Path to delegation chain JSON file containing an array of capability leases.
     #[arg(long, conflicts_with = "lease")]
     pub chain: Option<PathBuf>,
-    /// Verification public key as hex uncompressed SEC1 point or PEM file path.
-    #[arg(long, conflicts_with = "hop_keys")]
+    /// Inline verification public key as hex uncompressed SEC1 point or SPKI PEM.
+    /// Never probes the filesystem.
+    #[arg(long, conflicts_with_all = ["key_file", "hop_keys"])]
     pub key: Option<String>,
+    /// Path to a verification public key file (hex or SPKI PEM).
+    #[arg(long, conflicts_with_all = ["key", "hop_keys"])]
+    pub key_file: Option<PathBuf>,
     /// Per-hop verification public keys from root to leaf (repeatable, for --chain).
     #[arg(long = "hop-key", requires = "chain", conflicts_with = "lease")]
     pub hop_keys: Vec<String>,
@@ -82,15 +86,22 @@ pub struct EnvelopeVerifyCommand {
     /// Path to AgentEnvelope JSON file.
     #[arg(long)]
     pub envelope: PathBuf,
-    /// Verification public key as hex uncompressed SEC1 point or PEM file path.
-    #[arg(long)]
+    /// Inline verification public key as hex uncompressed SEC1 point or SPKI PEM.
+    /// Never probes the filesystem.
+    #[arg(long, conflicts_with = "key_file")]
     pub key: Option<String>,
+    /// Path to a verification public key file (hex or SPKI PEM).
+    #[arg(long, conflicts_with = "key")]
+    pub key_file: Option<PathBuf>,
     /// Path to full delegation chain JSON array from root to envelope lease.
     #[arg(long)]
     pub chain: Option<PathBuf>,
-    /// Verification key for the bound representation receipt (defaults to --key).
-    #[arg(long)]
+    /// Inline verification key for the bound representation receipt (defaults to --key/--key-file).
+    #[arg(long, conflicts_with = "receipt_key_file")]
     pub receipt_key: Option<String>,
+    /// Path to a verification key file for the bound representation receipt.
+    #[arg(long, conflicts_with = "receipt_key")]
+    pub receipt_key_file: Option<PathBuf>,
     /// Per-hop verification public keys from root to leaf (repeatable for --chain, or single root key for standalone verification).
     #[arg(long = "hop-key")]
     pub hop_keys: Vec<String>,

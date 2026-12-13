@@ -13,10 +13,53 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 
 pub fn load_policy(path: Option<&PathBuf>) -> Result<Policy> {
-    match path {
-        Some(path) => Ok(Policy::from_file(path)?),
-        None => Ok(Policy::default()),
+    let Some(path) = path else {
+        return Ok(Policy::default());
+    };
+    let contents = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let pattern_files = read_pattern_files(&contents)?;
+    Ok(Policy::from_toml_str_with_patterns(
+        &contents,
+        &pattern_files,
+    )?)
+}
+
+fn read_pattern_files(contents: &str) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut files = std::collections::BTreeMap::new();
+    let Ok(val) = contents.parse::<toml::Value>() else {
+        return Ok(files);
+    };
+    let Some(items) = val
+        .get("scan")
+        .and_then(|s| s.get("dlp"))
+        .and_then(|d| d.get("custom_patterns"))
+        .and_then(toml::Value::as_array)
+    else {
+        return Ok(files);
+    };
+    for entry in items.iter().filter_map(toml::Value::as_str) {
+        if entry.ends_with(".toml") && !files.contains_key(entry) {
+            let raw = fs::read_to_string(entry)
+                .with_context(|| format!("read scan.dlp.custom_patterns file {entry}"))?;
+            files.insert(entry.to_string(), raw);
+        }
     }
+    Ok(files)
+}
+
+/// Resolve either an inline key string or an explicit `--*-file` path without
+/// probing the filesystem when an inline string is passed (ADR-002).
+pub fn resolve_key_input(
+    inline: Option<&str>,
+    file: Option<&PathBuf>,
+    label: &str,
+) -> Result<Option<String>> {
+    if let Some(path) = file {
+        let contents =
+            fs::read_to_string(path).with_context(|| format!("read {label} {}", path.display()))?;
+        return Ok(Some(contents));
+    }
+    Ok(inline.map(str::to_string))
 }
 
 /// Load the `--signing-key` PEM file into a shared signer, if provided.
@@ -38,9 +81,14 @@ pub fn open_evidence_sink(
     path: Option<&PathBuf>,
 ) -> Result<Option<std::sync::Arc<std::sync::Mutex<JsonlEvidenceSink>>>> {
     path.map(|p| {
-        JsonlEvidenceSink::open(p)
-            .map(|sink| std::sync::Arc::new(std::sync::Mutex::new(sink)))
-            .with_context(|| format!("open evidence log {}", p.display()))
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .with_context(|| format!("open evidence log {}", p.display()))?;
+        Ok(std::sync::Arc::new(std::sync::Mutex::new(
+            JsonlEvidenceSink::new(file),
+        )))
     })
     .transpose()
 }

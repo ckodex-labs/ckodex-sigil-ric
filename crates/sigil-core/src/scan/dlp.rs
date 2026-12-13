@@ -1,4 +1,4 @@
-use super::helpers::{load_custom_patterns, luhn_valid, redact_sample};
+use super::helpers::{luhn_valid, redact_sample};
 use super::types::TextMap;
 use crate::policy::{EmailAction, Policy};
 use crate::types::{ByteRange, DetectorId, DlpAction, DlpFinding, DlpKind, ScanFinding, Severity};
@@ -139,18 +139,9 @@ fn scan_custom_patterns(
         }
         return;
     }
-    for pattern in patterns {
-        let regex = if pattern.ends_with(".toml") {
-            load_custom_patterns(pattern)
-                .into_iter()
-                .collect::<Vec<_>>()
-        } else {
-            vec![pattern.clone()]
-        };
-        for raw_pattern in regex {
-            if let Ok(re) = Regex::new(&raw_pattern) {
-                record_custom_pattern(map, &raw_pattern, &re, hits);
-            }
+    for raw_pattern in patterns {
+        if let Ok(re) = Regex::new(raw_pattern) {
+            record_custom_pattern(map, raw_pattern, &re, hits);
         }
     }
 }

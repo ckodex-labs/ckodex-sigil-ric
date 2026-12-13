@@ -132,12 +132,18 @@ fn custom_pattern_inline_regex_flags() {
 }
 
 #[test]
-fn custom_pattern_toml_file_loads() {
+fn custom_pattern_toml_file_loads_via_supplied_patterns() {
     use crate::types::DlpKind;
-    let path = std::env::temp_dir().join(format!("sigil-dlp-patterns-{}.toml", std::process::id()));
-    std::fs::write(&path, "patterns = [\"TOKEN-[A-Z]+\"]").unwrap();
-    let mut policy = Policy::default();
-    policy.scan.dlp.custom_patterns = vec![path.to_string_lossy().to_string()];
+    use std::collections::BTreeMap;
+    let files = BTreeMap::from([(
+        "patterns.toml".to_string(),
+        "patterns = [\"TOKEN-[A-Z]+\"]".to_string(),
+    )]);
+    let policy = Policy::from_toml_str_with_patterns(
+        "[scan.dlp]\ncustom_patterns = [\"patterns.toml\"]\n",
+        &files,
+    )
+    .unwrap();
     let report = dlp_report_for(&policy, "contains TOKEN-ABC here");
     assert!(
         report
@@ -145,7 +151,6 @@ fn custom_pattern_toml_file_loads() {
             .iter()
             .any(|f| matches!(f.kind, DlpKind::Custom(_)))
     );
-    let _ = std::fs::remove_file(&path);
 }
 
 #[test]

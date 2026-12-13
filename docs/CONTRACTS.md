@@ -6,7 +6,8 @@ This document defines the stable interfaces and fail-closed boundaries for the S
 
 | Layer | Responsibility | What it must not do |
 | --- | --- | --- |
-| `sigil-core` | Intake, normalization, scan, merge, emit, evidence, receipts, receipt signing, tokenization, tokenizer firewall | IO, network, hidden fallbacks, mutable shared policy state, key material in `Policy` |
+| `sigil-core` | Intake, normalization, scan, merge, emit, evidence, receipts, receipt signing, policy validation, tokenizer firewall | IO, `unsafe`, network, subprocesses, hidden fallbacks, mutable shared policy state, key material in `Policy` |
+| `sigil-tokenizer` | Safe Rust FFI wrapper and static build boundary for `zig/tiktoken` (`#![allow(unsafe_code)]` scoped solely here) | Policy decisions, filesystem probing, mutating token semantics |
 | `sigil-mcp` | Inspect tool responses, enforce schema and token budgets, accumulate cross-tool taint | Trust tool output without inspection, widen trust silently |
 | `sigil-probe` | Score drift and health, surface SHIELD trigger evidence | Execute model routing, modify core decisions |
 | `sigil-multimodal` | Fold modality-specific findings into a single assessment; audit fusion boundaries and derive the authority ceiling; own the `PerceptionAdapter` port and map channels to derived provenance | Let a weaker modality override a stronger one; let derived channels claim first-party authority; let adapters choose provenance |

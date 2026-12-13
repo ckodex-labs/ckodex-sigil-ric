@@ -371,9 +371,17 @@ pub struct VerifyReceiptCommand {
     /// SigilOutput (the `receipt` field is extracted automatically).
     #[arg(long)]
     pub receipt: PathBuf,
-    /// Hex-encoded ECDSA P-384 verification key (uncompressed SEC1 point).
-    #[arg(long)]
-    pub key: String,
+    /// Inline ECDSA P-384 verification key (194-hex SEC1 point or SPKI PEM).
+    /// Never probes the filesystem.
+    #[arg(
+        long,
+        conflicts_with = "key_file",
+        required_unless_present = "key_file"
+    )]
+    pub key: Option<String>,
+    /// Path to a file containing the hex or SPKI PEM verification key.
+    #[arg(long, conflicts_with = "key", required_unless_present = "key")]
+    pub key_file: Option<PathBuf>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -399,9 +407,17 @@ pub struct VerifyAttestationCommand {
     /// JSON file containing the DSSE envelope.
     #[arg(long)]
     pub attestation: PathBuf,
-    /// Hex-encoded ECDSA P-384 verification key (uncompressed SEC1 point).
-    #[arg(long)]
-    pub key: String,
+    /// Inline ECDSA P-384 verification key (194-hex SEC1 point or SPKI PEM).
+    /// Never probes the filesystem.
+    #[arg(
+        long,
+        conflicts_with = "key_file",
+        required_unless_present = "key_file"
+    )]
+    pub key: Option<String>,
+    /// Path to a file containing the hex or SPKI PEM verification key.
+    #[arg(long, conflicts_with = "key", required_unless_present = "key")]
+    pub key_file: Option<PathBuf>,
 }
 
 #[derive(clap::Args, Debug)]

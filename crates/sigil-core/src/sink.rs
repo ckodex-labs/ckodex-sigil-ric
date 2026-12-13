@@ -23,15 +23,6 @@ impl JsonlEvidenceSink {
             inner: Box::new(inner),
         }
     }
-
-    /// Open (or create) an append-only JSONL file at `path`.
-    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?;
-        Ok(Self::new(file))
-    }
 }
 
 impl<R: Serialize + ?Sized> EvidenceSink<R> for JsonlEvidenceSink {

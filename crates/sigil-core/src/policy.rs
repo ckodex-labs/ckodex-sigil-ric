@@ -1,9 +1,9 @@
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path, str::FromStr};
+use std::collections::BTreeMap;
+use std::str::FromStr;
 
 mod validate;
-pub(crate) use validate::read_custom_pattern_file;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -110,15 +110,21 @@ pub struct Policy {
 }
 
 impl Policy {
-    pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
-        let contents = fs::read_to_string(path)?;
-        Self::from_toml_str(&contents)
-    }
-
-    /// Parses and validates a policy. A policy that parses but cannot be
+    /// Parses and validates a policy from TOML text. A policy that parses but
+    /// references unresolved external `.toml` pattern files or cannot be
     /// enforced as written (see [`Policy::validate`]) is rejected.
     pub fn from_toml_str(contents: &str) -> Result<Self> {
-        let policy: Self = toml::from_str(contents)?;
+        Self::from_toml_str_with_patterns(contents, &BTreeMap::new())
+    }
+
+    /// Parses and validates a policy from TOML text with caller-supplied custom
+    /// DLP pattern file contents keyed by entry path/name (ADR-002).
+    pub fn from_toml_str_with_patterns(
+        contents: &str,
+        pattern_files: &BTreeMap<String, String>,
+    ) -> Result<Self> {
+        let mut policy: Self = toml::from_str(contents)?;
+        policy.scan.dlp.expand_custom_pattern_files(pattern_files)?;
         policy.validate()?;
         Ok(policy)
     }

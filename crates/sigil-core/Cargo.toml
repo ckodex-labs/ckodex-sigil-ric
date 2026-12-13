@@ -16,6 +16,7 @@ regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10.9"
+sigil-tokenizer = { path = "../sigil-tokenizer" }
 thiserror.workspace = true
 unicode-security = "0.1.3"
 toml.workspace = true

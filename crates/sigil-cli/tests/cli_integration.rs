@@ -978,3 +978,43 @@ fn perceive_ocr_min_confidence_requires_tsv_and_valid_bounds() {
         "0..=100",
     );
 }
+
+#[test]
+fn cli_policy_loads_external_custom_dlp_pattern_file_and_fails_on_missing() {
+    let dir = tmpdir();
+    let pat = dir.path().join("custom-tokens.toml");
+    std::fs::write(&pat, "patterns = [\"SECRET-[0-9]{4}\"]").unwrap();
+    let policy = dir.path().join("policy.toml");
+    std::fs::write(
+        &policy,
+        format!("[scan.dlp]\ncustom_patterns = [{:?}]\n", pat.display()),
+    )
+    .unwrap();
+    let hit = sigil(&[
+        "--policy",
+        policy.to_str().unwrap(),
+        "scan",
+        "--text",
+        "leaked SECRET-4321",
+    ]);
+    let res = ok_result(&hit);
+    assert!(
+        !res["assessment"]["dlp_findings"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "custom DLP must record finding: {res}"
+    );
+    std::fs::remove_file(&pat).unwrap();
+    let missing = sigil(&[
+        "--policy",
+        policy.to_str().unwrap(),
+        "scan",
+        "--text",
+        "clean text",
+    ]);
+    assert!(
+        !missing.status.success(),
+        "missing custom pattern file must fail closed"
+    );
+}

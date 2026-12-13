@@ -9,6 +9,7 @@ boundary docs that describe them.
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import sys
 
 
@@ -74,6 +75,7 @@ def main() -> int:
         contracts,
         [
             "sigil-core",
+            "sigil-tokenizer",
             "sigil-mcp",
             "sigil-probe",
             "sigil-multimodal",
@@ -85,6 +87,11 @@ def main() -> int:
 
     # Make sure the documented public contract surface still exists in code.
     source_checks = {
+        "crates/sigil-tokenizer/src/lib.rs": [
+            "ZigTokenizer",
+            "ZigTokenizerError",
+            "tokenizer_for_name",
+        ],
         "crates/sigil-core/src/lib.rs": [
             "Policy",
             "SigilOutput",
@@ -245,7 +252,121 @@ def main() -> int:
     )
 
     print("contract docs and QA scorecard are in sync")
+    check_core_purity(ROOT / "crates" / "sigil-core" / "src")
     return 0
+
+
+_FORBIDDEN_CORE_RE = re.compile(r"(std::(?:fs|process|net)|\bunsafe\b)")
+
+
+def strip_non_test_rust(source: str) -> str:
+    """Return non-test Rust code with comments and string literals blanked."""
+    out: list[str] = []
+    i, n = 0, len(source)
+    block_comment = 0
+    in_cfg_test = False
+    pending_cfg_test = False
+    test_depth = 0
+    brace_depth = 0
+
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if block_comment:
+            if ch == "/" and nxt == "*":
+                block_comment += 1
+                i += 2
+            elif ch == "*" and nxt == "/":
+                block_comment -= 1
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            end = source.find("\n", i)
+            i = n if end == -1 else end
+            continue
+        if ch == "/" and nxt == "*":
+            block_comment = 1
+            i += 2
+            continue
+        if source.startswith(("'\"'", "'\\\"'"), i):
+            i += 4 if source.startswith("'\\\"'", i) else 3
+            continue
+        raw_match = (
+            re.match(r'(?:br|b?r)(#*)(")', source[i:])
+            if (i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_"))
+            else None
+        )
+        if raw_match:
+            end_tok = '"' + raw_match.group(1)
+            j = i + raw_match.end()
+            end = source.find(end_tok, j)
+            if end == -1:
+                out.extend("\n" * source[i:].count("\n"))
+                break
+            out.append('""')
+            out.extend("\n" * source[i : end + len(end_tok)].count("\n"))
+            i = end + len(end_tok)
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if source[i] == "\\":
+                    i += 2
+                elif source[i] == '"':
+                    i += 1
+                    break
+                else:
+                    if source[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            out.append('""')
+            continue
+        if source.startswith("#[cfg(test)]", i):
+            pending_cfg_test = True
+            i += len("#[cfg(test)]")
+            continue
+        if ch == "{":
+            brace_depth += 1
+            if pending_cfg_test:
+                in_cfg_test = True
+                test_depth = brace_depth
+                pending_cfg_test = False
+        elif ch == "}":
+            if in_cfg_test and brace_depth == test_depth:
+                in_cfg_test = False
+            brace_depth = max(0, brace_depth - 1)
+        elif ch == ";" and pending_cfg_test:
+            pending_cfg_test = False
+        if not in_cfg_test:
+            out.append(ch)
+        elif ch == "\n":
+            out.append("\n")
+        i += 1
+    return "".join(out)
+
+
+def check_core_purity(core_src: Path) -> None:
+    """Enforce ADR-002: sigil-core non-test code has zero IO/net/process/unsafe."""
+    lib_rs = read(core_src / "lib.rs")
+    if "#![forbid(unsafe_code)]" not in lib_rs:
+        raise SystemExit("crates/sigil-core/src/lib.rs must declare #![forbid(unsafe_code)]")
+    violations: list[str] = []
+    for path in sorted(core_src.rglob("*.rs")):
+        if path.name == "tests.rs":
+            continue
+        cleaned = strip_non_test_rust(read(path))
+        for lineno, line in enumerate(cleaned.splitlines(), 1):
+            match = _FORBIDDEN_CORE_RE.search(line)
+            if match:
+                rel = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
+                violations.append(f"{rel}:{lineno}: forbidden `{match.group(1)}` in sigil-core")
+    if violations:
+        raise SystemExit("sigil-core purity check failed:\n  " + "\n  ".join(violations))
+    print("sigil-core purity gate passed (#![forbid(unsafe_code)], zero fs/process/net)")
 
 
 if __name__ == "__main__":

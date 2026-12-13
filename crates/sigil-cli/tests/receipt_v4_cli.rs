@@ -23,7 +23,7 @@ fn verify_with(receipt: &Path, key: &str) -> serde_json::Value {
     let out = sigil()
         .args(["--format", "json", "verify-receipt", "--receipt"])
         .arg(receipt)
-        .arg("--key")
+        .arg("--key-file")
         .arg(fixture(key))
         .output()
         .expect("spawn sigil-cli");
@@ -106,12 +106,23 @@ fn a_media_receipt_attests_under_the_v4_predicate_and_verifies() {
     let verify = sigil()
         .args(["--format", "json", "verify-attestation", "--attestation"])
         .arg(&envelope)
-        .arg("--key")
+        .arg("--key-file")
         .arg(&public)
         .output()
         .expect("verify-attestation");
     let outcome: serde_json::Value = serde_json::from_slice(&verify.stdout).expect("json");
     assert_eq!(outcome["result"]["valid"], true, "{outcome}");
+
+    // Passing a readable file path to --key must fail closed (never probe disk).
+    let path_as_inline = sigil()
+        .args(["--format", "json", "verify-receipt", "--receipt"])
+        .arg(fixture("v4_perceive_qwen.json"))
+        .arg("--key")
+        .arg(fixture("signer.pub.hex"))
+        .output()
+        .expect("verify with file path passed to --key");
+    let rejected: serde_json::Value = serde_json::from_slice(&path_as_inline.stdout).expect("json");
+    assert_eq!(rejected["result"]["valid"], false, "{rejected}");
 }
 
 #[test]

@@ -28,7 +28,8 @@ mod verify_receipt_tests {
         std::fs::write(&path, json).expect("write");
         let outcome = verify_receipt_command(&VerifyReceiptCommand {
             receipt: path.clone(),
-            key,
+            key: Some(key),
+            key_file: None,
         })
         .expect("verify");
         std::fs::remove_file(path).ok();
@@ -45,7 +46,8 @@ mod verify_receipt_tests {
         std::fs::write(&path, serde_json::to_string(&value).expect("serialize")).expect("write");
         let outcome = verify_receipt_command(&VerifyReceiptCommand {
             receipt: path.clone(),
-            key,
+            key: Some(key),
+            key_file: None,
         })
         .expect("verify");
         std::fs::remove_file(path).ok();
@@ -61,7 +63,8 @@ mod verify_receipt_tests {
         std::fs::write(&path, serde_json::to_string(&output).expect("serialize")).expect("write");
         let outcome = verify_receipt_command(&VerifyReceiptCommand {
             receipt: path.clone(),
-            key: "00".repeat(97),
+            key: Some("00".repeat(97)),
+            key_file: None,
         })
         .expect("verify");
         std::fs::remove_file(path).ok();
@@ -118,7 +121,8 @@ mod keygen_signing_tests {
         .expect("write");
         let verification = verify_receipt_command(&VerifyReceiptCommand {
             receipt: receipt_path.clone(),
-            key: outcome.verification_key_hex,
+            key: Some(outcome.verification_key_hex),
+            key_file: None,
         })
         .expect("verify");
         assert!(verification.valid, "verification: {verification:?}");
@@ -126,7 +130,8 @@ mod keygen_signing_tests {
         // 4. wrong key fails
         let wrong = verify_receipt_command(&VerifyReceiptCommand {
             receipt: receipt_path,
-            key: "04".to_string() + &"ab".repeat(96),
+            key: Some("04".to_string() + &"ab".repeat(96)),
+            key_file: None,
         })
         .expect("verify");
         assert!(!wrong.valid);
@@ -236,7 +241,8 @@ mod keygen_signing_tests {
 
         let verified = verify_receipt_command(&VerifyReceiptCommand {
             receipt: spoofed_path.clone(),
-            key: pub_hex_a,
+            key: Some(pub_hex_a),
+            key_file: None,
         })
         .expect("verify receipt");
         assert!(verified.valid);

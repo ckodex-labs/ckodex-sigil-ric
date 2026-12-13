@@ -178,10 +178,11 @@ impl EcdsaP384Signer {
     }
 }
 
-/// Verify a receipt signature against a verification key. Accepts either:
+/// Verify a receipt signature against an inline verification key. Accepts:
 ///   - a hex-encoded uncompressed SEC1 point (97 bytes, 194 hex characters)
 ///   - an SPKI PEM string ("-----BEGIN PUBLIC KEY-----...")
-///   - a filesystem path pointing to an SPKI PEM file or hex file
+///
+/// Never probes the filesystem.
 pub fn verify_receipt_signature(
     message: &[u8],
     signature: &ReceiptSignature,
@@ -190,9 +191,9 @@ pub fn verify_receipt_signature(
     verify_signature_with_key(message, signature, parse_verifying_key(verification_key)?)
 }
 
-/// Verify a receipt signature against a verification key (inline or path) and
-/// return the verified `key_id` (`SHA-256(point)[..8]`) computed from the exact
-/// key instance that verified the signature.
+/// Verify a receipt signature against an inline verification key and return the
+/// verified `key_id` (`SHA-256(point)[..8]`) computed from the exact key
+/// instance that verified the signature. Never probes the filesystem.
 pub fn verify_receipt_signature_returning_key_id(
     message: &[u8],
     signature: &ReceiptSignature,
@@ -270,17 +271,12 @@ fn parse_verifying_key_inline(key_input: &str) -> Result<VerifyingKey, Signature
 }
 
 fn parse_verifying_key(key_input: &str) -> Result<VerifyingKey, SignatureVerifyError> {
-    if let Ok(key) = parse_verifying_key_inline(key_input) {
-        return Ok(key);
-    }
-    if let Ok(data) = std::fs::read_to_string(key_input.trim()) {
-        return parse_verifying_key_inline(&data);
-    }
-    Err(SignatureVerifyError::InvalidKey)
+    parse_verifying_key_inline(key_input)
 }
 
-/// Parse `verification_key` (inline or filesystem path) and return its
-/// deterministic 16-hex `key_id` (`SHA-256(point)[..8]`).
+/// Parse an inline `verification_key` (SPKI PEM or uncompressed SEC1 hex) and
+/// return its deterministic 16-hex `key_id` (`SHA-256(point)[..8]`). Never
+/// probes the filesystem.
 pub fn verifying_key_id(verification_key: &str) -> Result<String, SignatureVerifyError> {
     parse_verifying_key(verification_key).map(|vk| key_id_for(&vk))
 }
@@ -314,7 +310,9 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
         return None;
     }
     bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| Some((hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?))
         .collect()
 }
@@ -378,7 +376,7 @@ mod tests {
                 &receipt_signature,
                 pem_path.to_str().expect("valid path")
             ),
-            Ok(())
+            Err(SignatureVerifyError::InvalidKey)
         );
     }
 
@@ -542,11 +540,11 @@ mod tests {
         let valid_sig = signed_receipt_signature(&s, &message());
         assert_eq!(
             verify_receipt_signature(&message(), &valid_sig, unicode_path.to_str().expect("utf8")),
-            Ok(())
+            Err(SignatureVerifyError::InvalidKey)
         );
         assert_eq!(
             verifying_key_id(unicode_path.to_str().expect("utf8")),
-            Ok(s.key_id())
+            Err(SignatureVerifyError::InvalidKey)
         );
     }
 }

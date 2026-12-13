@@ -245,6 +245,12 @@ pub fn lease_verify_command(command: &LeaseVerifyCommand) -> Result<LeaseVerific
         None => None,
     };
 
+    let resolved_key = crate::cli::helpers::resolve_key_input(
+        command.key.as_deref(),
+        command.key_file.as_ref(),
+        "verification key",
+    )?;
+
     if let Some(ref chain_path) = command.chain {
         let contents = fs::read_to_string(chain_path)
             .with_context(|| format!("read chain from {}", chain_path.display()))?;
@@ -255,16 +261,16 @@ pub fn lease_verify_command(command: &LeaseVerifyCommand) -> Result<LeaseVerific
             validate_chain_with_keys(&chain, now, registry.as_ref(), &hops)
         } else {
             require_key_present(
-                command.key.as_deref(),
-                validate_chain(&chain, now, registry.as_ref(), command.key.as_deref()),
+                resolved_key.as_deref(),
+                validate_chain(&chain, now, registry.as_ref(), resolved_key.as_deref()),
             )
         };
         Ok(lease_outcome(chain.last(), chain.len(), verdict))
     } else if let Some(ref lease_path) = command.lease {
         let lease = load_lease_from_path(lease_path)?;
         let verdict = require_key_present(
-            command.key.as_deref(),
-            validate_lease(&lease, now, registry.as_ref(), command.key.as_deref()),
+            resolved_key.as_deref(),
+            validate_lease(&lease, now, registry.as_ref(), resolved_key.as_deref()),
         )
         .and_then(|()| require_root_lease_standalone(&lease));
         Ok(lease_outcome(Some(&lease), 1, verdict))
@@ -373,43 +379,70 @@ fn sign_envelope(envelope: &mut sigil_core::AgentEnvelope, signer: &dyn ReceiptS
     });
 }
 
+fn resolve_envelope_chain<'a>(
+    command: &EnvelopeVerifyCommand,
+    envelope: &'a sigil_core::AgentEnvelope,
+    now: u64,
+    registry: Option<&sigil_core::RevocationRegistry>,
+    owned: &'a mut Vec<sigil_core::CapabilityLease>,
+) -> std::result::Result<&'a [sigil_core::CapabilityLease], sigil_core::DelegationError> {
+    use sigil_core::{CapabilityLease, DelegationError, validate_envelope};
+
+    if let Some(ref chain_path) = command.chain {
+        let contents = fs::read_to_string(chain_path)
+            .map_err(|e| DelegationError::Signature(format!("read chain: {e}")))?;
+        *owned = serde_json::from_str::<Vec<CapabilityLease>>(&contents)
+            .map_err(|e| DelegationError::Signature(format!("parse chain: {e}")))?;
+        return Ok(owned.as_slice());
+    }
+    validate_envelope(envelope, now, registry, None)?;
+    require_root_lease_standalone(&envelope.lease)?;
+    Ok(std::slice::from_ref(&envelope.lease))
+}
+
 fn verify_envelope_verdict(
     command: &EnvelopeVerifyCommand,
     envelope: &sigil_core::AgentEnvelope,
     now: u64,
     registry: Option<&sigil_core::RevocationRegistry>,
 ) -> std::result::Result<(), sigil_core::DelegationError> {
-    use sigil_core::{
-        CapabilityLease, DelegationError, validate_envelope, validate_envelope_in_chain,
-    };
+    use sigil_core::{DelegationError, validate_envelope_in_chain};
 
-    let owned_chain: Vec<CapabilityLease>;
-    let chain: &[CapabilityLease] = if let Some(ref chain_path) = command.chain {
-        let contents = fs::read_to_string(chain_path)
-            .map_err(|e| DelegationError::Signature(format!("read chain: {e}")))?;
-        owned_chain = serde_json::from_str(&contents)
-            .map_err(|e| DelegationError::Signature(format!("parse chain: {e}")))?;
-        &owned_chain
-    } else {
-        validate_envelope(envelope, now, registry, None)?;
-        std::slice::from_ref(&envelope.lease)
-    };
-
-    let env_key = command.key.as_deref().ok_or_else(|| {
+    let mut owned_chain = Vec::new();
+    let chain = resolve_envelope_chain(command, envelope, now, registry, &mut owned_chain)?;
+    let env_key = crate::cli::helpers::resolve_key_input(
+        command.key.as_deref(),
+        command.key_file.as_ref(),
+        "verification key",
+    )
+    .map_err(|e| DelegationError::Signature(e.to_string()))?
+    .ok_or_else(|| {
         DelegationError::Signature(
-            "verification key (--key) is required for authority-bearing verification".to_string(),
+            "verification key (--key or --key-file) is required for authority-bearing verification"
+                .to_string(),
         )
     })?;
-    if command.chain.is_none() {
-        require_root_lease_standalone(&envelope.lease)?;
-    }
-    let receipt_key = command.receipt_key.as_deref().unwrap_or(env_key);
+    let receipt_key = crate::cli::helpers::resolve_key_input(
+        command.receipt_key.as_deref(),
+        command.receipt_key_file.as_ref(),
+        "receipt verification key",
+    )
+    .map_err(|e| DelegationError::Signature(e.to_string()))?
+    .unwrap_or_else(|| env_key.clone());
     let hops: Vec<&str> = if command.hop_keys.is_empty() {
-        vec![env_key; chain.len()]
+        vec![env_key.as_str(); chain.len()]
     } else {
         command.hop_keys.iter().map(String::as_str).collect()
     };
-    validate_envelope_in_chain(envelope, chain, now, registry, receipt_key, &hops, env_key)
+    validate_envelope_in_chain(
+        envelope,
+        chain,
+        now,
+        registry,
+        &receipt_key,
+        &hops,
+        &env_key,
+    )
 }
 
 /// Verifies an agent envelope and its bound representation receipt.

@@ -1288,10 +1288,17 @@ pub fn verify_receipt_command(
     let receipt_value = value.get("receipt").unwrap_or(&value);
     let receipt: sigil_core::RepresentationReceipt = serde_json::from_value(receipt_value.clone())?;
 
+    let key = crate::cli::helpers::resolve_key_input(
+        command.key.as_deref(),
+        command.key_file.as_ref(),
+        "verification key",
+    )?
+    .ok_or_else(|| anyhow!("either --key or --key-file is required"))?;
+
     // The message is chosen by receipt_version: v2 receipts keep verifying,
     // v4 receipts also bind their consumed block.
     let signature = receipt.signature.as_ref();
-    match verify_receipt_returning_key_id(&receipt, &command.key) {
+    match verify_receipt_returning_key_id(&receipt, &key) {
         Ok(verified_key_id) => Ok(ReceiptVerificationOutcome {
             valid: true,
             algorithm: signature.map(|s| s.algorithm.clone()),
@@ -1404,7 +1411,13 @@ pub fn verify_attestation_command(
         value = result.clone();
     }
     let envelope: DsseEnvelope = serde_json::from_value(value)?;
-    match verify_attestation(&envelope, &command.key) {
+    let key = crate::cli::helpers::resolve_key_input(
+        command.key.as_deref(),
+        command.key_file.as_ref(),
+        "verification key",
+    )?
+    .ok_or_else(|| anyhow!("either --key or --key-file is required"))?;
+    match verify_attestation(&envelope, &key) {
         Ok(()) => Ok(AttestationVerificationOutcome {
             valid: true,
             payload_type: Some(envelope.payload_type),

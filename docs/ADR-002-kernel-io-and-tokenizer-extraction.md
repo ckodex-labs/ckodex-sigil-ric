@@ -1,6 +1,6 @@
 # ADR-002: Kernel I/O behind adapters, and a separate sigil-tokenizer crate
 
-- **Status:** Proposed. Implementation targets 0.5.0, after the owner approves this ADR (RIC-MM-001 O-7, decided 2026-11-23: ADR now, code in 0.5).
+- **Status:** Implemented on `feat/adr-002-kernel-purity` (following owner approval in RIC-MM-001 O-7).
 - **Scope:** `sigil-core` public API, `sigil-cli`, `sigil-mcp`, `sigil-server`, `sigil-ffi`.
 - **Supersedes:** nothing. Implements RIC-MM-001 plan items R-F and R-G (M4).
 

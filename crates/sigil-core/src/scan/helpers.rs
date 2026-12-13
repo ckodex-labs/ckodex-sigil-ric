@@ -91,14 +91,3 @@ pub(crate) fn redact_sample(sample: &str) -> String {
     let suffix = chars.iter().skip(chars.len() - 3).collect::<String>();
     format!("{prefix}…{suffix}")
 }
-
-/// Scan-time read of a custom pattern file. Policies loaded through
-/// `Policy::from_file` / `from_toml_str` were already validated, so an error
-/// here only reaches a policy built in code without `Policy::validate`, or a
-/// file changed after load.
-pub(crate) fn load_custom_patterns(path: &str) -> Vec<String> {
-    // TODO(ckodex): the scan-time read is still fail-open for policies that
-    // skipped validation; surface it as named evidence when plan step M4 (F9)
-    // moves this I/O out of the kernel.
-    crate::policy::read_custom_pattern_file(path).unwrap_or_default()
-}

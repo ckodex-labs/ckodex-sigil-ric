@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod attestation;
 pub mod delegation;
 pub mod emit;
@@ -18,7 +20,7 @@ pub mod signing;
 pub mod sink;
 pub mod taint;
 pub mod terminal;
-pub mod tokenizer_ffi;
+pub use sigil_tokenizer as tokenizer_ffi;
 pub mod types;
 pub mod vocab;
 

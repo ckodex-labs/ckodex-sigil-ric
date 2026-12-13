@@ -2170,6 +2170,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sigil-s",
+ "sigil-tokenizer",
  "tempfile",
  "thiserror",
  "toml",
@@ -2284,6 +2285,13 @@ dependencies = [
  "sigstore-types",
  "thiserror",
  "x509-cert",
+]
+
+[[package]]
+name = "sigil-tokenizer"
+version = "0.4.1"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]

@@ -226,7 +226,7 @@ fn parse_network_target(target: &str) -> Option<(&str, Option<u16>)> {
     if let Some(after_open) = target.strip_prefix('[') {
         let close = after_open.find(']')?;
         let inner = &after_open[..close];
-        inner.parse::<std::net::Ipv6Addr>().ok()?;
+        inner.parse::<core::net::Ipv6Addr>().ok()?;
         let host = &target[..=close + 1];
         let rest = &after_open[close + 1..];
         if rest.is_empty() {
@@ -247,8 +247,8 @@ fn parse_network_target(target: &str) -> Option<(&str, Option<u16>)> {
 
 fn network_host_matches(child_host: &str, pattern_host: &str) -> bool {
     if child_host.starts_with('[') && pattern_host.starts_with('[') {
-        let c_ip = child_host[1..child_host.len() - 1].parse::<std::net::Ipv6Addr>();
-        let p_ip = pattern_host[1..pattern_host.len() - 1].parse::<std::net::Ipv6Addr>();
+        let c_ip = child_host[1..child_host.len() - 1].parse::<core::net::Ipv6Addr>();
+        let p_ip = pattern_host[1..pattern_host.len() - 1].parse::<core::net::Ipv6Addr>();
         return matches!((c_ip, p_ip), (Ok(a), Ok(b)) if a == b);
     }
     child_host == pattern_host
