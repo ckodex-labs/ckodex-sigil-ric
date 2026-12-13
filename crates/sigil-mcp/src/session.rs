@@ -112,19 +112,43 @@ impl McpSession {
             tokens_consumed,
         );
         self.commit_inspection(&profile, &final_verdict, next_taint, turn_labels, &evidence)?;
-        Ok(McpInspection {
+        Ok(self.build_response_inspection(
+            server_id,
+            request_hash,
+            profile,
+            schema_valid,
+            tokens_consumed,
+            context_output,
+            final_verdict,
+            evidence,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_response_inspection(
+        &self,
+        server_id: &str,
+        request_hash: &str,
+        trust_profile: ServerTrustProfile,
+        schema_valid: bool,
+        token_budget_used: usize,
+        context_output: SigilOutput,
+        verdict: Verdict,
+        evidence: McpEvidenceRecord,
+    ) -> McpInspection {
+        McpInspection {
             server_id: server_id.to_string(),
             request_hash: request_hash.to_string(),
             response_hash: evidence.response_hash.clone(),
-            trust_profile: profile,
+            trust_profile,
             schema_valid,
-            token_budget_used: tokens_consumed,
+            token_budget_used,
             accumulated_taint: self.combined_taint,
             taint_labels: self.taint_labels.clone(),
             context_output,
-            verdict: final_verdict,
+            verdict,
             evidence,
-        })
+        }
     }
 
     fn response_taint(

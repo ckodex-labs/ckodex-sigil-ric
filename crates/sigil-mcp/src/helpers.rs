@@ -182,35 +182,30 @@ pub(crate) fn compose_verdict(input: ComposeInput<'_>) -> Verdict {
         .assessment
         .injection_score
         .max(input.delivered_output.assessment.injection_score);
-    if injection_score >= input.profile.injection_threshold {
-        verdict = escalate_verdict(
-            verdict,
-            policy_disposition(
-                input.resource_policy,
-                DenyReason::PolicyViolation,
-                FlagReason::InjectionPattern,
-            ),
-        );
-    }
-    if !input.schema_valid {
-        verdict = escalate_verdict(
-            verdict,
-            policy_disposition(
-                input.resource_policy,
-                DenyReason::SchemaViolation,
-                FlagReason::SchemaMismatch,
-            ),
-        );
-    }
-    if input.budget_exceeded {
-        verdict = escalate_verdict(
-            verdict,
-            policy_disposition(
-                input.resource_policy,
-                DenyReason::BudgetExceeded,
-                FlagReason::BudgetExceeded,
-            ),
-        );
+    let checks = [
+        (
+            injection_score >= input.profile.injection_threshold,
+            DenyReason::PolicyViolation,
+            FlagReason::InjectionPattern,
+        ),
+        (
+            !input.schema_valid,
+            DenyReason::SchemaViolation,
+            FlagReason::SchemaMismatch,
+        ),
+        (
+            input.budget_exceeded,
+            DenyReason::BudgetExceeded,
+            FlagReason::BudgetExceeded,
+        ),
+    ];
+    for (triggered, deny, flag) in checks {
+        if triggered {
+            verdict = escalate_verdict(
+                verdict,
+                policy_disposition(input.resource_policy, deny, flag),
+            );
+        }
     }
     verdict
 }

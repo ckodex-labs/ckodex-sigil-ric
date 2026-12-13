@@ -14,8 +14,8 @@ mod xml_schema;
 pub use session::{McpGate, McpSession};
 pub use sink::{EvidenceSink, JsonlEvidenceSink};
 pub use tools::{
-    McpToolCallInspection, ToolDefinition, ToolPinCheck, ToolPinRecord, ToolPinStore,
-    ToolRegistrationOutcome, canonical_json,
+    MAX_TOOL_ARG_DEPTH, McpToolCallInspection, ToolDefinition, ToolPinCheck, ToolPinRecord,
+    ToolPinStore, ToolRegistrationOutcome, canonical_json,
 };
 pub use types::{
     ContentType, McpEvidenceRecord, McpInspection, McpScanConfig, ResourcePolicy, ResponseSchema,

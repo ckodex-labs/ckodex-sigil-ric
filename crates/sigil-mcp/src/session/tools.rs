@@ -75,13 +75,13 @@ impl McpSession {
         let mut reasons = Vec::new();
         let mut pin =
             self.check_tool_call_pin(server_id, tool_name, tool_def, &profile, &mut reasons)?;
+        let arg_text = collect_json_string_leaves(arguments)?;
         let (schema_valid, schema_errors) = validate_call_schema(
             arguments,
             pin.schema.as_ref(),
             &mut pin.verdict,
             &mut reasons,
         );
-        let arg_text = collect_json_string_leaves(arguments)?;
         let scan_output = admit_mcp_text(&self.gate.sigil, &arg_text)?;
         let mut verdict = escalate_verdict(
             pin.verdict,
@@ -90,33 +90,57 @@ impl McpSession {
         verdict = escalate_for_session_taint(verdict, &profile, &self.taint_labels, &mut reasons);
         pin.extra_labels
             .extend(derive_taint_labels(&profile, &scan_output));
-        let canon_args = canonical_json(arguments);
-        let evidence = self.build_gate_evidence(
+        self.finalize_tool_call(ToolCallFinalizeInput {
             server_id,
+            tool_name,
             request_hash,
-            &canon_args,
-            &scan_output,
-            &verdict,
-            schema_valid,
-            reasons.clone(),
-        );
-        self.persist_evidence(&evidence)?;
-        self.commit_tool_call(pin.extra_labels, scan_output.assessment.max_severity);
-        Ok(McpToolCallInspection {
-            server_id: server_id.to_string(),
-            tool_name: tool_name.to_string(),
-            request_hash: request_hash.to_string(),
-            arguments_hash: evidence.response_hash.clone(),
-            trust_profile: profile,
+            arguments,
+            profile,
             pin_verified: pin.pin_verified,
             drift_detected: pin.drift_detected,
+            extra_labels: pin.extra_labels,
             schema_valid,
             schema_errors,
             reasons,
-            accumulated_taint: self.combined_taint,
-            taint_labels: self.taint_labels.clone(),
             scan_output,
             verdict,
+        })
+    }
+
+    fn finalize_tool_call(
+        &mut self,
+        input: ToolCallFinalizeInput<'_>,
+    ) -> Result<McpToolCallInspection> {
+        let canon_args = canonical_json(input.arguments);
+        let evidence = self.build_gate_evidence(
+            input.server_id,
+            input.request_hash,
+            &canon_args,
+            &input.scan_output,
+            &input.verdict,
+            input.schema_valid,
+            input.reasons.clone(),
+        );
+        self.persist_evidence(&evidence)?;
+        self.commit_tool_call(
+            input.extra_labels,
+            input.scan_output.assessment.max_severity,
+        );
+        Ok(McpToolCallInspection {
+            server_id: input.server_id.to_string(),
+            tool_name: input.tool_name.to_string(),
+            request_hash: input.request_hash.to_string(),
+            arguments_hash: evidence.response_hash.clone(),
+            trust_profile: input.profile,
+            pin_verified: input.pin_verified,
+            drift_detected: input.drift_detected,
+            schema_valid: input.schema_valid,
+            schema_errors: input.schema_errors,
+            reasons: input.reasons,
+            accumulated_taint: self.combined_taint,
+            taint_labels: self.taint_labels.clone(),
+            scan_output: input.scan_output,
+            verdict: input.verdict,
             evidence,
         })
     }
@@ -211,15 +235,9 @@ impl McpSession {
                 schema: existing_schema.or_else(|| Some(def.input_schema.clone())),
             });
         }
-        let mut verdict = Verdict::Allow;
-        let schema = if let Some(pinned_schema) = existing_schema {
-            pinned_schema
-        } else {
-            let def_text = collect_tool_definition_text(def)?;
-            let def_scan = admit_mcp_text(&self.gate.sigil, &def_text)?;
-            extra_labels.extend(derive_taint_labels(profile, &def_scan));
-            verdict = gate_finding_verdict(profile, &def_scan, "poisoned_tool_definition", reasons);
-            def.input_schema.clone()
+        let (verdict, schema) = match existing_schema {
+            Some(pinned_schema) => (Verdict::Allow, pinned_schema),
+            None => self.scan_unpinned_tool_def(def, profile, reasons, &mut extra_labels)?,
         };
         Ok(PinCallCheck {
             pin_verified: existing_pin.is_some(),
@@ -228,6 +246,20 @@ impl McpSession {
             extra_labels,
             schema: Some(schema),
         })
+    }
+
+    fn scan_unpinned_tool_def(
+        &self,
+        def: &ToolDefinition,
+        profile: &ServerTrustProfile,
+        reasons: &mut Vec<String>,
+        extra_labels: &mut BTreeSet<TaintLabel>,
+    ) -> Result<(Verdict, serde_json::Value)> {
+        let def_text = collect_tool_definition_text(def)?;
+        let def_scan = admit_mcp_text(&self.gate.sigil, &def_text)?;
+        extra_labels.extend(derive_taint_labels(profile, &def_scan));
+        let verdict = gate_finding_verdict(profile, &def_scan, "poisoned_tool_definition", reasons);
+        Ok((verdict, def.input_schema.clone()))
     }
 
     fn commit_tool_call(&mut self, labels: BTreeSet<TaintLabel>, severity: Severity) {
@@ -244,6 +276,22 @@ struct PinCallCheck {
     verdict: Verdict,
     extra_labels: BTreeSet<TaintLabel>,
     schema: Option<serde_json::Value>,
+}
+
+struct ToolCallFinalizeInput<'a> {
+    server_id: &'a str,
+    tool_name: &'a str,
+    request_hash: &'a str,
+    arguments: &'a serde_json::Value,
+    profile: ServerTrustProfile,
+    pin_verified: bool,
+    drift_detected: bool,
+    extra_labels: BTreeSet<TaintLabel>,
+    schema_valid: bool,
+    schema_errors: Vec<String>,
+    reasons: Vec<String>,
+    scan_output: SigilOutput,
+    verdict: Verdict,
 }
 
 fn validate_call_schema(

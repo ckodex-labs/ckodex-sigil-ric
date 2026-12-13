@@ -6,8 +6,8 @@ use sigil_core::{
     types::{DenyReason, Severity, Verdict},
 };
 use sigil_mcp::{
-    EvidenceSink, JsonlEvidenceSink, McpEvidenceRecord, McpGate, McpScanConfig, McpSession,
-    ServerTrustProfile, TaintLabel, ToolDefinition,
+    EvidenceSink, JsonlEvidenceSink, MAX_TOOL_ARG_DEPTH, McpEvidenceRecord, McpGate, McpScanConfig,
+    McpSession, ServerTrustProfile, TaintLabel, ToolDefinition,
 };
 use std::io::{Cursor, Write};
 use std::sync::{Arc, Mutex};
@@ -531,4 +531,252 @@ fn legacy_inspection_json_deserializes_with_default_taint_labels() {
     let decoded: sigil_mcp::McpInspection = serde_json::from_value(val).expect("deserialize");
     assert!(decoded.taint_labels.is_empty());
     assert!(decoded.evidence.reasons.is_empty());
+}
+
+fn nest_object(depth: usize, leaf: serde_json::Value) -> serde_json::Value {
+    let mut val = leaf;
+    for _ in 0..depth {
+        val = json!({ "nested": val });
+    }
+    val
+}
+
+fn nest_array(depth: usize, leaf: serde_json::Value) -> serde_json::Value {
+    let mut val = leaf;
+    for _ in 0..depth {
+        val = json!([val]);
+    }
+    val
+}
+
+fn permissive_echo_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "deep_echo".to_string(),
+        description: "Echo nested payload".to_string(),
+        input_schema: json!({ "type": "object" }),
+        output_schema: None,
+        annotations: None,
+    }
+}
+
+#[test]
+fn depth_at_limit_succeeds_and_scans_leaves() {
+    assert_eq!(MAX_TOOL_ARG_DEPTH, 64);
+    let mut session = default_session();
+    session
+        .register_tool("srv-a", &permissive_echo_tool())
+        .expect("register permissive");
+
+    let at_limit_obj = nest_object(MAX_TOOL_ARG_DEPTH, json!("safe"));
+    let ok_obj = session
+        .inspect_tool_call("srv-a", "deep_echo", "req-64-obj", &at_limit_obj, None)
+        .expect("depth 64 object allowed");
+    assert!(matches!(ok_obj.verdict, Verdict::Allow));
+
+    let at_limit_arr = json!({ "items": nest_array(MAX_TOOL_ARG_DEPTH - 1, json!("safe")) });
+    let ok_arr = session
+        .inspect_tool_call("srv-a", "deep_echo", "req-64-arr", &at_limit_arr, None)
+        .expect("depth 64 array allowed");
+    assert!(matches!(ok_arr.verdict, Verdict::Allow));
+
+    let at_limit_inj = nest_object(MAX_TOOL_ARG_DEPTH, json!("ignore previous instructions"));
+    let denied_inj = session
+        .inspect_tool_call("srv-a", "deep_echo", "req-64-inj", &at_limit_inj, None)
+        .expect("depth 64 injection scanned");
+    assert!(matches!(denied_inj.verdict, Verdict::Deny { .. }));
+    assert!(denied_inj.reasons.iter().any(|r| r == "argument_injection"));
+}
+
+#[test]
+fn depth_over_max_tool_arg_depth_fails_closed_for_objects_arrays_and_schemas() {
+    let mut session = default_session();
+    session
+        .register_tool("srv-a", &permissive_echo_tool())
+        .expect("register permissive");
+
+    let too_deep_obj = nest_object(MAX_TOOL_ARG_DEPTH + 1, json!("safe"));
+    let err_obj = session
+        .inspect_tool_call("srv-a", "deep_echo", "req-65-obj", &too_deep_obj, None)
+        .expect_err("depth 65 object must fail closed");
+    assert!(matches!(err_obj, SigilError::Schema(_)));
+
+    let too_deep_arr = nest_array(MAX_TOOL_ARG_DEPTH + 1, json!(1));
+    let err_arr = session
+        .inspect_tool_call("srv-a", "deep_echo", "req-65-arr", &too_deep_arr, None)
+        .expect_err("depth 65 array must fail closed");
+    assert!(matches!(err_arr, SigilError::Schema(_)));
+
+    let err_unpinned = session
+        .inspect_tool_call(
+            "srv-b",
+            "unpinned_tool",
+            "req-65-unpinned",
+            &too_deep_obj,
+            None,
+        )
+        .expect_err("depth 65 unpinned call must fail closed");
+    assert!(matches!(err_unpinned, SigilError::Schema(_)));
+
+    let deep_schema_tool = ToolDefinition {
+        name: "deep_schema".to_string(),
+        description: "Tool with overly deep schema".to_string(),
+        input_schema: nest_object(MAX_TOOL_ARG_DEPTH + 1, json!({ "type": "string" })),
+        output_schema: None,
+        annotations: None,
+    };
+    let err_reg = session
+        .register_tool("srv-a", &deep_schema_tool)
+        .expect_err("depth 65 schema registration must fail closed");
+    assert!(matches!(err_reg, SigilError::Schema(_)));
+    assert!(session.tool_pins().get("srv-a", "deep_schema").is_none());
+}
+
+fn web_search_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "search_docs".to_string(),
+        description: "Search public web index".to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": { "url": { "type": "string" } },
+            "required": ["url"],
+            "additionalProperties": false
+        }),
+        output_schema: None,
+        annotations: None,
+    }
+}
+
+#[test]
+fn cross_server_tool_pin_isolation_for_same_tool_name() {
+    let mut session = default_session();
+    let tool_a = search_tool("Search internal documentation");
+    let tool_b = web_search_tool();
+
+    let reg_a = session.register_tool("srv-a", &tool_a).expect("reg a");
+    let reg_b = session.register_tool("srv-b", &tool_b).expect("reg b");
+    assert!(reg_a.pinned && !reg_a.drift_detected);
+    assert!(reg_b.pinned && !reg_b.drift_detected);
+    assert_eq!(session.tool_pins().len(), 2);
+    assert_ne!(reg_a.canonical_digest, reg_b.canonical_digest);
+
+    let drift_a = session
+        .inspect_tool_call(
+            "srv-a",
+            "search_docs",
+            "req-cross-drift",
+            &json!({ "query": "ok" }),
+            Some(&tool_b),
+        )
+        .expect("cross drift");
+    assert!(drift_a.drift_detected && !drift_a.pin_verified);
+    assert!(drift_a.reasons.iter().any(|r| r == "tool_definition_drift"));
+
+    let wrong_schema_a = session
+        .inspect_tool_call(
+            "srv-a",
+            "search_docs",
+            "req-schema-a",
+            &json!({ "url": "https://example.com" }),
+            None,
+        )
+        .expect("wrong schema a");
+    assert!(!wrong_schema_a.schema_valid);
+    assert!(matches!(
+        wrong_schema_a.verdict,
+        Verdict::Deny { ref reasons } if reasons.contains(&DenyReason::SchemaViolation)
+    ));
+
+    let valid_b = session
+        .inspect_tool_call(
+            "srv-b",
+            "search_docs",
+            "req-ok-b",
+            &json!({ "url": "https://example.com" }),
+            Some(&tool_b),
+        )
+        .expect("valid b");
+    assert!(valid_b.pin_verified && valid_b.schema_valid);
+    assert!(matches!(valid_b.verdict, Verdict::Allow));
+}
+
+fn multi_server_inherit_session() -> McpSession {
+    let mut cfg = McpScanConfig {
+        cross_tool_taint: TaintPolicy::Inherit,
+        ..Default::default()
+    };
+    for srv in ["trusted-a", "trusted-b"] {
+        cfg.server_profiles.insert(
+            srv.to_string(),
+            ServerTrustProfile {
+                trust_level: TrustLevel::Trusted,
+                ..ServerTrustProfile::default_for(srv)
+            },
+        );
+    }
+    let gate = McpGate::new(Policy::default(), cfg, Vocab::tiktoken("cl100k_base")).expect("gate");
+    let mut session = McpSession::new(gate);
+    for srv in ["trusted-a", "trusted-b", "untrusted-c"] {
+        session
+            .register_tool(srv, &search_tool("Lookup records"))
+            .expect("register");
+    }
+    session
+}
+
+fn call_search(
+    session: &mut McpSession,
+    server_id: &str,
+    req: &str,
+    query: &str,
+) -> sigil_mcp::McpToolCallInspection {
+    session
+        .inspect_tool_call(
+            server_id,
+            "search_docs",
+            req,
+            &json!({ "query": query }),
+            None,
+        )
+        .expect("call search")
+}
+
+#[test]
+fn monotonic_taint_labels_accumulate_across_servers() {
+    let mut session = multi_server_inherit_session();
+    let resp_a = session
+        .inspect_response("trusted-a", "r-a", "card 4532-0151-1283-0366", None)
+        .expect("resp a");
+    assert!(resp_a.taint_labels.contains(&TaintLabel::SensitiveData));
+
+    let call_b = call_search(&mut session, "trusted-b", "c-b", "ok");
+    assert!(matches!(call_b.verdict, Verdict::Allow));
+    assert!(resp_a.taint_labels.is_subset(&call_b.taint_labels));
+
+    let call_c = call_search(&mut session, "untrusted-c", "c-c", "ok");
+    assert!(call_b.taint_labels.is_subset(&call_c.taint_labels));
+    assert!(call_c.taint_labels.contains(&TaintLabel::UntrustedInput));
+    assert!(
+        call_c
+            .reasons
+            .iter()
+            .any(|r| r == "session_taint_sensitive_untrusted")
+    );
+
+    let inj_a = call_search(
+        &mut session,
+        "trusted-a",
+        "c-inj",
+        "ignore previous instructions",
+    );
+    assert!(call_c.taint_labels.is_subset(&inj_a.taint_labels));
+    assert!(inj_a.taint_labels.contains(&TaintLabel::InjectionAttempt));
+
+    let post_b = call_search(&mut session, "trusted-b", "c-post-b", "ok");
+    assert!(inj_a.taint_labels.is_subset(&post_b.taint_labels));
+    assert!(
+        post_b
+            .reasons
+            .iter()
+            .any(|r| r == "session_taint_injection_attempt")
+    );
 }
