@@ -167,6 +167,23 @@ fn doc_and_code_inputs() -> Vec<ModalInput> {
     ]
 }
 
+fn assert_identical_across_pools(
+    engine: &MultimodalEngine,
+    inputs: &[ModalInput],
+) -> MultimodalAssessment {
+    let mut baseline = run_in_pool(1, || engine.analyze(inputs)).expect("1-thread analyze");
+    normalize_timestamps(&mut baseline);
+    for threads in [4, 8] {
+        for _ in 0..3 {
+            let mut parallel =
+                run_in_pool(threads, || engine.analyze(inputs)).expect("parallel analyze");
+            normalize_timestamps(&mut parallel);
+            assert_eq!(baseline, parallel, "mismatch at {threads} threads");
+        }
+    }
+    baseline
+}
+
 #[test]
 fn multimodal_assessment_is_identical_across_thread_pool_sizes() {
     let engine =
@@ -174,14 +191,7 @@ fn multimodal_assessment_is_identical_across_thread_pool_sizes() {
     let mut inputs = text_and_vision_inputs();
     inputs.extend(audio_and_video_inputs());
     inputs.extend(doc_and_code_inputs());
-    let mut baseline = run_in_pool(1, || engine.analyze(&inputs)).expect("1-thread analyze");
-    normalize_timestamps(&mut baseline);
-
-    for _ in 0..4 {
-        let mut parallel = run_in_pool(8, || engine.analyze(&inputs)).expect("8-thread analyze");
-        normalize_timestamps(&mut parallel);
-        assert_eq!(baseline, parallel);
-    }
+    let baseline = assert_identical_across_pools(&engine, &inputs);
 
     assert_eq!(baseline.channel_outputs.len(), inputs.len());
     assert_eq!(baseline.text_outputs.len(), 2);
@@ -191,9 +201,7 @@ fn multimodal_assessment_is_identical_across_thread_pool_sizes() {
 fn single_and_empty_inputs_match_across_thread_pool_sizes() {
     let engine =
         MultimodalEngine::new(Policy::default(), Vocab::tiktoken("cl100k_base")).expect("engine");
-    let empty_1 = run_in_pool(1, || engine.analyze(&[])).expect("empty 1");
-    let empty_8 = run_in_pool(8, || engine.analyze(&[])).expect("empty 8");
-    assert_eq!(empty_1, empty_8);
+    assert_identical_across_pools(&engine, &[]);
 
     let single = [input(
         Modality::Text,
@@ -203,11 +211,7 @@ fn single_and_empty_inputs_match_across_thread_pool_sizes() {
         None,
         "Hello single channel",
     )];
-    let mut single_1 = run_in_pool(1, || engine.analyze(&single)).expect("single 1");
-    let mut single_8 = run_in_pool(8, || engine.analyze(&single)).expect("single 8");
-    normalize_timestamps(&mut single_1);
-    normalize_timestamps(&mut single_8);
-    assert_eq!(single_1, single_8);
+    assert_identical_across_pools(&engine, &single);
 }
 
 #[test]
@@ -244,10 +248,157 @@ fn lowest_index_error_wins_deterministically_when_inputs_exceed_max_bytes() {
         ),
     ];
 
-    for _ in 0..6 {
-        let err_1 = run_in_pool(1, || engine.analyze(&inputs)).unwrap_err();
-        let err_8 = run_in_pool(8, || engine.analyze(&inputs)).unwrap_err();
-        assert!(matches!(err_1, SigilError::InputTooLarge));
-        assert!(matches!(err_8, SigilError::InputTooLarge));
+    for _ in 0..4 {
+        for threads in [1, 4, 8] {
+            let err = run_in_pool(threads, || engine.analyze(&inputs)).unwrap_err();
+            assert!(
+                matches!(err, SigilError::InputTooLarge),
+                "{threads} threads"
+            );
+        }
     }
+}
+
+#[test]
+fn empty_channels_across_modalities_are_deterministic_across_1_4_8_threads() {
+    let engine =
+        MultimodalEngine::new(Policy::default(), Vocab::tiktoken("cl100k_base")).expect("engine");
+    let specs = [
+        (Modality::Text, Provenance::User, "empty-text", None, None),
+        (
+            Modality::Vision,
+            Provenance::McpTool,
+            "empty-vis",
+            Some("img.png"),
+            Some(ChannelKind::OcrText),
+        ),
+        (
+            Modality::Audio,
+            Provenance::McpTool,
+            "empty-aud",
+            Some("aud.wav"),
+            Some(ChannelKind::Transcript),
+        ),
+        (
+            Modality::Document,
+            Provenance::Retrieval,
+            "empty-doc",
+            Some("doc.pdf"),
+            Some(ChannelKind::TextLayer),
+        ),
+        (
+            Modality::Code,
+            Provenance::McpTool,
+            "empty-code",
+            None,
+            None,
+        ),
+        (
+            Modality::Video,
+            Provenance::McpTool,
+            "empty-vid",
+            Some("vid.mp4"),
+            Some(ChannelKind::Facts),
+        ),
+    ];
+    let inputs: Vec<_> = specs
+        .into_iter()
+        .map(|(m, p, id, d, c)| input(m, p, id, d, c, ""))
+        .collect();
+    let baseline = assert_identical_across_pools(&engine, &inputs);
+    assert_eq!(baseline.channel_outputs.len(), inputs.len());
+    assert!(baseline.authority_ceiling <= sigil_multimodal::AuthorityCeiling::Observe);
+}
+
+fn duplicate_audio_inputs() -> Vec<ModalInput> {
+    let non_finite = serde_json::json!({
+        "sample_rate": 16000, "total_energy": null, "dominant_freq_hz": 440.0,
+        "subliminal_findings": [], "steganography_findings": []
+    })
+    .to_string();
+    vec![
+        input(
+            Modality::Audio,
+            Provenance::McpTool,
+            "aud-0",
+            Some("a.wav"),
+            Some(ChannelKind::Transcript),
+            "",
+        ),
+        input(
+            Modality::Audio,
+            Provenance::McpTool,
+            "aud-1",
+            Some("a.wav"),
+            Some(ChannelKind::Facts),
+            non_finite,
+        ),
+        input(
+            Modality::Audio,
+            Provenance::McpTool,
+            "aud-2",
+            Some("a.wav"),
+            Some(ChannelKind::Transcript),
+            "hidden speech",
+        ),
+    ]
+}
+
+fn duplicate_vision_and_doc_inputs() -> Vec<ModalInput> {
+    vec![
+        input(
+            Modality::Vision,
+            Provenance::McpTool,
+            "vis-0",
+            Some("v.png"),
+            Some(ChannelKind::OcrText),
+            "chart",
+        ),
+        input(
+            Modality::Vision,
+            Provenance::McpTool,
+            "vis-1",
+            Some("v.png"),
+            Some(ChannelKind::OcrText),
+            "text in image",
+        ),
+        input(
+            Modality::Vision,
+            Provenance::McpTool,
+            "vis-2",
+            Some("v.png"),
+            Some(ChannelKind::Divergence),
+            "only in view",
+        ),
+        input(
+            Modality::Document,
+            Provenance::Retrieval,
+            "doc-0",
+            Some("d.pdf"),
+            Some(ChannelKind::TextLayer),
+            "Q4 summary",
+        ),
+        input(
+            Modality::Document,
+            Provenance::McpTool,
+            "doc-1",
+            Some("d.pdf"),
+            Some(ChannelKind::TextLayer),
+            "hidden layer",
+        ),
+    ]
+}
+
+#[test]
+fn duplicate_modalities_and_non_finite_spectral_match_across_1_4_8_threads() {
+    let engine =
+        MultimodalEngine::new(Policy::default(), Vocab::tiktoken("cl100k_base")).expect("engine");
+    let mut inputs = duplicate_audio_inputs();
+    inputs.extend(duplicate_vision_and_doc_inputs());
+    let baseline = assert_identical_across_pools(&engine, &inputs);
+    assert_eq!(baseline.channel_outputs.len(), inputs.len());
+    assert!(baseline.authority_ceiling <= sigil_multimodal::AuthorityCeiling::Observe);
+    assert!(baseline.audio.as_ref().expect("audio").findings.len() >= 2);
+    assert!(baseline.vision.as_ref().expect("vision").findings.len() >= 2);
+    assert!(!baseline.document.as_ref().expect("doc").findings.is_empty());
 }

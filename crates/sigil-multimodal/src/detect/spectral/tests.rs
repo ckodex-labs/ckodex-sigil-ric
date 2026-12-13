@@ -231,3 +231,69 @@ fn real_benign_speech_yields_no_spectral_finding() {
         assert!(kinds(report.clone()).is_empty(), "{name}");
     }
 }
+
+#[test]
+fn non_finite_or_negative_report_fields_fail_closed() {
+    let cases = [
+        json!({ "total_energy": null, "dominant_freq_hz": 440.0,
+                "subliminal_findings": [], "steganography_findings": [] }),
+        json!({ "total_energy": 100.0, "dominant_freq_hz": null,
+                "subliminal_findings": [], "steganography_findings": [] }),
+        json!({ "total_energy": "NaN", "subliminal_findings": [], "steganography_findings": [] }),
+        json!({ "total_energy": -1.0, "subliminal_findings": [], "steganography_findings": [] }),
+        json!({ "subliminal_findings": null }),
+    ];
+    for report in cases {
+        assert!(
+            !kinds(report.clone()).is_empty(),
+            "corrupted report must fail closed: {report}"
+        );
+    }
+}
+
+#[test]
+fn non_finite_or_negative_band_and_subband_fields_fail_closed() {
+    assert!(
+        kinds(json!({ "subliminal_findings": [{
+            "label": "sub_audible", "fraction_of_total": "NaN" }] }))
+        .contains(&MultimodalFindingKind::SubliminalAudio)
+    );
+    assert!(
+        kinds(json!({ "subliminal_findings": [{
+            "label": "sub_audible", "fraction_of_total": 0.01, "energy": null }] }))
+        .contains(&MultimodalFindingKind::SubliminalAudio)
+    );
+    assert!(
+        kinds(json!({ "steganography_findings": [{
+            "label": "high_frequency_anomaly", "fraction_of_total": 0.01, "flatness": null }] }))
+        .contains(&MultimodalFindingKind::AudioSteganography)
+    );
+    assert!(
+        kinds(json!({ "steganography_findings": [{
+            "label": "high_frequency_anomaly", "fraction_of_total": 0.01, "flatness": 0.99,
+            "subbands": [{ "energy_fraction": 0.01, "flatness": null }] }] }))
+        .contains(&MultimodalFindingKind::AudioSteganography)
+    );
+    assert!(kinds(with_band(-0.2, 0.1)).contains(&MultimodalFindingKind::InaudibleBandEnergy));
+    assert!(
+        kinds(json!({ "inaudible_band": {
+            "low_hz": 20000.0, "high_hz": 48000.0, "energy_fraction": 0.01,
+            "peak_hz": null, "flatness": 0.99 } }))
+        .contains(&MultimodalFindingKind::InaudibleBandEnergy)
+    );
+    assert!(
+        kinds(sliced(&[(0.2, 0.1), (-0.5, 0.1)]))
+            .contains(&MultimodalFindingKind::InaudibleBandEnergy)
+    );
+    assert!(
+        kinds(json!({ "alias_predictions": [{ "target_rate_hz": 16000,
+            "hidden_folding_fraction": "Infinity", "hidden_flatness": 0.99 }] }))
+        .contains(&MultimodalFindingKind::ResamplerAliasing)
+    );
+    assert!(
+        kinds(json!({ "alias_predictions": [{ "target_rate_hz": 16000,
+            "hidden_folding_fraction": 0.01, "hidden_flatness": 0.99,
+            "hidden_subbands": [{ "energy_fraction": 0.01, "flatness": null }] }] }))
+        .contains(&MultimodalFindingKind::ResamplerAliasing)
+    );
+}

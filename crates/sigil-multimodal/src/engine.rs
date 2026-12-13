@@ -229,7 +229,7 @@ impl Accumulator {
                 .unwrap_or_else(|| format!("{:?}[{}]", input.modality, idx)),
             provenance: input.provenance,
             trust: input_trust(input),
-            derived: input.derived_from.is_some(),
+            derived: is_derived(input),
             instruction_signal: prepared.instruction_signal,
         });
         self.modality_severities.push(prepared.effective_severity);

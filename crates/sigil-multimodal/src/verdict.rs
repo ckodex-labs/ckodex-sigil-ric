@@ -49,11 +49,15 @@ pub(crate) fn retrieval_cap(input: &ModalInput, admitted: &str) -> Option<Author
     })
 }
 
+/// True when `input` was derived from another artifact or perception channel.
+pub(crate) fn is_derived(input: &ModalInput) -> bool {
+    input.derived_from.is_some() || input.channel.is_some()
+}
+
 /// The trust a fused input carries: never above a retrieved chunk's source,
 /// and derived non-retrieval channels clamp to `Untrusted` (RIC-R-7).
 pub(crate) fn input_trust(input: &ModalInput) -> sigil_core::TrustLevel {
-    if input.derived_from.is_some() && input.provenance != sigil_core::types::Provenance::Retrieval
-    {
+    if is_derived(input) && input.provenance != sigil_core::types::Provenance::Retrieval {
         return sigil_core::TrustLevel::Untrusted;
     }
     let trust = input.provenance.default_trust();

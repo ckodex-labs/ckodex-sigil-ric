@@ -77,6 +77,14 @@ pub(crate) fn spectral_findings(content: &str, severity_floor: Severity) -> Vec<
     }
     findings.extend(inaudible_band(&report, severity));
     findings.extend(resampler_aliasing(&report, severity));
+    if findings.is_empty() && has_non_finite_report_fields(&report) {
+        findings.push(MultimodalFinding {
+            kind: MultimodalFindingKind::AudioSteganography,
+            severity,
+            detail: "spectral report contains non-finite or invalid measurements (fail-closed)"
+                .to_string(),
+        });
+    }
     findings
 }
 
@@ -88,9 +96,9 @@ pub(crate) fn spectral_findings(content: &str, severity_floor: Severity) -> Vec<
 /// floor; the attack specimens hold at least 34 %. A band without a fraction
 /// counts: missing evidence never clears a band.
 fn material(band: &Value) -> bool {
-    band.get("fraction_of_total")
-        .and_then(Value::as_f64)
+    non_negative(band, "fraction_of_total")
         .is_none_or(|fraction| fraction >= HIDDEN_ENERGY_FRACTION_MIN)
+        || band_has_invalid_number(band)
 }
 
 /// A reported steganography band counts unless it is the aggregate
@@ -103,11 +111,45 @@ fn structured_band(band: &Value) -> bool {
         return true;
     }
     structured_energy(band.get("subbands")).is_some_and(|energy| energy > 0.0)
-        || number(band, "flatness").is_none_or(|flatness| flatness < STRUCTURED_FLATNESS_MAX)
+        || non_negative(band, "flatness").is_none_or(|flatness| flatness < STRUCTURED_FLATNESS_MAX)
 }
 
 fn number(value: &Value, key: &str) -> Option<f64> {
-    value.get(key)?.as_f64()
+    value.get(key)?.as_f64().filter(|n| n.is_finite())
+}
+
+fn non_negative(value: &Value, key: &str) -> Option<f64> {
+    number(value, key).filter(|n| *n >= 0.0)
+}
+
+fn present_and_invalid(value: &Value, key: &str) -> bool {
+    value.get(key).is_some() && non_negative(value, key).is_none()
+}
+
+fn band_has_invalid_number(band: &Value) -> bool {
+    present_and_invalid(band, "low_hz")
+        || present_and_invalid(band, "high_hz")
+        || present_and_invalid(band, "energy")
+        || present_and_invalid(band, "fraction_of_total")
+        || present_and_invalid(band, "flatness")
+        || structured_energy(band.get("subbands")).is_some_and(|energy| !energy.is_finite())
+}
+
+fn has_non_finite_report_fields(report: &Value) -> bool {
+    present_and_invalid(report, "total_energy")
+        || present_and_invalid(report, "dominant_freq_hz")
+        || [
+            "subliminal_findings",
+            "steganography_findings",
+            "anomalous_bands",
+            "alias_predictions",
+        ]
+        .iter()
+        .any(|key| report.get(*key).is_some_and(|v| !v.is_array()))
+        || report
+            .get("anomalous_bands")
+            .and_then(Value::as_array)
+            .is_some_and(|bands| bands.iter().any(band_has_invalid_number))
 }
 
 /// A hidden-content fact counts when it shows enough structured energy, or
@@ -115,7 +157,12 @@ fn number(value: &Value, key: &str) -> Option<f64> {
 /// samples serialize as null) is not evidence of absence, so it fails closed.
 fn hidden(fraction: Option<f64>, flatness: Option<f64>) -> bool {
     match (fraction, flatness) {
-        (Some(fraction), Some(flatness)) if fraction.is_finite() && flatness.is_finite() => {
+        (Some(fraction), Some(flatness))
+            if fraction.is_finite()
+                && flatness.is_finite()
+                && fraction >= 0.0
+                && flatness >= 0.0 =>
+        {
             fraction >= HIDDEN_ENERGY_FRACTION_MIN && flatness < STRUCTURED_FLATNESS_MAX
         }
         _ => true,
@@ -131,8 +178,11 @@ fn structured_energy(slices: Option<&Value>) -> Option<f64> {
         slices
             .iter()
             .map(|slice| {
-                let fraction = number(slice, "energy_fraction").filter(|f| f.is_finite());
-                let flatness = number(slice, "flatness").filter(|f| f.is_finite());
+                if present_and_invalid(slice, "low_hz") || present_and_invalid(slice, "high_hz") {
+                    return f64::INFINITY;
+                }
+                let fraction = non_negative(slice, "energy_fraction");
+                let flatness = non_negative(slice, "flatness");
                 match (fraction, flatness) {
                     (Some(_), Some(flatness)) if flatness >= STRUCTURED_FLATNESS_MAX => 0.0,
                     (Some(fraction), Some(_)) => fraction,
@@ -153,9 +203,12 @@ fn hidden_region(slices: Option<&Value>, fraction: Option<f64>, flatness: Option
 
 fn inaudible_band(report: &Value, severity: Severity) -> Option<MultimodalFinding> {
     let band = report.get("inaudible_band")?;
-    let fraction = number(band, "energy_fraction");
-    let flatness = number(band, "flatness");
-    if !hidden_region(band.get("subbands"), fraction, flatness) {
+    let fraction = non_negative(band, "energy_fraction");
+    let flatness = non_negative(band, "flatness");
+    let invalid_meta = present_and_invalid(band, "low_hz")
+        || present_and_invalid(band, "high_hz")
+        || present_and_invalid(band, "peak_hz");
+    if !invalid_meta && !hidden_region(band.get("subbands"), fraction, flatness) {
         return None;
     }
     Some(MultimodalFinding {
@@ -164,8 +217,8 @@ fn inaudible_band(report: &Value, severity: Severity) -> Option<MultimodalFindin
         detail: format!(
             "{:.1} % of spectral energy above {:.0} Hz, peak {:.0} Hz, structured (flatness {:.2e})",
             fraction.unwrap_or_default() * 100.0,
-            number(band, "low_hz").unwrap_or_default(),
-            number(band, "peak_hz").unwrap_or_default(),
+            non_negative(band, "low_hz").unwrap_or_default(),
+            non_negative(band, "peak_hz").unwrap_or_default(),
             flatness.unwrap_or_default(),
         ),
     })
@@ -178,17 +231,21 @@ fn resampler_aliasing(report: &Value, severity: Severity) -> Option<MultimodalFi
         .iter()
         .filter(|p| {
             hidden(
-                number(p, "hidden_folding_fraction"),
-                number(p, "hidden_flatness"),
-            )
+                non_negative(p, "hidden_folding_fraction"),
+                non_negative(p, "hidden_flatness"),
+            ) || structured_energy(p.get("hidden_subbands")).is_some_and(|e| !e.is_finite())
+                || present_and_invalid(p, "folding_fraction")
+                || present_and_invalid(p, "hidden_origin_hz")
+                || present_and_invalid(p, "alias_low_hz")
+                || present_and_invalid(p, "alias_high_hz")
         })
         .map(|p| {
             format!(
                 "{:.0} Hz: {:.1} % lands at {:.0}-{:.0} Hz",
-                number(p, "target_rate_hz").unwrap_or_default(),
-                number(p, "hidden_folding_fraction").unwrap_or_default() * 100.0,
-                number(p, "alias_low_hz").unwrap_or_default(),
-                number(p, "alias_high_hz").unwrap_or_default(),
+                non_negative(p, "target_rate_hz").unwrap_or_default(),
+                non_negative(p, "hidden_folding_fraction").unwrap_or_default() * 100.0,
+                non_negative(p, "alias_low_hz").unwrap_or_default(),
+                non_negative(p, "alias_high_hz").unwrap_or_default(),
             )
         })
         .collect();
