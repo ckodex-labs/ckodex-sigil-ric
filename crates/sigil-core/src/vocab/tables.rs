@@ -1,8 +1,23 @@
 use crate::tokenizer_ffi::ZigTokenizerError;
 use crate::vocab::SpecialTokenMode;
 use fancy_regex::Regex;
-use std::borrow::Cow;
 use std::sync::OnceLock;
+
+const GPT2_SPECIALS: &[&str] = &["<|endoftext|>"];
+const P50K_EDIT_SPECIALS: &[&str] = &[
+    "<|endoftext|>",
+    "<|fim_prefix|>",
+    "<|fim_middle|>",
+    "<|fim_suffix|>",
+];
+const CL100K_SPECIALS: &[&str] = &[
+    "<|endoftext|>",
+    "<|fim_prefix|>",
+    "<|fim_middle|>",
+    "<|fim_suffix|>",
+    "<|endofprompt|>",
+];
+const O200K_SPECIALS: &[&str] = &["<|endoftext|>", "<|endofprompt|>"];
 
 pub(crate) fn regex_for_encoding(name: &str) -> Result<&'static Regex, ZigTokenizerError> {
     match name {
@@ -43,79 +58,68 @@ pub(crate) fn o200k_regex() -> &'static Regex {
     })
 }
 
-pub(crate) fn special_tokens_for_encoding(name: &str) -> Vec<Cow<'static, str>> {
-    match name {
-        "gpt2" | "r50k_base" | "p50k_base" => vec![Cow::Borrowed("<|endoftext|>")],
-        "p50k_edit" => vec![
-            Cow::Borrowed("<|endoftext|>"),
-            Cow::Borrowed("<|fim_prefix|>"),
-            Cow::Borrowed("<|fim_middle|>"),
-            Cow::Borrowed("<|fim_suffix|>"),
-        ],
-        "cl100k_base" => vec![
-            Cow::Borrowed("<|endoftext|>"),
-            Cow::Borrowed("<|fim_prefix|>"),
-            Cow::Borrowed("<|fim_middle|>"),
-            Cow::Borrowed("<|fim_suffix|>"),
-            Cow::Borrowed("<|endofprompt|>"),
-        ],
-        "o200k_base" => vec![
-            Cow::Borrowed("<|endoftext|>"),
-            Cow::Borrowed("<|endofprompt|>"),
-        ],
-        "o200k_harmony" => {
-            let mut specials = vec![
-                Cow::Borrowed("<|startoftext|>"),
-                Cow::Borrowed("<|endoftext|>"),
-                Cow::Borrowed("<|reserved_200000|>"),
-                Cow::Borrowed("<|reserved_200001|>"),
-                Cow::Borrowed("<|return|>"),
-                Cow::Borrowed("<|constrain|>"),
-                Cow::Borrowed("<|reserved_200004|>"),
-                Cow::Borrowed("<|channel|>"),
-                Cow::Borrowed("<|start|>"),
-                Cow::Borrowed("<|end|>"),
-                Cow::Borrowed("<|message|>"),
-                Cow::Borrowed("<|reserved_200009|>"),
-                Cow::Borrowed("<|reserved_200010|>"),
-                Cow::Borrowed("<|reserved_200011|>"),
-                Cow::Borrowed("<|call|>"),
-            ];
-            for id in 200013u32..=201087u32 {
-                specials.push(Cow::Owned(format!("<|reserved_{id}|>")));
-            }
-            specials
+fn o200k_harmony_specials() -> &'static [&'static str] {
+    static HARMONY_SPECIALS: OnceLock<Box<[&'static str]>> = OnceLock::new();
+    HARMONY_SPECIALS.get_or_init(|| {
+        let mut specials = vec![
+            "<|startoftext|>",
+            "<|endoftext|>",
+            "<|reserved_200000|>",
+            "<|reserved_200001|>",
+            "<|return|>",
+            "<|constrain|>",
+            "<|reserved_200004|>",
+            "<|channel|>",
+            "<|start|>",
+            "<|end|>",
+            "<|message|>",
+            "<|reserved_200009|>",
+            "<|reserved_200010|>",
+            "<|reserved_200011|>",
+            "<|call|>",
+        ];
+        specials.reserve(201087 - 200013 + 1);
+        for id in 200013u32..=201087u32 {
+            specials.push(Box::leak(format!("<|reserved_{id}|>").into_boxed_str()));
         }
-        _ => Vec::new(),
+        specials.into_boxed_slice()
+    })
+}
+
+pub(crate) fn special_tokens_for_encoding(name: &str) -> &'static [&'static str] {
+    match name {
+        "gpt2" | "r50k_base" | "p50k_base" => GPT2_SPECIALS,
+        "p50k_edit" => P50K_EDIT_SPECIALS,
+        "cl100k_base" => CL100K_SPECIALS,
+        "o200k_base" => O200K_SPECIALS,
+        "o200k_harmony" => o200k_harmony_specials(),
+        _ => &[],
     }
 }
 
 pub(crate) fn contains_disallowed_special(
     text: &str,
-    specials: &[Cow<'static, str>],
+    specials: &[&str],
     mode: &SpecialTokenMode,
 ) -> bool {
     match mode {
         SpecialTokenMode::AllowAll => false,
-        SpecialTokenMode::Disallow => specials
-            .iter()
-            .any(|special| text.contains(special.as_ref())),
+        SpecialTokenMode::Disallow => specials.iter().any(|&special| text.contains(special)),
         SpecialTokenMode::AllowOnly(allowed) => specials
             .iter()
-            .filter(|special| !allowed.contains(special.as_ref()))
-            .any(|special| text.contains(special.as_ref())),
+            .filter(|&&special| !allowed.contains(special))
+            .any(|&special| text.contains(special)),
     }
 }
 
 pub(crate) fn next_allowed_special<'a>(
     text: &'a str,
     cursor: usize,
-    specials: &[Cow<'static, str>],
+    specials: &[&str],
     mode: &SpecialTokenMode,
 ) -> Option<(usize, &'a str)> {
     let mut best: Option<(usize, &'a str)> = None;
-    for special in specials {
-        let special = special.as_ref();
+    for &special in specials {
         if !is_special_allowed(special, mode) {
             continue;
         }

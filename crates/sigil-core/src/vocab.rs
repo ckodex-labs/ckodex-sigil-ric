@@ -1,14 +1,19 @@
 mod encode;
+#[cfg(test)]
+mod encode_tests;
 mod tables;
 
+use crate::tokenizer_ffi::ZigTokenizer;
 use crate::types::{ByteRange, Provenance, TrustLevel};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug)]
 pub struct Vocab {
     pub name: String,
     pub unknown_token_id: u32,
+    pub(crate) cached_tokenizer: Arc<OnceLock<(String, Arc<ZigTokenizer>)>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

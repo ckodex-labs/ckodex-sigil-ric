@@ -49,3 +49,15 @@ thiserror = "2"
 toml = "0.8"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package.sigil-perception]
+opt-level = 2
+
+[profile.dev.package.realfft]
+opt-level = 2
+
+[profile.dev.package.rustfft]
+opt-level = 2
