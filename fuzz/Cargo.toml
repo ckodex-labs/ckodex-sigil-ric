@@ -1,0 +1,62 @@
+[package]
+name = "sigil-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# Empty workspace table keeps this fuzz crate isolated from the root workspace.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+sigil-core = { path = "../crates/sigil-core" }
+sigil-multimodal = { path = "../crates/sigil-multimodal" }
+sigil-perception = { path = "../crates/sigil-perception" }
+sigil-session = { path = "../crates/sigil-session" }
+sigil-vt = { path = "../crates/sigil-vt" }
+
+[[bin]]
+name = "fuzz_core_scan"
+path = "fuzz_targets/fuzz_core_scan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_pdf_document"
+path = "fuzz_targets/fuzz_pdf_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_image_audio"
+path = "fuzz_targets/fuzz_image_audio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_vt_scanner"
+path = "fuzz_targets/fuzz_vt_scanner.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_session_jcs_verify"
+path = "fuzz_targets/fuzz_session_jcs_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_delegation_jcs"
+path = "fuzz_targets/fuzz_delegation_jcs.rs"
+test = false
+doc = false
+bench = false
