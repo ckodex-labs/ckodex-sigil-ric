@@ -49,7 +49,7 @@ pub async fn contracts(client: &Query) -> Result<()> {
 
 /// cargo test --workspace
 pub async fn test(client: &Query) -> Result<()> {
-    with_ref_assets(rust(client, MSRV))
+    with_ref_assets(client, rust(client, MSRV))
         .with_exec(sh("cargo test --workspace"))
         .sync()
         .await?;
@@ -67,7 +67,7 @@ pub async fn clippy(client: &Query) -> Result<()> {
 
 /// Coverage gate: llvm-cov ≥80% lines, export lcov.info to ./ci-out/.
 pub async fn coverage(client: &Query) -> Result<()> {
-    let ctr = with_ref_assets(rust(client, MSRV))
+    let ctr = with_ref_assets(client, rust(client, MSRV))
         .with_exec(sh(LLVM_COV_INSTALL))
         .with_exec(sh("mkdir -p /out && cargo llvm-cov --workspace --lcov \
              --output-path /out/lcov.info --fail-under-lines 80"));
@@ -141,12 +141,12 @@ pub async fn bindings(client: &Query) -> Result<()> {
     Ok(())
 }
 
-/// Nightly benchmark trend: all three presets + telemetry + burn-in +
+/// Nightly benchmark trend: all four presets + telemetry + burn-in +
 /// staged-rollout renders. Unlike `reports` this lane collects signal —
 /// no `--fail-on-not-ready`. Exports everything to ./ci-out/nightly/.
 pub async fn bench_nightly(client: &Query) -> Result<()> {
     let mut ctr = rust(client, MSRV).with_exec(sh("mkdir -p /out"));
-    for preset in ["small", "medium", "stress"] {
+    for preset in ["small", "medium", "stress", "throughput"] {
         ctr = ctr.with_exec(sh(&format!(
             "cargo run -p sigil-cli --release -- bench --preset {preset} \
              --format json --baseline-dir bench/baselines \

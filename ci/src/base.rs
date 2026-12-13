@@ -74,10 +74,14 @@ pub fn rust(client: &Query, version: &str) -> Container {
 /// `rust()` plus the Qwen2-VL reference files the interpreter tests need.
 /// SIGIL does not redistribute them; the script fetches them from their
 /// Hugging Face repository at the pinned revision and checks each SHA-384,
-/// and skips any file already present with its pinned digest (a local run
-/// reuses the host's `.ref-models`).
-pub fn with_ref_assets(ctr: Container) -> Container {
-    ctr.with_exec(sh(
+/// and skips any file already present with its pinned digest (cached across
+/// runs in the `sigil-ref-models-v1` volume).
+pub fn with_ref_assets(client: &Query, ctr: Container) -> Container {
+    ctr.with_mounted_cache(
+        "/src/.ref-models",
+        client.cache_volume("sigil-ref-models-v1"),
+    )
+    .with_exec(sh(
         "scripts/reference/fetch_qwen2vl_assets.sh .ref-models/qwen2-vl-2b",
     ))
 }

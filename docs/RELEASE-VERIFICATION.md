@@ -1,10 +1,27 @@
 # Verifying a SIGIL release
 
-Every release from v0.4.0 on is built by `.github/workflows/release.yml` from
-the tagged commit, inside the Dagger pipeline (`ci/src/stages.rs`, stages
-`release` and `sbom`), and signed keylessly: the Sigstore certificates are
-issued to that workflow's GitHub OIDC identity, so there is no long-lived
-signing key. Each release carries:
+Every release from v0.4.0 on is triggered by `.github/workflows/release.yml`
+from the tagged commit and built inside the Dagger pipeline
+(`ci/src/stages.rs`, stages `release` and `sbom`). Signing is keyless:
+Sigstore certificates are issued to the GitHub OIDC identity of the signing
+workflow, so there is no long-lived signing key.
+
+From v0.5.0 on, builds, SBOM generation, SLSA L3 build provenance, and keyless
+signing run inside the isolated reusable workflow
+`.github/workflows/release-build-reusable.yml`:
+
+- `release.yml` (`verify` → `build-and-attest` → `publish`) separates release
+  publishing (`publish`, which holds only `contents: write`) from the build
+  and attestation boundary (`build-and-attest`, which holds `contents: read`,
+  `id-token: write`, and `attestations: write`, and never receives `contents: write`).
+- `release-build-reusable.yml` (`on: workflow_call`, `permissions: {}`) runs
+  `build` (`x86_64` and `aarch64`, `contents: read`), `sbom` (`contents: read`),
+  and `attest` (`contents: read`, `id-token: write`, `attestations: write`),
+  verifies `SHA384SUMS`, computes `SHA256SUMS`, emits SLSA build provenance and
+  CycloneDX SBOM attestations, signs every artifact with `cosign sign-blob`,
+  and hands the signed bundle (`dist-signed`) back to `publish`.
+
+Each release carries:
 
 | File | What it is |
 |---|---|
@@ -22,24 +39,32 @@ archive (`gh attestation`).
 
 ## 2. Signature (cosign 2.x or 3.x)
 
-    v=v0.4.0
+For releases built through the isolated reusable workflow (`v0.5.0` and later),
+the OIDC `job_workflow_ref` identity belongs to `.github/workflows/release-build-reusable.yml`:
+
+    v=v0.5.0
     f=sigil-${v#v}-x86_64-unknown-linux-gnu.tar.gz
     cosign verify-blob "$f" --bundle "$f.sigstore.json" \
-      --certificate-identity "https://github.com/ckodex-labs/ckodex-sigil-ric/.github/workflows/release.yml@refs/tags/$v" \
+      --certificate-identity "https://github.com/ckodex-labs/ckodex-sigil-ric/.github/workflows/release-build-reusable.yml@refs/tags/$v" \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
-The identity pins both the workflow file and the tag: a signature made by
-any other workflow, branch or repository does not verify. Check
-`SHA384SUMS.sigstore.json` the same way to trust the checksum file.
+(For `v0.4.x` releases signed before the reusable workflow split, substitute
+`.github/workflows/release.yml@refs/tags/$v`.)
+
+The identity pins both the reusable build-and-attest workflow file and the tag:
+a signature made by any other workflow, branch or repository does not verify.
+Check `SHA384SUMS.sigstore.json` the same way to trust the checksum file.
 
 ## 3. Build provenance and SBOM attestation (GitHub CLI)
 
-    gh attestation verify "$f" --repo ckodex-labs/ckodex-sigil-ric
     gh attestation verify "$f" --repo ckodex-labs/ckodex-sigil-ric \
+      --signer-workflow ckodex-labs/ckodex-sigil-ric/.github/workflows/release-build-reusable.yml
+    gh attestation verify "$f" --repo ckodex-labs/ckodex-sigil-ric \
+      --signer-workflow ckodex-labs/ckodex-sigil-ric/.github/workflows/release-build-reusable.yml \
       --predicate-type https://cyclonedx.org/bom
 
-The provenance names the workflow run, the commit and the runner that built
-the archive.
+The provenance names the isolated reusable workflow, the triggering workflow
+run, the commit and the runner that built the archive.
 
 ## 4. Rebuild it yourself
 
