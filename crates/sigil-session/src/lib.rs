@@ -37,10 +37,13 @@ pub use receipt::{
 };
 pub use sigil_core::attestation::{DsseEnvelope, DsseSignature};
 pub use sign::{issue_session_receipt, signing_message};
+#[cfg(feature = "aws-lc-p384")]
+pub use trust::spki_key_id_for_aws_lc_signer;
 pub use trust::{
     FileHighWaterMarkStore, Freshness, HighWaterMarkStore, KeyValidity, RevocationStatus,
     RootTrustKey, SignedTrustSnapshot, SnapshotSignature, TRUST_SNAPSHOT_PAYLOAD_TYPE, TrustError,
-    TrustRootPolicy, TrustSnapshot, TrustedKey, spki_key_id, spki_key_id_for_signer,
+    TrustRootPolicy, TrustSnapshot, TrustedKey, spki_key_id, spki_key_id_for_public_key_pem,
+    spki_key_id_for_signer,
 };
 pub use validate::{
     MAX_EVIDENCE_CLAIMS, MAX_ID_LEN, MAX_IDENTITY_LEN, SessionReceiptError, validate_body,

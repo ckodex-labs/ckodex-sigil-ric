@@ -4,13 +4,26 @@
 //! (which is plain serializable data). Deployments attach a signer to the
 //! engine explicitly; the reference adapter is **ECDSA P-384** (NIST
 //! P-384 / secp384r1) with SHA-384 and deterministic nonces per RFC 6979 —
-//! no RNG dependency, deterministic signatures. Sigstore keyless and HSM
-//! signers are future adapters of the same port.
+//! no RNG dependency, deterministic signatures. Sigstore keyless, HSM, and
+//! opt-in constant-time `aws-lc-rs` signers implement the same port.
 //!
 //! The signed message is the canonical receipt content — raw digest,
 //! canonical digest, normalization profile, tokenizer identity, and token
 //! count — so any tampering with the admitted-representation binding is
 //! detectable (docs/RIC-CONTRACT.md RIC-R-1..R-4).
+
+#[cfg(feature = "aws-lc-p384")]
+mod aws_lc;
+mod pkcs8_enc;
+#[cfg(test)]
+mod tests;
+
+#[cfg(feature = "aws-lc-p384")]
+pub use aws_lc::{
+    AwsLcP384Signer, verify_receipt_signature_aws_lc,
+    verify_receipt_signature_aws_lc_returning_key_id,
+};
+pub use pkcs8_enc::DEFAULT_PBKDF2_ITERATIONS;
 
 use p384::ecdsa::{
     Signature, SigningKey, VerifyingKey, signature::Signer as _, signature::Verifier as _,
@@ -143,6 +156,11 @@ impl EcdsaP384Signer {
         }
     }
 
+    /// Return `true` when `pem` has an RFC 7468 `ENCRYPTED PRIVATE KEY` envelope.
+    pub fn is_encrypted_pkcs8_pem(pem: &str) -> bool {
+        pkcs8_enc::is_encrypted_pkcs8_pem(pem)
+    }
+
     /// Load a signer from an unencrypted PKCS#8 PEM private key
     /// (OpenSSL-interoperable: `openssl pkcs8 -topk8 -nocrypt`).
     pub fn from_pkcs8_pem(pem: &str) -> Result<Self, InvalidSigningKey> {
@@ -154,12 +172,57 @@ impl EcdsaP384Signer {
         })
     }
 
+    /// Load a signer from an encrypted PKCS#8 PEM (`ENCRYPTED PRIVATE KEY`).
+    pub fn from_encrypted_pkcs8_pem(
+        pem: &str,
+        passphrase: &str,
+    ) -> Result<Self, InvalidSigningKey> {
+        let der = pkcs8_enc::decrypt_pkcs8_pem_to_der(pem, passphrase)?;
+        let signing_key = SigningKey::from_pkcs8_der(&der).map_err(|_| InvalidSigningKey)?;
+        let key_id = key_id_for(signing_key.verifying_key());
+        Ok(Self {
+            signing_key,
+            key_id,
+        })
+    }
+
+    /// Load a signer from PKCS#8 PEM with explicit passphrase expectation.
+    /// Fails closed when `passphrase` is `Some(_)` on an unencrypted PEM.
+    pub fn from_pkcs8_pem_with_passphrase(
+        pem: &str,
+        passphrase: Option<&str>,
+    ) -> Result<Self, InvalidSigningKey> {
+        match (Self::is_encrypted_pkcs8_pem(pem), passphrase) {
+            (true, Some(pass)) => Self::from_encrypted_pkcs8_pem(pem, pass),
+            (false, None) => Self::from_pkcs8_pem(pem),
+            (true, None) | (false, Some(_)) => Err(InvalidSigningKey),
+        }
+    }
+
     /// Serialize the private key as unencrypted PKCS#8 PEM.
     pub fn to_pkcs8_pem(&self) -> Result<String, InvalidSigningKey> {
         self.signing_key
             .to_pkcs8_pem(LineEnding::LF)
             .map(|pem| pem.to_string())
             .map_err(|_| InvalidSigningKey)
+    }
+
+    /// Serialize the private key as PBES2 encrypted PKCS#8 PEM (AES-256-CBC + PBKDF2-HMAC-SHA384).
+    pub fn to_encrypted_pkcs8_pem(&self, passphrase: &str) -> Result<String, InvalidSigningKey> {
+        self.to_encrypted_pkcs8_pem_with_iterations(passphrase, DEFAULT_PBKDF2_ITERATIONS)
+    }
+
+    /// Serialize the private key as PBES2 encrypted PKCS#8 PEM with custom iteration count (`>= 10_000`).
+    pub fn to_encrypted_pkcs8_pem_with_iterations(
+        &self,
+        passphrase: &str,
+        iterations: u32,
+    ) -> Result<String, InvalidSigningKey> {
+        let der = self
+            .signing_key
+            .to_pkcs8_der()
+            .map_err(|_| InvalidSigningKey)?;
+        pkcs8_enc::encrypt_pkcs8_der_to_pem(der.as_bytes(), passphrase, iterations)
     }
 
     /// Serialize the verification key as SPKI PEM (public material).
@@ -304,7 +367,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-fn decode_hex(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_hex(s: &str) -> Option<Vec<u8>> {
     let bytes = s.as_bytes();
     if !bytes.len().is_multiple_of(2) {
         return None;
@@ -326,225 +389,4 @@ pub fn sha384_hex(bytes: &[u8]) -> String {
 
 pub fn hex_digest(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn signer() -> EcdsaP384Signer {
-        EcdsaP384Signer::from_private_key_bytes(&[42u8; 48]).expect("valid scalar")
-    }
-
-    fn message() -> Vec<u8> {
-        let raw = "a".repeat(96);
-        let canonical = "b".repeat(96);
-        receipt_message(&raw, &canonical, "sha384", "nfc", "cl100k_base", 9)
-    }
-
-    fn signed_receipt_signature(s: &EcdsaP384Signer, msg: &[u8]) -> ReceiptSignature {
-        ReceiptSignature {
-            algorithm: s.algorithm(),
-            key_id: s.key_id(),
-            signature: hex_digest(&s.sign(msg)),
-        }
-    }
-
-    #[test]
-    fn sign_and_verify_roundtrip() {
-        let signer = signer();
-        let receipt_signature = signed_receipt_signature(&signer, &message());
-        assert_eq!(
-            verify_receipt_signature(
-                &message(),
-                &receipt_signature,
-                &signer.verification_key_hex()
-            ),
-            Ok(())
-        );
-        let pem = signer.public_key_pem().expect("valid pem");
-        assert_eq!(
-            verify_receipt_signature(&message(), &receipt_signature, &pem),
-            Ok(())
-        );
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let pem_path = temp_dir.path().join("key.pub.pem");
-        std::fs::write(&pem_path, &pem).expect("write pem");
-        assert_eq!(
-            verify_receipt_signature(
-                &message(),
-                &receipt_signature,
-                pem_path.to_str().expect("valid path")
-            ),
-            Err(SignatureVerifyError::InvalidKey)
-        );
-    }
-
-    #[test]
-    fn tampered_message_fails_verification() {
-        let signer = signer();
-        let receipt_signature = signed_receipt_signature(&signer, &message());
-        let tampered = receipt_message(
-            &"c".repeat(96),
-            &"b".repeat(96),
-            "sha384",
-            "nfc",
-            "cl100k_base",
-            9,
-        );
-        assert_eq!(
-            verify_receipt_signature(
-                &tampered,
-                &receipt_signature,
-                &signer.verification_key_hex()
-            ),
-            Err(SignatureVerifyError::Mismatch)
-        );
-    }
-
-    #[test]
-    fn wrong_key_fails_verification() {
-        let signer = signer();
-        let other = EcdsaP384Signer::from_private_key_bytes(&[7u8; 48]).expect("valid scalar");
-        let receipt_signature = signed_receipt_signature(&signer, &message());
-        assert_ne!(
-            verify_receipt_signature(
-                &message(),
-                &receipt_signature,
-                &other.verification_key_hex()
-            ),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn garbage_signature_hex_is_rejected() {
-        let signer = signer();
-        let receipt_signature = ReceiptSignature {
-            algorithm: "ecdsa-p384-sha384".to_string(),
-            key_id: signer.key_id(),
-            signature: "zz".to_string(),
-        };
-        assert_eq!(
-            verify_receipt_signature(
-                &message(),
-                &receipt_signature,
-                &signer.verification_key_hex()
-            ),
-            Err(SignatureVerifyError::InvalidSignature)
-        );
-    }
-
-    #[test]
-    fn unsupported_algorithm_is_rejected() {
-        let signer = signer();
-        let receipt_signature = ReceiptSignature {
-            algorithm: "ed25519".to_string(),
-            key_id: signer.key_id(),
-            signature: hex_digest(&signer.sign(&message())),
-        };
-        assert_eq!(
-            verify_receipt_signature(
-                &message(),
-                &receipt_signature,
-                &signer.verification_key_hex()
-            ),
-            Err(SignatureVerifyError::UnsupportedAlgorithm(
-                "ed25519".to_string()
-            ))
-        );
-    }
-
-    #[test]
-    fn signatures_are_deterministic_and_key_ids_stable() {
-        let signer = signer();
-        assert_eq!(signer.sign(&message()), signer.sign(&message()));
-        assert_eq!(
-            signer.key_id(),
-            EcdsaP384Signer::from_private_key_bytes(&[42u8; 48])
-                .expect("valid scalar")
-                .key_id()
-        );
-        assert_ne!(
-            signer.key_id(),
-            EcdsaP384Signer::from_private_key_bytes(&[43u8; 48])
-                .expect("valid scalar")
-                .key_id()
-        );
-    }
-
-    #[test]
-    fn zero_scalar_is_rejected() {
-        assert_eq!(
-            EcdsaP384Signer::from_private_key_bytes(&[0u8; 48]).err(),
-            Some(InvalidSigningKey)
-        );
-    }
-
-    #[test]
-    fn pkcs8_pem_roundtrip_preserves_key_identity() {
-        let signer = EcdsaP384Signer::generate().expect("generate");
-        let pem = signer.to_pkcs8_pem().expect("pkcs8 pem");
-        assert!(pem.contains("BEGIN PRIVATE KEY"));
-        let reloaded = EcdsaP384Signer::from_pkcs8_pem(&pem).expect("parse pem");
-        assert_eq!(signer.key_id(), reloaded.key_id());
-        assert_eq!(
-            signer.verification_key_hex(),
-            reloaded.verification_key_hex()
-        );
-        // Signatures from the reloaded key verify against the original key.
-        let msg = b"pkcs8 roundtrip";
-        let receipt_signature = ReceiptSignature {
-            algorithm: reloaded.algorithm(),
-            key_id: reloaded.key_id(),
-            signature: hex_digest(&reloaded.sign(msg)),
-        };
-        assert_eq!(
-            verify_receipt_signature(msg, &receipt_signature, &signer.verification_key_hex()),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn public_key_pem_is_valid_spki() {
-        let signer = EcdsaP384Signer::generate().expect("generate");
-        let pem = signer.public_key_pem().expect("spki pem");
-        assert!(pem.contains("BEGIN PUBLIC KEY"));
-    }
-
-    #[test]
-    fn generated_keys_are_unique() {
-        let a = EcdsaP384Signer::generate().expect("generate");
-        let b = EcdsaP384Signer::generate().expect("generate");
-        assert_ne!(a.key_id(), b.key_id());
-    }
-
-    #[test]
-    fn malformed_unicode_signature_and_unicode_key_path_do_not_panic() {
-        let s = signer();
-        let mut sig = signed_receipt_signature(&s, &message());
-        sig.signature = "🔥".repeat(48);
-        assert_eq!(
-            verify_receipt_signature(&message(), &sig, &s.verification_key_hex()),
-            Err(SignatureVerifyError::InvalidSignature)
-        );
-        sig.signature = "éa".to_string();
-        assert_eq!(
-            verify_receipt_signature(&message(), &sig, &s.verification_key_hex()),
-            Err(SignatureVerifyError::InvalidSignature)
-        );
-
-        let dir = tempfile::tempdir().expect("temp dir");
-        let unicode_path = dir.path().join("éé.pub.pem");
-        std::fs::write(&unicode_path, s.public_key_pem().expect("pem")).expect("write");
-        let valid_sig = signed_receipt_signature(&s, &message());
-        assert_eq!(
-            verify_receipt_signature(&message(), &valid_sig, unicode_path.to_str().expect("utf8")),
-            Err(SignatureVerifyError::InvalidKey)
-        );
-        assert_eq!(
-            verifying_key_id(unicode_path.to_str().expect("utf8")),
-            Err(SignatureVerifyError::InvalidKey)
-        );
-    }
 }

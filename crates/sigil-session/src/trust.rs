@@ -209,6 +209,29 @@ pub fn spki_key_id_for_signer(signer: &EcdsaP384Signer) -> Result<String, TrustE
     spki_key_id(&signer.verification_key_hex())
 }
 
+/// Compute the `spki_key_id` for an SPKI PEM public key.
+///
+/// # Errors
+/// Returns [`TrustError::InvalidKey`] if `pem` is not a valid P-384 SPKI PEM.
+pub fn spki_key_id_for_public_key_pem(pem: &str) -> Result<String, TrustError> {
+    let trimmed = pem.trim();
+    if !trimmed.starts_with(PEM_BEGIN) || !trimmed.ends_with(PEM_END) {
+        return Err(TrustError::InvalidKey(String::new()));
+    }
+    spki_key_id(trimmed)
+}
+
+/// Compute the `spki_key_id` for an [`sigil_core::AwsLcP384Signer`].
+///
+/// # Errors
+/// Returns [`TrustError::InvalidKey`] if the key fails SPKI derivation.
+#[cfg(feature = "aws-lc-p384")]
+pub fn spki_key_id_for_aws_lc_signer(
+    signer: &sigil_core::AwsLcP384Signer,
+) -> Result<String, TrustError> {
+    spki_key_id(&signer.verification_key_hex())
+}
+
 fn extract_spki_der(public_key: &str, err_id: &str) -> Result<Vec<u8>, TrustError> {
     let trimmed = public_key.trim();
     if let Some(rest) = trimmed.strip_prefix(PEM_BEGIN)
@@ -598,5 +621,31 @@ impl HighWaterMarkStore for FileHighWaterMarkStore {
             }
         }
         self.write_atomic_unlocked(version)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spki_key_id_for_public_key_pem_matches_signer_and_rejects_non_pem() {
+        let signer = EcdsaP384Signer::from_private_key_bytes(&[42u8; 48]).expect("signer");
+        let pem = signer.public_key_pem().expect("spki pem");
+        let expected = spki_key_id_for_signer(&signer).expect("spki");
+        assert_eq!(spki_key_id_for_public_key_pem(&pem), Ok(expected));
+        assert!(spki_key_id_for_public_key_pem(&signer.verification_key_hex()).is_err());
+    }
+
+    #[cfg(feature = "aws-lc-p384")]
+    #[test]
+    fn spki_key_id_for_aws_lc_signer_matches_pure_rust() {
+        let scalar = [42u8; 48];
+        let rust_signer = EcdsaP384Signer::from_private_key_bytes(&scalar).expect("rust");
+        let aws_signer = sigil_core::AwsLcP384Signer::from_private_key_bytes(&scalar).expect("aws");
+        assert_eq!(
+            spki_key_id_for_aws_lc_signer(&aws_signer),
+            spki_key_id_for_signer(&rust_signer)
+        );
     }
 }

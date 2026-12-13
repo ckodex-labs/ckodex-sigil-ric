@@ -7,6 +7,10 @@ rust-version.workspace = true
 license-file.workspace = true
 publish = false
 
+[features]
+default = []
+aws-lc-p384 = ["sigil-core/aws-lc-p384"]
+
 [dependencies]
 base64ct = { version = "1", features = ["alloc"] }
 serde.workspace = true

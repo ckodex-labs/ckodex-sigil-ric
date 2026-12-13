@@ -36,6 +36,11 @@ pub use error::{Result, SigilError};
 pub use parallel::TokenizerActor;
 pub use policy::Policy;
 pub use receipt::{ConsumedParity, ConsumedView, Delivery, RECEIPT_VERSION, ReceiptVerifyError};
+#[cfg(feature = "aws-lc-p384")]
+pub use signing::{
+    AwsLcP384Signer, verify_receipt_signature_aws_lc,
+    verify_receipt_signature_aws_lc_returning_key_id,
+};
 pub use signing::{EcdsaP384Signer, ReceiptSignature, ReceiptSigner, SignatureVerifyError};
 pub use sink::{EvidenceSink, JsonlEvidenceSink};
 pub use types::{
