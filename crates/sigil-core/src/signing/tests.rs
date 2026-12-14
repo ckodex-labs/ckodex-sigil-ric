@@ -215,3 +215,44 @@ fn malformed_unicode_signature_and_unicode_key_path_do_not_panic() {
         Err(SignatureVerifyError::InvalidKey)
     );
 }
+
+#[test]
+fn encrypt_pkcs8_rejects_empty_der_and_sec1_helper_normalizes_compressed_pem() {
+    use p384::pkcs8::EncodePublicKey as _;
+
+    assert_eq!(
+        pkcs8_enc::encrypt_pkcs8_der_to_pem(
+            &[],
+            "strong-passphrase",
+            pkcs8_enc::DEFAULT_PBKDF2_ITERATIONS
+        ),
+        Err(InvalidSigningKey)
+    );
+
+    let s = signer();
+    let expected_sec1 =
+        verifying_key_uncompressed_sec1_inline(&s.verification_key_hex()).expect("hex sec1");
+    let uncompressed_pem = s.public_key_pem().expect("uncompressed pem");
+    assert_eq!(
+        verifying_key_uncompressed_sec1_inline(&uncompressed_pem).expect("uncompressed pem sec1"),
+        expected_sec1
+    );
+
+    let compressed = s.signing_key.verifying_key().to_encoded_point(true);
+    let mut spki_der = Vec::with_capacity(23 + 49);
+    // RFC 5480 SPKI SEQUENCE header for secp384r1 with 49-byte compressed point (BIT STRING len 50 = 0x32)
+    spki_der.extend_from_slice(&[
+        0x30, 0x46, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05,
+        0x2b, 0x81, 0x04, 0x00, 0x22, 0x03, 0x32, 0x00,
+    ]);
+    spki_der.extend_from_slice(compressed.as_bytes());
+    let vk = p384::ecdsa::VerifyingKey::from_public_key_der(&spki_der).expect("compressed spki");
+    let canonical_pem = vk.to_public_key_pem(LineEnding::LF).expect("pem");
+    let compressed_pem = pem_rfc7468::encode_string("PUBLIC KEY", LineEnding::LF, &spki_der)
+        .expect("compressed pem");
+    assert_ne!(compressed_pem, canonical_pem);
+    assert_eq!(
+        verifying_key_uncompressed_sec1_inline(&compressed_pem).expect("compressed pem sec1"),
+        expected_sec1
+    );
+}

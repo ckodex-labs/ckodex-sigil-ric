@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -23,6 +24,7 @@ const (
 	uncompressedP384SEC1Len    = 97
 	uncompressedP384SEC1HexLen = uncompressedP384SEC1Len * 2
 	rawP384SignatureLen        = 96
+	maxEnvelopeSignatures      = 64
 )
 
 // RFC 5480 SubjectPublicKeyInfo DER header for NIST P-384 (id-ecPublicKey,
@@ -148,4 +150,11 @@ func DSSEPAE(payloadType string, payload []byte) []byte {
 func SHA384Hex(data []byte) string {
 	sum := sha512.Sum384(data)
 	return hex.EncodeToString(sum[:])
+}
+
+func decodeBase64Strict(encoded string) ([]byte, error) {
+	if strings.ContainsAny(encoded, "\r\n") {
+		return nil, errors.New("non-canonical base64 contains newline characters")
+	}
+	return base64.StdEncoding.Strict().DecodeString(encoded)
 }

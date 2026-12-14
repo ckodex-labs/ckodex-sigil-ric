@@ -687,3 +687,81 @@ func fill48(dst []byte, v *big.Int) {
 	b := v.Bytes()
 	copy(dst[48-len(b):], b)
 }
+
+func TestStrictBase64AndSignatureFloodBounds(t *testing.T) {
+	vec := loadGoldenFixture(t).Vectors[0]
+	var env DsseEnvelope
+	if err := DecodeStrict(vec.DSSEEnvelope, &env); err != nil {
+		t.Fatalf("decode DSSE: %v", err)
+	}
+	newlineEnv := env
+	newlineEnv.Payload = env.Payload[:4] + "\n" + env.Payload[4:]
+	newlineJSON, _ := json.Marshal(newlineEnv)
+	if _, err := VerifyDSSE(newlineJSON, []byte(vec.ArtifactUTF8), vec.ExpectedBinding, vec.TrustSnapshot, vec.NowUnix); err == nil {
+		t.Fatal("expected newline-embedded base64 payload to fail strict decode")
+	}
+
+	floodEnv := env
+	sig0 := env.Signatures[0]
+	floodEnv.Signatures = make([]DsseSignature, 65)
+	for i := range floodEnv.Signatures {
+		floodEnv.Signatures[i] = sig0
+	}
+	floodJSON, _ := json.Marshal(floodEnv)
+	rep, err := VerifyDSSE(floodJSON, []byte(vec.ArtifactUTF8), vec.ExpectedBinding, vec.TrustSnapshot, vec.NowUnix)
+	if err != nil {
+		t.Fatalf("VerifyDSSE flood err: %v", err)
+	}
+	if rep.SignatureValid || rep.Disposition != DispositionReject {
+		t.Fatalf("expected signature flood rejection, got %+v", rep)
+	}
+
+	snap := vec.TrustSnapshot
+	canon, err := CanonicalizeJSON(mustMarshalRaw(t, snap))
+	if err != nil {
+		t.Fatalf("CanonicalizeJSON: %v", err)
+	}
+	priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	pemStr, _ := testKeyMaterial(t, priv)
+	keyID, _, err := DeriveKeyIDs(pemStr)
+	if err != nil {
+		t.Fatalf("DeriveKeyIDs: %v", err)
+	}
+	pae := DSSEPAE(TrustSnapshotPayloadType, canon)
+	rawSig := signP384Raw(t, priv, pae)
+	snapEnv := SignedTrustSnapshot{
+		PayloadType: TrustSnapshotPayloadType,
+		Payload:     base64.StdEncoding.EncodeToString(canon),
+		Signatures:  make([]SnapshotSignature, 65),
+	}
+	for i := range snapEnv.Signatures {
+		snapEnv.Signatures[i] = SnapshotSignature{
+			KeyID: keyID,
+			Sig:   base64.StdEncoding.EncodeToString(rawSig),
+		}
+	}
+	policy := TrustRootPolicy{
+		Threshold: 1,
+		RootKeys: []RootKey{{
+			KeyID:     keyID,
+			Algorithm: AlgorithmECDSAP384SHA384,
+			PublicKey: pemStr,
+		}},
+	}
+	snapJSON, _ := json.Marshal(snapEnv)
+	if _, err := VerifySignedTrustSnapshot(snapJSON, policy); err == nil {
+		t.Fatal("expected snapshot signature flood to fail")
+	}
+}
+
+func mustMarshalRaw(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	return raw
+}

@@ -69,10 +69,12 @@ def _evaluate_body_check(
 
 
 def _snapshot_freshness(snapshot: Mapping[str, Any], now_unix: int) -> str:
-    if now_unix < 0 or now_unix < snapshot["issued_at_unix"]:
+    if now_unix < 0:
         return _s.FRESHNESS_NOT_YET_VALID
     if now_unix > snapshot["expires_unix"]:
         return _s.FRESHNESS_EXPIRED
+    if now_unix < snapshot["issued_at_unix"]:
+        return _s.FRESHNESS_NOT_YET_VALID
     if now_unix - snapshot["issued_at_unix"] > snapshot["max_age_secs"]:
         return _s.FRESHNESS_STALE
     return _s.FRESHNESS_CURRENT
@@ -257,6 +259,8 @@ def verify_dsse(
     signature_valid = False
     if trusted is None:
         _record_check(checks, reasons, "signature", False, _s.REASON_UNKNOWN_KEY)
+    elif len(envelope["signatures"]) > _s.MAX_ENVELOPE_SIGNATURES:
+        _record_check(checks, reasons, "signature", False, _s.REASON_SIGNATURE_INVALID)
     elif sig_entry is None:
         sig_reason = _s.REASON_SIGNATURE_INVALID if not envelope["signatures"] else _s.REASON_KEY_ID_MISMATCH
         _record_check(checks, reasons, "signature", False, sig_reason)
@@ -336,6 +340,10 @@ def verify_signed_trust_snapshot(
     )
     if envelope["payloadType"] != _s.TRUST_SNAPSHOT_PAYLOAD_TYPE:
         raise ValueError(f"unexpected DSSE payloadType {envelope['payloadType']!r}")
+    if len(envelope["signatures"]) > _s.MAX_ENVELOPE_SIGNATURES:
+        raise ValueError(
+            f"too many snapshot signatures: {len(envelope['signatures'])} > {_s.MAX_ENVELOPE_SIGNATURES}"
+        )
 
     payload_bytes = _c._decode_base64_strict(envelope["payload"], "SignedTrustSnapshot.payload")
     pae = _c.dsse_pae(envelope["payloadType"], payload_bytes)

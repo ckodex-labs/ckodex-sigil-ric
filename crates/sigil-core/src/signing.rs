@@ -350,6 +350,19 @@ pub fn verifying_key_id_inline(verification_key: &str) -> Result<String, Signatu
     parse_verifying_key_inline(verification_key).map(|vk| key_id_for(&vk))
 }
 
+/// Parse an inline verification key (SPKI PEM or uncompressed SEC1 hex) and
+/// return its canonical 97-byte uncompressed SEC1 point (`0x04 || X || Y`).
+pub fn verifying_key_uncompressed_sec1_inline(
+    verification_key: &str,
+) -> Result<[u8; 97], SignatureVerifyError> {
+    let vk = parse_verifying_key_inline(verification_key)?;
+    let point = vk.to_encoded_point(false);
+    point
+        .as_bytes()
+        .try_into()
+        .map_err(|_| SignatureVerifyError::InvalidKey)
+}
+
 fn key_id_for(verifying_key: &VerifyingKey) -> String {
     let point = verifying_key.to_encoded_point(false);
     let mut hasher = Sha256::new();

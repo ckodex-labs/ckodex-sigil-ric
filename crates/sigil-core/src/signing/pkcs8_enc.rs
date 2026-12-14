@@ -99,7 +99,8 @@ pub(crate) fn encrypt_pkcs8_der_to_pem(
     passphrase: &str,
     iterations: u32,
 ) -> Result<String, InvalidSigningKey> {
-    if passphrase.is_empty()
+    if pkcs8_der.is_empty()
+        || passphrase.is_empty()
         || !(MIN_ENCRYPT_PBKDF2_ITERATIONS..=MAX_PBKDF2_ITERATIONS).contains(&iterations)
     {
         return Err(InvalidSigningKey);
@@ -269,7 +270,7 @@ fn pbkdf2_with_mac<M: Mac + Clone>(base_mac: &M, salt: &[u8], iterations: u32, o
         first.update(salt);
         first.update(&block_index.to_be_bytes());
         let mut u = Zeroizing::new(first.finalize().into_bytes());
-        let mut t = Zeroizing::new(u.clone());
+        let mut t = u.clone();
         for _ in 1..iterations {
             let mut next = base_mac.clone();
             next.update(&u);

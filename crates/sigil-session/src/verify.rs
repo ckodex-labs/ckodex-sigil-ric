@@ -153,7 +153,7 @@ pub fn verify_session_receipt(
         reasons.push(Rejection::InvalidBody(error));
     }
     let message = signing_message(&receipt.body).ok();
-    let key = snapshot.key(&receipt.signature.key_id);
+    let key = snapshot.key(&receipt.body.key_id);
     check_key_bindings(&mut reasons, receipt, key);
     let signature_valid = signature_holds(message.as_deref(), &receipt.signature, key);
     match key {
@@ -200,7 +200,7 @@ fn build_report(
 ) -> VerificationReport {
     build_report_parts(
         message.map(|bytes| sha384_hex(&bytes)),
-        receipt.signature.key_id.clone(),
+        receipt.body.key_id.clone(),
         receipt.body.spki_key_id.clone(),
         snapshot,
         signature_valid,

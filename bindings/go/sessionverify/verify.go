@@ -1,7 +1,6 @@
 package sessionverify
 
 import (
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -98,7 +97,7 @@ func VerifyDSSE(
 	if envelope.PayloadType != InTotoPayloadType {
 		return VerificationReport{}, fmt.Errorf("unexpected DSSE payloadType %q", envelope.PayloadType)
 	}
-	payloadBytes, err := base64.StdEncoding.DecodeString(envelope.Payload)
+	payloadBytes, err := decodeBase64Strict(envelope.Payload)
 	if err != nil {
 		return VerificationReport{}, fmt.Errorf("invalid base64 payload: %w", err)
 	}
@@ -140,6 +139,8 @@ func VerifyDSSE(
 	signatureValid := false
 	if trusted == nil {
 		reasons = addReason(reasons, ReasonUnknownKey)
+	} else if len(envelope.Signatures) > maxEnvelopeSignatures {
+		reasons = addReason(reasons, ReasonSignatureInvalid)
 	} else {
 		sigEntry := findDSSESignature(envelope.Signatures, body.KeyID)
 		if sigEntry == nil {
@@ -151,7 +152,7 @@ func VerifyDSSE(
 		} else {
 			if body.SignatureAlgorithm == AlgorithmECDSAP384SHA384 &&
 				trusted.Algorithm == AlgorithmECDSAP384SHA384 {
-				if sigBytes, err := base64.StdEncoding.DecodeString(sigEntry.Sig); err == nil && len(sigBytes) == rawP384SignatureLen {
+				if sigBytes, err := decodeBase64Strict(sigEntry.Sig); err == nil && len(sigBytes) == rawP384SignatureLen {
 					if parsed, err := ParsePublicKey(trusted.PublicKey); err == nil && parsed.KeyID == trusted.KeyID {
 						signatureValid = VerifyP384Signature(parsed.Key, pae, sigBytes)
 					}

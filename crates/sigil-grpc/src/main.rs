@@ -113,6 +113,7 @@ async fn main() -> anyhow::Result<()> {
     run_server(&args, listen_policy, metrics_path, startup).await
 }
 
+#[derive(Clone)]
 struct ReloadTarget {
     service: SessionEvidence,
     signer_key_id: String,
@@ -342,7 +343,8 @@ async fn reload_loop(target: ReloadTarget, interval_secs: u64, mut stop_rx: watc
             _ = async { match ticker.as_mut() { Some(t) => { t.tick().await; }, None => std::future::pending::<()>().await } } => {}
             _ = stop_rx.changed() => return,
         }
-        reload_trust_from_disk(&target);
+        let cloned = target.clone();
+        let _ = tokio::task::spawn_blocking(move || reload_trust_from_disk(&cloned)).await;
     }
 }
 

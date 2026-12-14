@@ -1,7 +1,6 @@
 package sessionverify
 
 import (
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,7 +19,10 @@ func VerifySignedTrustSnapshot(envelopeJSON []byte, policy TrustRootPolicy) (Tru
 	if envelope.PayloadType != TrustSnapshotPayloadType {
 		return TrustSnapshot{}, fmt.Errorf("unexpected DSSE payloadType %q", envelope.PayloadType)
 	}
-	payloadBytes, err := base64.StdEncoding.DecodeString(envelope.Payload)
+	if len(envelope.Signatures) > maxEnvelopeSignatures {
+		return TrustSnapshot{}, fmt.Errorf("too many snapshot signatures: %d > %d", len(envelope.Signatures), maxEnvelopeSignatures)
+	}
+	payloadBytes, err := decodeBase64Strict(envelope.Payload)
 	if err != nil {
 		return TrustSnapshot{}, fmt.Errorf("decode snapshot base64 payload: %w", err)
 	}
@@ -35,7 +37,7 @@ func VerifySignedTrustSnapshot(envelopeJSON []byte, policy TrustRootPolicy) (Tru
 		if rootKey == nil || rootKey.Algorithm != AlgorithmECDSAP384SHA384 {
 			continue
 		}
-		sigBytes, err := base64.StdEncoding.DecodeString(entry.Sig)
+		sigBytes, err := decodeBase64Strict(entry.Sig)
 		if err != nil || len(sigBytes) != rawP384SignatureLen {
 			continue
 		}

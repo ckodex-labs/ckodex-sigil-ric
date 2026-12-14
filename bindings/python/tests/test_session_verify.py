@@ -528,3 +528,56 @@ def test_session_verify_cli_module(tmp_path: Path) -> None:
     assert bad.returncode == 1
     assert json.loads(bad.stdout)["reasons"] == ["artifact_mismatch"]
 
+
+def test_expiry_precedence_and_signature_flood_rejection() -> None:
+    fixture = _load_fixture()
+    vec = fixture["vectors"][0]
+    artifact = vec["artifact_utf8"].encode("utf-8")
+
+    # expires_unix < now_unix < issued_at_unix -> expired must dominate issued_at_unix.
+    skewed_snap = copy.deepcopy(vec["trust_snapshot"])
+    skewed_snap["issued_at_unix"] = vec["now_unix"] + 100
+    skewed_snap["expires_unix"] = vec["now_unix"] - 10
+    report = sv.verify_direct(
+        vec["receipt"],
+        artifact,
+        vec["expected_binding"],
+        skewed_snap,
+        vec["now_unix"],
+    )
+    assert report.freshness == "expired"
+    assert sv.REASON_TRUST_EXPIRED in report.reasons
+
+    flood_dsse = copy.deepcopy(vec["dsse_envelope"])
+    flood_dsse["signatures"] = [flood_dsse["signatures"][0]] * 65
+    flood_report = sv.verify_dsse(
+        flood_dsse,
+        artifact,
+        vec["expected_binding"],
+        vec["trust_snapshot"],
+        vec["now_unix"],
+    )
+    assert not flood_report.signature_valid
+    assert sv.REASON_SIGNATURE_INVALID in flood_report.reasons
+
+    k1 = ec.generate_private_key(ec.SECP384R1())
+    pem1 = _pub_pem(k1)
+    id1, _ = sv.derive_key_ids(pem1)
+    policy = {
+        "threshold": 1,
+        "root_keys": [
+            {"key_id": id1, "algorithm": sv.ALGORITHM_ECDSA_P384_SHA384, "public_key": pem1}
+        ],
+    }
+    snap_bytes = sv.canonicalize_json(vec["trust_snapshot"]).encode("utf-8")
+    pae = sv.dsse_pae(sv.TRUST_SNAPSHOT_PAYLOAD_TYPE, snap_bytes)
+    sig_b64 = base64.b64encode(_sign_p384_raw(k1, pae)).decode("ascii")
+    flood_snap = {
+        "payloadType": sv.TRUST_SNAPSHOT_PAYLOAD_TYPE,
+        "payload": base64.b64encode(snap_bytes).decode("ascii"),
+        "signatures": [{"key_id": id1, "sig": sig_b64}] * 65,
+    }
+    with pytest.raises(ValueError, match="too many snapshot signatures"):
+        sv.verify_signed_trust_snapshot(flood_snap, policy)
+
+

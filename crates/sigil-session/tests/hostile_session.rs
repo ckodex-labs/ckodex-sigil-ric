@@ -2,11 +2,12 @@ use serde_json::{Value, json};
 use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner, sha384_hex};
 use sigil_session::{
     ArtifactRole, AttemptOutcome, CanonicalError, Disposition, EvidenceClaim, EvidenceKind,
-    ExpectedBinding, MAX_EVIDENCE_CLAIMS, MAX_ID_LEN, MAX_IDENTITY_LEN, ParentKind, ParentRef,
-    Rejection, RevocationStatus, RootTrustKey, SESSION_SIGNING_DOMAIN, SessionReceiptError,
-    SignedSessionReceipt, SignedTrustSnapshot, TerminalStatus, TrustRootPolicy, TrustSnapshot,
-    TrustTier, TrustedKey, canonicalize, issue_session_receipt, spki_key_id_for_signer,
-    validate_outcome, verify_session_receipt,
+    ExpectedBinding, FileHighWaterMarkStore, HighWaterMarkStore, MAX_EVIDENCE_CLAIMS, MAX_ID_LEN,
+    MAX_IDENTITY_LEN, ParentKind, ParentRef, Rejection, RevocationStatus, RootTrustKey,
+    SESSION_SIGNING_DOMAIN, SessionReceiptError, SignedSessionReceipt, SignedTrustSnapshot,
+    TerminalStatus, TrustError, TrustRootPolicy, TrustSnapshot, TrustTier, TrustedKey,
+    canonicalize, issue_session_receipt, project_session_receipt_to_dsse, spki_key_id_for_signer,
+    validate_outcome, verify_dsse_session_receipt, verify_session_receipt,
 };
 use std::panic::AssertUnwindSafe;
 
@@ -443,4 +444,66 @@ fn lineage_and_evidence_claim_count_boundaries() {
     let mut over_claims = base;
     over_claims.body.attempt.evidence_claims = vec![gateway_claim(); MAX_EVIDENCE_CLAIMS + 1];
     assert_invalid_body(&over_claims, &snap);
+}
+
+#[test]
+fn concurrent_hwm_instances_preserve_monotonicity_without_corruption() {
+    let dir = std::env::temp_dir().join(format!("sigil-hwm-race-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let hwm_path = dir.join("hwm.json");
+    let handles: Vec<_> = (1u64..=32)
+        .map(|v| {
+            let path = hwm_path.clone();
+            std::thread::spawn(move || {
+                let store = FileHighWaterMarkStore::new(path);
+                let res = store.check_and_advance(v);
+                assert!(
+                    matches!(res, Ok(()) | Err(TrustError::RollbackDetected { .. })),
+                    "unexpected HWM error for version {v}: {res:?}"
+                );
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().expect("hwm thread");
+    }
+    let final_store = FileHighWaterMarkStore::new(&hwm_path);
+    assert_eq!(final_store.current(), Ok(Some(32)));
+    assert!(matches!(
+        final_store.check_and_advance(31),
+        Err(TrustError::RollbackDetected {
+            current: 32,
+            candidate: 31
+        })
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn signature_flood_rejected_on_dsse_and_signed_trust_snapshot() {
+    let signer = test_signer(27);
+    let snap = good_snapshot(&signer);
+    let receipt = valid_receipt(&signer);
+    let mut env = project_session_receipt_to_dsse(&receipt, &signer).expect("dsse");
+    let first_sig = env.signatures[0].clone();
+    env.signatures = std::iter::repeat_n(first_sig, 65).collect();
+    let rep = verify_dsse_session_receipt(&env, b"artifact", &default_binding(), &snap, 1_500);
+    assert!(!rep.signature_valid);
+    assert!(rep.reasons.contains(&Rejection::SignatureInvalid));
+
+    let policy = TrustRootPolicy {
+        threshold: 1,
+        root_keys: vec![RootTrustKey {
+            key_id: signer.key_id(),
+            algorithm: signer.algorithm(),
+            public_key: signer.public_key_pem().expect("pem"),
+        }],
+    };
+    let mut signed_snap = SignedTrustSnapshot::sign(&snap, &[&signer]).expect("sign snap");
+    let first_snap_sig = signed_snap.signatures[0].clone();
+    signed_snap.signatures = std::iter::repeat_n(first_snap_sig, 65).collect();
+    assert!(matches!(
+        signed_snap.verify(&policy),
+        Err(TrustError::Malformed(_))
+    ));
 }

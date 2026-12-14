@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any, Mapping
 
 MAX_SAFE_INTEGER = (1 << 53) - 1

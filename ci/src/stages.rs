@@ -140,10 +140,12 @@ pub async fn bindings(client: &Query) -> Result<()> {
                zig/tiktoken/src/lib.zig"))
         .with_exec(sh(
             "export SIGIL_TIKTOKEN_LIB=$PWD/zig/tiktoken/zig-out/lib/libzig_tiktoken.so \
-             PYTHONPATH=$PWD/bindings/python && \
+             PYTHONPATH=$PWD/bindings/python PYTHONDONTWRITEBYTECODE=1 && \
+             pip3 install --break-system-packages --quiet cryptography pytest && \
              python3 -m py_compile bindings/python/sigil_tiktoken/__init__.py \
                bindings/python/sigil_tiktoken/session_verify/*.py \
                bindings/python/benchmark.py && \
+             pytest -p no:cacheprovider bindings/python/tests/test_session_verify.py && \
              python3 bindings/python/benchmark.py --json --rounds 1 \
                --corpus bench/corpora/small.json",
         ))
@@ -152,13 +154,18 @@ pub async fn bindings(client: &Query) -> Result<()> {
              ls -l target/release/libsigil.* zig/tiktoken/zig-out/sigil.wasm"))
         .with_exec(sh(
             "export SIGIL_TIKTOKEN_LIB=$PWD/target/release/libsigil.so \
-             PYTHONPATH=$PWD/bindings/python && \
+             PYTHONPATH=$PWD/bindings/python PYTHONDONTWRITEBYTECODE=1 && \
              python3 bindings/python/benchmark.py --json --rounds 1 \
                --corpus bench/corpora/small.json",
         ))
         .with_exec(sh("cd bindings/go && go vet ./... && go test ./... && \
              go run ./cmd/sigil-bench --json --rounds 1 \
                --corpus ../../bench/corpora/small.json"))
+        .with_exec(sh(
+            "cargo build -p sigil-cli --release && \
+             PATH=\"$PWD/target/release:$PATH\" PYTHONDONTWRITEBYTECODE=1 \
+             python3 scripts/verify_cross_lang_session.py",
+        ))
         .sync()
         .await?;
     Ok(())

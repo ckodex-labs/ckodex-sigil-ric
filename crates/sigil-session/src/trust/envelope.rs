@@ -12,6 +12,8 @@ use sigil_core::signing::{
 };
 use std::collections::BTreeSet;
 
+const MAX_SNAPSHOT_SIGNATURES: usize = 64;
+
 impl TrustSnapshot {
     /// Parse and check a snapshot, preserving serde error details.
     ///
@@ -183,6 +185,12 @@ impl SignedTrustSnapshot {
         policy.check()?;
         if self.payload_type != TRUST_SNAPSHOT_PAYLOAD_TYPE {
             return Err(TrustError::InvalidPayloadType(self.payload_type.clone()));
+        }
+        if self.signatures.len() > MAX_SNAPSHOT_SIGNATURES {
+            return Err(TrustError::Malformed(format!(
+                "too many snapshot signatures: {} > {MAX_SNAPSHOT_SIGNATURES}",
+                self.signatures.len()
+            )));
         }
         let payload_bytes = Base64::decode_vec(&self.payload)
             .map_err(|e| TrustError::Malformed(format!("invalid base64 payload: {e}")))?;

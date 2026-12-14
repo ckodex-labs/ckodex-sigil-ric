@@ -1009,3 +1009,26 @@ fn test_dsse_rejects_unknown_fields_in_in_toto_statement() {
         );
     }
 }
+
+#[test]
+fn test_direct_receipt_looks_up_body_key_id_and_project_dsse_checks_signer() {
+    let key = signer(7);
+    let other = signer(9);
+    let trust = snapshot(vec![trusted(&key, RevocationStatus::Good)]);
+    let mut receipt = issue(outcome("attempt-1"), b"bytes", &key);
+    receipt.signature.key_id = other.key_id();
+
+    let report =
+        verify_session_receipt(&receipt, b"bytes", &ExpectedBinding::default(), &trust, NOW);
+    assert_eq!(report.key_id, key.key_id());
+    assert_eq!(report.revocation, Some(RevocationStatus::Good));
+    assert_eq!(report.reasons, vec![Rejection::KeyIdMismatch]);
+
+    assert_eq!(
+        project_session_receipt_to_dsse(&issue(outcome("attempt-1"), b"bytes", &key), &other),
+        Err(SessionReceiptError::InvalidField {
+            field: "key_id",
+            reason: "signer key_id does not match receipt body",
+        })
+    );
+}

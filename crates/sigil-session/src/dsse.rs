@@ -25,6 +25,7 @@ use sigil_core::signing::{
 pub const SESSION_PREDICATE_TYPE_V2: &str = "https://sigil.dev/session/receipt/v2";
 
 const SUBJECT_NAME: &str = "session-artifact";
+const MAX_ENVELOPE_SIGNATURES: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +62,18 @@ pub fn project_session_receipt_to_dsse(
     signer: &dyn ReceiptSigner,
 ) -> Result<DsseEnvelope, SessionReceiptError> {
     validate_body(&receipt.body)?;
+    if signer.key_id() != receipt.body.key_id {
+        return Err(SessionReceiptError::InvalidField {
+            field: "key_id",
+            reason: "signer key_id does not match receipt body",
+        });
+    }
+    if signer.algorithm() != receipt.body.signature_algorithm {
+        return Err(SessionReceiptError::InvalidField {
+            field: "signature_algorithm",
+            reason: "signer algorithm does not match receipt body",
+        });
+    }
     let statement = InTotoSessionStatement {
         statement_type: STATEMENT_TYPE.to_string(),
         subject: vec![InTotoSubject {
@@ -259,11 +272,15 @@ fn verify_matching_dsse_sig(
     pae: &[u8],
     reasons: &mut Vec<Rejection>,
 ) -> bool {
-    let matching_sig = envelope.signatures.iter().find(|s| s.keyid == body.key_id);
     let Some(trusted) = key else {
         reasons.push(Rejection::UnknownKey);
         return false;
     };
+    if envelope.signatures.len() > MAX_ENVELOPE_SIGNATURES {
+        reasons.push(Rejection::SignatureInvalid);
+        return false;
+    }
+    let matching_sig = envelope.signatures.iter().find(|s| s.keyid == body.key_id);
     let Some(sig_entry) = matching_sig else {
         if envelope.signatures.is_empty() {
             reasons.push(Rejection::SignatureInvalid);
