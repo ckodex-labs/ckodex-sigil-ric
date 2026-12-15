@@ -85,7 +85,7 @@ pub(super) fn check_os_str_dest_valid(name: &std::ffi::OsStr) -> Result<String> 
         .to_str()
         .ok_or_else(|| anyhow!("key filename must be valid UTF-8"))?;
     if !is_safe_single_filename(s) || s.starts_with(".sigil-keygen-journal") {
-        return Err(anyhow!("destination filename {:?} is not allowed", s));
+        return Err(anyhow!("destination filename {s:?} is not allowed"));
     }
     Ok(s.to_string())
 }

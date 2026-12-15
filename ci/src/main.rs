@@ -57,17 +57,22 @@ async fn main() -> Result<()> {
                     .with_exec(base::sh("cargo fetch"))
                     .sync()
                     .await?;
-                let (contracts_r, fmt_r, zig_r, clippy_r, coverage_r, reports_r) = tokio::join!(
-                    stages::contracts(&client),
-                    stages::fmt(&client),
-                    stages::zig_build(&client),
-                    stages::clippy(&client),
-                    stages::coverage(&client),
-                    stages::reports(&client),
-                );
+                let (contracts_r, fmt_r, deny_r, buf_r, zig_r, clippy_r, coverage_r, reports_r) =
+                    tokio::join!(
+                        stages::contracts(&client),
+                        stages::fmt(&client),
+                        stages::deny(&client),
+                        stages::buf(&client),
+                        stages::zig_build(&client),
+                        stages::clippy(&client),
+                        stages::coverage(&client),
+                        stages::reports(&client),
+                    );
                 let failed: Vec<String> = [
                     ("contracts", contracts_r),
                     ("fmt", fmt_r),
+                    ("deny", deny_r),
+                    ("buf", buf_r),
                     ("zig-build", zig_r),
                     ("clippy", clippy_r),
                     ("coverage", coverage_r),

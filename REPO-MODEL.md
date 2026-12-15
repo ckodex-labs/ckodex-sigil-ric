@@ -2,8 +2,8 @@
 
 ```text
 repo:      ckodex-safir-tokenizer (SIGIL representation integrity engine v0.5.0)
-branch:    feat/sigil-reassessment-swarm
-date:      2026-12-12
+branch:    develop
+date:      2026-12-14
 workspace: 14 Cargo crates + ci/ Dagger driver + fuzz/ + zig/ + C/Python/Go/WASM SDKs
 ```
 

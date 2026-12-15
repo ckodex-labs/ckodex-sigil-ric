@@ -20,9 +20,11 @@ use sigil_grpc::{
     ensure_loopback, serve, serve_with_config, validate_listen_policy,
 };
 use sigil_session::{
-    Disposition, ExpectedBinding, FileHighWaterMarkStore, HighWaterMarkStore, RevocationStatus,
-    RootTrustKey, SignedSessionReceipt, SignedTrustSnapshot, TrustError, TrustRootPolicy,
-    TrustSnapshot, TrustedKey, spki_key_id_for_signer, verify_session_receipt,
+    ArtifactRole, AttemptOutcome, Disposition, EvidenceClaim, EvidenceKind, ExpectedBinding,
+    FileHighWaterMarkStore, HighWaterMarkStore, RevocationStatus, RootTrustKey,
+    SignedSessionReceipt, SignedTrustSnapshot, TerminalStatus, TrustError, TrustRootPolicy,
+    TrustSnapshot, TrustTier, TrustedKey, issue_session_receipt, spki_key_id_for_signer,
+    verify_session_receipt,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -213,14 +215,44 @@ async fn test_grpc_verify_rejects_changed_byte_and_swapped_receipt() {
 
 #[tokio::test]
 async fn test_grpc_server_trusts_its_snapshot_not_its_own_key() {
-    let mut client = start(signer(7), snapshot_for(&signer(9), RevocationStatus::Good)).await;
-    let issued = client
+    let own_key = signer(7);
+    let mut client = start(
+        own_key.clone(),
+        snapshot_for(&signer(9), RevocationStatus::Good),
+    )
+    .await;
+    let err = client
         .issue_session_receipt(issue_request("attempt-1", b"out"))
         .await
-        .expect("issued")
-        .into_inner();
+        .expect_err("server must refuse issuance when own key is absent from snapshot");
+    assert_eq!(err.code(), Code::FailedPrecondition);
+
+    let outcome = AttemptOutcome {
+        tenant_id: "tenant-a".into(),
+        session_id: "session-1".into(),
+        turn_id: "turn-1".into(),
+        attempt_id: "attempt-1".into(),
+        artifact_role: ArtifactRole::Original,
+        effective_input_digest: sha384_hex(b"effective input"),
+        model_id: "stub-model@1".into(),
+        runtime_id: "stub-runtime@1".into(),
+        terminal_status: TerminalStatus::Completed,
+        parent: None,
+        representation_receipt_digest: None,
+        evidence_claims: vec![EvidenceClaim {
+            kind: EvidenceKind::GatewayObserved,
+            verifier_id: "gateway-1".into(),
+            result_digest: None,
+            tier: TrustTier::Affirming,
+        }],
+    };
+    let spki = spki_key_id_for_signer(&own_key).expect("spki");
+    let receipt = issue_session_receipt(outcome, b"out", NOW, &own_key, &spki, None)
+        .expect("issue offline")
+        .to_json()
+        .expect("json");
     let report = client
-        .verify_session_receipt(verify_request(issued.receipt_json, b"out", "attempt-1"))
+        .verify_session_receipt(verify_request(receipt, b"out", "attempt-1"))
         .await
         .expect("call")
         .into_inner();
@@ -1063,5 +1095,37 @@ fn test_reload_trust_snapshot_rejects_rollback_and_expired() {
         Err(TrustError::SnapshotExpired { .. })
     ));
     assert_eq!(hwm.current(), Ok(Some(2)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_issue_fails_closed_when_signer_revoked_after_reload() {
+    let (key1, root) = (signer(7), signer(99));
+    let policy = root_policy_for(&root);
+    let (dir, mut hwm) = temp_hwm("issue-revoked");
+    let (service, mut client, _) = start_reload_server(key1.clone()).await;
+    assert!(
+        client
+            .issue_session_receipt(issue_request("a-1", b"out"))
+            .await
+            .is_ok()
+    );
+    let v2_revoked = sign_snapshot_for(
+        vec![trusted_entry(&key1, RevocationStatus::Revoked)],
+        2,
+        5_000,
+        &root,
+    );
+    assert_eq!(
+        service.reload_trust_snapshot(&v2_revoked, &policy, &mut hwm, NOW),
+        Ok(2)
+    );
+    for attempt in ["a-2", "a-1"] {
+        let status = client
+            .issue_session_receipt(issue_request(attempt, b"out"))
+            .await
+            .expect_err("revoked signer must reject both new and cached issuances");
+        assert_eq!(status.code(), Code::FailedPrecondition);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

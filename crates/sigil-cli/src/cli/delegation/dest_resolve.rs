@@ -330,16 +330,13 @@ fn open_lock_sentinel(
         OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
         Mode::from_raw_mode(0o600),
     )
-    .map_err(|err| anyhow!("open lock sentinel {:?}: {err}", file_name))?;
+    .map_err(|err| anyhow!("open lock sentinel {file_name:?}: {err}"))?;
     let lock_file = fs::File::from(lock_fd);
     let st = rustix::fs::fstat(&lock_file)
         .map_err(std::io::Error::from)
-        .with_context(|| format!("fstat lock sentinel {:?}", file_name))?;
+        .with_context(|| format!("fstat lock sentinel {file_name:?}"))?;
     if rustix::fs::FileType::from_raw_mode(st.st_mode) != rustix::fs::FileType::RegularFile {
-        return Err(anyhow!(
-            "lock sentinel {:?} is not a regular file",
-            file_name
-        ));
+        return Err(anyhow!("lock sentinel {file_name:?} is not a regular file"));
     }
     lock_names_fd
         .sync_all()

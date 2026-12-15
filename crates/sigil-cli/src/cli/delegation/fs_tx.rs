@@ -87,7 +87,7 @@ pub(crate) fn rename_entry_at(
 ) -> Result<()> {
     rustix::fs::renameat(from_fd, from_name, to_fd, to_name)
         .map_err(std::io::Error::from)
-        .with_context(|| format!("rename {:?} -> {:?}", from_name, to_name))
+        .with_context(|| format!("rename {from_name:?} -> {to_name:?}"))
 }
 
 #[cfg(unix)]
@@ -96,7 +96,7 @@ pub(crate) fn unlink_if_exists_at(dir_fd: &fs::File, name: &std::ffi::OsStr) -> 
     use rustix::io::Errno;
     match rustix::fs::unlinkat(dir_fd, name, AtFlags::empty()) {
         Ok(()) | Err(Errno::NOENT) => Ok(()),
-        Err(err) => Err(std::io::Error::from(err)).with_context(|| format!("unlink {:?}", name)),
+        Err(err) => Err(std::io::Error::from(err)).with_context(|| format!("unlink {name:?}")),
     }
 }
 
@@ -117,17 +117,15 @@ pub(crate) fn open_regular_at(
             let file = fs::File::from(fd);
             let meta = file
                 .metadata()
-                .with_context(|| format!("stat existing entry {:?}", name))?;
+                .with_context(|| format!("stat existing entry {name:?}"))?;
             if !meta.file_type().is_file() {
-                return Err(anyhow!("entry {:?} must be a regular file", name));
+                return Err(anyhow!("entry {name:?} must be a regular file"));
             }
             Ok(Some(file))
         }
         Err(Errno::NOENT) => Ok(None),
-        Err(Errno::LOOP) => Err(anyhow!("entry {:?} must not be a symlink", name)),
-        Err(err) => {
-            Err(std::io::Error::from(err)).with_context(|| format!("open entry {:?}", name))
-        }
+        Err(Errno::LOOP) => Err(anyhow!("entry {name:?} must not be a symlink")),
+        Err(err) => Err(std::io::Error::from(err)).with_context(|| format!("open entry {name:?}")),
     }
 }
 
@@ -143,21 +141,19 @@ pub(crate) fn read_regular_at(
     };
     let meta = file
         .metadata()
-        .with_context(|| format!("stat entry {:?}", name))?;
+        .with_context(|| format!("stat entry {name:?}"))?;
     if meta.len() > max_bytes {
         return Err(anyhow!(
-            "entry {:?} exceeds maximum allowed size ({max_bytes} bytes)",
-            name
+            "entry {name:?} exceeds maximum allowed size ({max_bytes} bytes)"
         ));
     }
     let mut bytes = Vec::new();
     file.take(max_bytes + 1)
         .read_to_end(&mut bytes)
-        .with_context(|| format!("read entry {:?}", name))?;
+        .with_context(|| format!("read entry {name:?}"))?;
     if bytes.len() as u64 > max_bytes {
         return Err(anyhow!(
-            "entry {:?} exceeds maximum allowed size ({max_bytes} bytes)",
-            name
+            "entry {name:?} exceeds maximum allowed size ({max_bytes} bytes)"
         ));
     }
     Ok(Some(bytes))
@@ -170,7 +166,7 @@ pub(crate) fn is_regular_at(dir_fd: &fs::File, name: &std::ffi::OsStr) -> Result
     match rustix::fs::statat(dir_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(st) => Ok(FileType::from_raw_mode(st.st_mode) == FileType::RegularFile),
         Err(Errno::NOENT) => Ok(false),
-        Err(err) => Err(std::io::Error::from(err)).with_context(|| format!("stat {:?}", name)),
+        Err(err) => Err(std::io::Error::from(err)).with_context(|| format!("stat {name:?}")),
     }
 }
 
@@ -183,10 +179,10 @@ pub(crate) fn ensure_regular_if_present_at(
     use rustix::io::Errno;
     match rustix::fs::statat(dir_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(st) if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile => {
-            Err(anyhow!("entry {:?} must be a regular file", name))
+            Err(anyhow!("entry {name:?} must be a regular file"))
         }
         Ok(_) | Err(Errno::NOENT) => Ok(()),
-        Err(err) => Err(std::io::Error::from(err)).with_context(|| format!("stat {:?}", name)),
+        Err(err) => Err(std::io::Error::from(err)).with_context(|| format!("stat {name:?}")),
     }
 }
 

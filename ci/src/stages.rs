@@ -5,12 +5,15 @@ use crate::base::{rust, rust_go, sh, source, with_ref_assets, LLVM_COV_INSTALL, 
 use dagger_sdk::Query;
 use eyre::Result;
 
-/// cargo deny check advisories bans sources
+/// cargo deny check advisories bans licenses sources
 pub async fn deny(client: &Query) -> Result<()> {
     rust(client, MSRV)
         .with_exec(sh("command -v cargo-deny >/dev/null 2>&1 || \
-             cargo install --locked cargo-deny --version 0.19.0"))
-        .with_exec(sh("cargo deny check advisories bans sources"))
+             CARGO_HOME=/tmp/cargo-deny-home cargo install --locked \
+             --root /usr/local/cargo cargo-deny --version 0.19.0"))
+        .with_exec(sh(
+            "CARGO_HOME=/tmp/cargo-deny-home cargo deny check advisories bans licenses sources",
+        ))
         .sync()
         .await?;
     Ok(())
@@ -80,6 +83,9 @@ pub async fn test(client: &Query) -> Result<()> {
 pub async fn clippy(client: &Query) -> Result<()> {
     rust(client, MSRV)
         .with_exec(sh("cargo clippy --workspace --all-targets -- -D warnings"))
+        .with_exec(sh(
+            "cargo clippy -p sigil-grpc --features aws-lc-p384 --all-targets -- -D warnings",
+        ))
         .sync()
         .await?;
     Ok(())
@@ -119,7 +125,7 @@ pub async fn bench(client: &Query, preset: &str) -> Result<()> {
         .with_exec(sh("mkdir -p /out"))
         .with_exec(sh(&format!(
             "cargo run -p sigil-cli --release -- bench --preset {preset} \
-             --format json --baseline-dir bench/baselines --output {out}"
+             --report-format json --baseline-dir bench/baselines --output {out}"
         )));
     ctr.file(&out)
         .export(format!("ci-out/bench-{preset}.json"))
@@ -161,11 +167,9 @@ pub async fn bindings(client: &Query) -> Result<()> {
         .with_exec(sh("cd bindings/go && go vet ./... && go test ./... && \
              go run ./cmd/sigil-bench --json --rounds 1 \
                --corpus ../../bench/corpora/small.json"))
-        .with_exec(sh(
-            "cargo build -p sigil-cli --release && \
+        .with_exec(sh("cargo build -p sigil-cli --release && \
              PATH=\"$PWD/target/release:$PATH\" PYTHONDONTWRITEBYTECODE=1 \
-             python3 scripts/verify_cross_lang_session.py",
-        ))
+             python3 scripts/verify_cross_lang_session.py"))
         .sync()
         .await?;
     Ok(())
@@ -177,10 +181,14 @@ pub async fn bindings(client: &Query) -> Result<()> {
 pub async fn bench_nightly(client: &Query) -> Result<()> {
     let mut ctr = rust(client, MSRV).with_exec(sh("mkdir -p /out"));
     for preset in ["small", "medium", "stress", "throughput"] {
+        let baseline_arg = if preset == "throughput" {
+            ""
+        } else {
+            " --baseline-dir bench/baselines"
+        };
         ctr = ctr.with_exec(sh(&format!(
             "cargo run -p sigil-cli --release -- bench --preset {preset} \
-             --format json --baseline-dir bench/baselines \
-             --output /out/{preset}.json"
+             --report-format json{baseline_arg} --output /out/{preset}.json"
         )));
     }
     ctr = ctr
@@ -324,7 +332,8 @@ const BUF_IMAGE: &str = "bufbuild/buf:1.76.0";
 const RELEASE_BUILD: &str = r#"set -eu
 ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 triple=$(rustc -vV | sed -n 's/^host: //p')
-cargo build --release --locked -p sigil-cli -p sigil-grpc -p sigil-ffi
+cargo build --release --locked -p sigil-cli -p sigil-ffi
+cargo build --release --locked -p sigil-grpc --features aws-lc-p384
 scripts/build_ffi_shared.sh
 name="sigil-$ver-$triple"
 d="/stage/$name"

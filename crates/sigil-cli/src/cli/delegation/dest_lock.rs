@@ -131,7 +131,7 @@ pub(crate) fn entry_matches_dest_lock(dest: &ResolvedDest, name: &std::ffi::OsSt
             && st.st_ino == dest.lock_ino),
         Err(Errno::NOENT) => Ok(false),
         Err(err) => {
-            Err(std::io::Error::from(err)).with_context(|| format!("stat lock name {:?}", name))
+            Err(std::io::Error::from(err)).with_context(|| format!("stat lock name {name:?}"))
         }
     }
 }

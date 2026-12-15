@@ -299,8 +299,7 @@ fn restore_from_backup_at(h: &KeygenTxHandles, j: &KeygenJournal, backup_name: &
     {
         if sha256_hex(&bak_bytes) != expected {
             return Err(anyhow!(
-                "backup private key {} failed digest check",
-                backup_name
+                "backup private key {backup_name} failed digest check"
             ));
         }
         if let Some(live) = crate::cli::delegation::read_regular_at(

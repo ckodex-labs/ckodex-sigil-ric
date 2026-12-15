@@ -111,6 +111,7 @@ impl SessionEvidence {
         };
         validate_outcome(&outcome)
             .map_err(|e| RpcFailure::err("validation_failed", status_for(&e)))?;
+        self.ensure_healthy()?;
         let key: IdempotencyKey = (
             outcome.tenant_id.clone(),
             outcome.session_id.clone(),
@@ -128,6 +129,19 @@ impl SessionEvidence {
         let final_response = store_locked(&self.idempotency, key, digest, response)
             .map_err(RpcFailure::from_pair)?;
         Ok((final_response, false))
+    }
+
+    fn ensure_healthy(&self) -> Result<(), RpcFailure> {
+        if self.is_healthy_at(self.now_unix()) {
+            Ok(())
+        } else {
+            Err(RpcFailure::err(
+                "signer_unhealthy",
+                Status::failed_precondition(
+                    "signing key is not active or trust snapshot is not current",
+                ),
+            ))
+        }
     }
 
     async fn verify_inner(

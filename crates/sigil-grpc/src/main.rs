@@ -15,8 +15,8 @@ use sigil_grpc::{
     write_prometheus_snapshot,
 };
 use sigil_session::{
-    FileHighWaterMarkStore, SignedTrustSnapshot, TrustRootPolicy, TrustSnapshot,
-    spki_key_id_for_signer,
+    FileHighWaterMarkStore, HighWaterMarkStore as _, SignedTrustSnapshot, TrustRootPolicy,
+    TrustSnapshot, spki_key_id_for_signer,
 };
 use std::fs::{self, File};
 use std::io::Read as _;
@@ -309,12 +309,14 @@ fn load_startup_state(
         &fs::read(trust_snapshot_path).context("reading signed trust snapshot")?,
     )
     .context("parsing signed trust snapshot")?;
-    let hwm = FileHighWaterMarkStore::new(state_dir.join("trust_snapshot_hwm.json"));
     let trust: TrustSnapshot = signed_snap
-        .verify_with_hwm(&policy, &hwm)
+        .verify(&policy)
         .context("verifying signed trust snapshot")?;
     validate_startup_trust_signer(signer.as_ref(), &spki_key_id, &trust, now_unix)
         .map_err(|e| anyhow::anyhow!(e))?;
+    let hwm = FileHighWaterMarkStore::new(state_dir.join("trust_snapshot_hwm.json"));
+    hwm.check_and_advance(trust.version)
+        .context("advancing trust snapshot high-water mark")?;
     let (signer_key_id, snapshot_id, snapshot_version) =
         (signer.key_id(), trust.snapshot_id.clone(), trust.version);
     let service = SessionEvidence::new(signer, spki_key_id, Arc::new(trust));

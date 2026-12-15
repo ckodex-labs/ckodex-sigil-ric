@@ -46,7 +46,7 @@ fn mcp_tool_call_allows_clean_pinned_call() {
         "--arguments",
         r#"{"query":"representation integrity"}"#,
     ]);
-    assert!(out.status.success(), "{:?}", out);
+    assert!(out.status.success(), "{out:?}");
     let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
     let result = &parsed["result"];
     assert_eq!(result["pin_verified"], true);

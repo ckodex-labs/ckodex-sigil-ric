@@ -227,7 +227,7 @@ fn decode_b64_chunk(chunk: &[u8], is_last: bool, out: &mut Vec<u8>) -> Result<()
     let b = b64_val(chunk[1])?;
     let pad_c = chunk[2] == b'=';
     let pad_d = chunk[3] == b'=';
-    if (pad_c && !pad_d) || ((pad_c || pad_d) && !is_last) {
+    if (pad_c && !pad_d) || (pad_d && !is_last) {
         return Err(anyhow!("invalid base64 padding"));
     }
     out.push((a << 2) | (b >> 4));

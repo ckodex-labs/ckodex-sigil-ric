@@ -398,3 +398,28 @@ fn peer_authz_policy_lookup_precedence() {
     }
     assert!(policy.lookup(&peer).is_none());
 }
+
+#[test]
+fn rejected_startup_snapshot_does_not_advance_hwm() {
+    let dir = temp_dir();
+    let (key, root) = (signer(7), signer(99));
+    let (k, s5_revoked, r, st) =
+        write_fixture(&dir.0, &key, &key, &root, 5, RevocationStatus::Revoked);
+    assert!(
+        load_startup_state(
+            &k,
+            None,
+            CryptoBackend::PureRust,
+            &s5_revoked,
+            &r,
+            &st,
+            1_500
+        )
+        .is_err()
+    );
+    assert!(!st.join("trust_snapshot_hwm.json").exists());
+    let (_, s2_good, _, _) = write_fixture(&dir.0, &key, &key, &root, 2, RevocationStatus::Good);
+    assert!(
+        load_startup_state(&k, None, CryptoBackend::PureRust, &s2_good, &r, &st, 1_500).is_ok()
+    );
+}

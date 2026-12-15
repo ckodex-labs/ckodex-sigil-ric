@@ -129,7 +129,7 @@ fn ensure_distinct_names(names: &[&str]) -> Result<()> {
     for (i, a) in names.iter().enumerate() {
         for b in names.iter().skip(i + 1) {
             if a == b {
-                return Err(anyhow!("keygen journal contains aliased entry {:?}", a));
+                return Err(anyhow!("keygen journal contains aliased entry {a:?}"));
             }
         }
     }

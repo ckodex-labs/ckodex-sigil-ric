@@ -1,8 +1,8 @@
 # SIGIL Engineering Trajectory
 
 **Maintained:** yes, updated at the end of every work increment
-**Last consolidated:** 2026-10-16
-**Verification at time of writing:** `cargo test --workspace` -> **407 passed, 0 failed**
+**Last consolidated:** 2026-12-14
+**Verification at time of writing:** `v0.5.0` P0 release-assurance pass (see §2)
 
 This is the canonical trajectory of the RIC/SIGIL representation integrity work in
 this repository. It consolidates the session arc, the current verified state, and
