@@ -22,7 +22,7 @@ sigil-session = { path = "../sigil-session" }
 sigil-sigstore = { path = "../sigil-sigstore" }
 sigil-vt = { path = "../sigil-vt" }
 clap_complete = "4.5.67"
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 
 [dev-dependencies]
 tempfile = "3"

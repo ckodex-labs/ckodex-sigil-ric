@@ -10,7 +10,7 @@ publish = false
 rayon = "1"
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 thiserror.workspace = true
 sigil-core = { path = "../sigil-core" }
 sigil-vt = { path = "../sigil-vt" }
