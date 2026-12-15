@@ -53,13 +53,13 @@ func VerifyDirect(
 	if trusted == nil {
 		reasons = addReason(reasons, ReasonUnknownKey)
 	} else {
-		if msgErr == nil &&
-			receipt.Signature.Algorithm == AlgorithmECDSAP384SHA384 &&
-			trusted.Algorithm == AlgorithmECDSAP384SHA384 {
+		if sigLen, ok := expectedSignatureLen(receipt.Signature.Algorithm); ok &&
+			msgErr == nil &&
+			trusted.Algorithm == receipt.Signature.Algorithm {
 			sigBytes, err := hex.DecodeString(receipt.Signature.Signature)
-			if err == nil && len(sigBytes) == rawP384SignatureLen {
+			if err == nil && len(sigBytes) == sigLen {
 				if parsed, err := ParsePublicKey(trusted.PublicKey); err == nil && parsed.KeyID == trusted.KeyID {
-					signatureValid = VerifyP384Signature(parsed.Key, signingMsg, sigBytes)
+					signatureValid = verifyParsedSignature(parsed, trusted.Algorithm, signingMsg, sigBytes)
 				}
 			}
 		}
@@ -150,11 +150,11 @@ func VerifyDSSE(
 				reasons = addReason(reasons, ReasonKeyIDMismatch)
 			}
 		} else {
-			if body.SignatureAlgorithm == AlgorithmECDSAP384SHA384 &&
-				trusted.Algorithm == AlgorithmECDSAP384SHA384 {
-				if sigBytes, err := decodeBase64Strict(sigEntry.Sig); err == nil && len(sigBytes) == rawP384SignatureLen {
+			if sigLen, ok := expectedSignatureLen(body.SignatureAlgorithm); ok &&
+				trusted.Algorithm == body.SignatureAlgorithm {
+				if sigBytes, err := decodeBase64Strict(sigEntry.Sig); err == nil && len(sigBytes) == sigLen {
 					if parsed, err := ParsePublicKey(trusted.PublicKey); err == nil && parsed.KeyID == trusted.KeyID {
-						signatureValid = VerifyP384Signature(parsed.Key, pae, sigBytes)
+						signatureValid = verifyParsedSignature(parsed, trusted.Algorithm, pae, sigBytes)
 					}
 				}
 			}

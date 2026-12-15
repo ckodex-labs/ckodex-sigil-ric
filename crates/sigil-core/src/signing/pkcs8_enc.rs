@@ -1,9 +1,12 @@
-//! Encrypted PKCS#8 (RFC 5958 / RFC 8018 PBES2) key custody helpers.
+//! Encrypted PKCS#8 (RFC 5958 / RFC 8018 PBES2) and authenticated
+//! Encrypt-then-MAC (`SIGIL AUTHENTICATED PRIVATE KEY`) key custody helpers.
 //!
-//! Pure-Rust implementation over `der` + `hmac` + `sha2` + `aes` + `cbc` with
-//! explicit `zeroize::Zeroizing` buffers for passphrases, derived keys, and
-//! decrypted PKCS#8 DER bytes. Rejects `hmacWithSHA1` (explicit or omitted)
-//! fail-closed.
+//! Enforces:
+//! - Rejects `hmacWithSHA1`, `AES-128-CBC`, `AES-192-CBC`, and PBKDF2
+//!   iteration counts `< 10_000` fail-closed.
+//! - Provides authenticated `AES-256-CBC` + `HMAC-SHA384` (PBKDF2-HMAC-SHA384
+//!   `>= 210_000`, default `600_000`) verifying the MAC in constant time before
+//!   attempting decryption.
 
 use cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use der::asn1::{ObjectIdentifier, OctetStringRef};
@@ -14,25 +17,31 @@ use zeroize::Zeroizing;
 
 use super::InvalidSigningKey;
 
-/// Default PBKDF2 iteration count for encrypting PKCS#8 private keys (OWASP P-384 / SHA-384).
+/// Default PBKDF2 iteration count for encrypting PKCS#8 private keys (OWASP SHA-384).
 pub const DEFAULT_PBKDF2_ITERATIONS: u32 = 210_000;
+/// Default PBKDF2 iteration count for authenticated sovereign custody envelopes.
+pub const DEFAULT_AUTHENTICATED_PBKDF2_ITERATIONS: u32 = 600_000;
+/// Minimum PBKDF2 iteration count accepted for authenticated custody envelopes.
+pub const MIN_AUTHENTICATED_PBKDF2_ITERATIONS: u32 = 210_000;
 const MIN_ENCRYPT_PBKDF2_ITERATIONS: u32 = 10_000;
+const MIN_DECRYPT_PBKDF2_ITERATIONS: u32 = 10_000;
 const MAX_PBKDF2_ITERATIONS: u32 = 5_000_000;
 const MIN_SALT_LEN: usize = 8;
 const MAX_SALT_LEN: usize = 1024;
 const AES_BLOCK_LEN: usize = 16;
+const AES256_KEY_LEN: usize = 32;
+const HMAC_SHA384_TAG_LEN: usize = 48;
+const AUTH_VERSION_V1: u8 = 0x01;
 const SALT_LEN: usize = 16;
 
 pub(crate) const ENCRYPTED_PRIVATE_KEY_LABEL: &str = "ENCRYPTED PRIVATE KEY";
+pub(crate) const AUTHENTICATED_PRIVATE_KEY_LABEL: &str = "SIGIL AUTHENTICATED PRIVATE KEY";
 
 const OID_PBES2: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.5.13");
 const OID_PBKDF2: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.5.12");
 const OID_HMAC_WITH_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.2.9");
 const OID_HMAC_WITH_SHA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.2.10");
 const OID_HMAC_WITH_SHA512: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.2.11");
-const OID_AES128_CBC_PAD: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.2");
-const OID_AES192_CBC_PAD: ObjectIdentifier =
-    ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.22");
 const OID_AES256_CBC_PAD: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.42");
 
@@ -69,28 +78,12 @@ enum Pbkdf2Prf {
     Sha512,
 }
 
-#[derive(Clone, Copy)]
-enum AesCbcScheme {
-    Aes128,
-    Aes192,
-    Aes256,
-}
-
-impl AesCbcScheme {
-    const fn key_len(self) -> usize {
-        match self {
-            Self::Aes128 => 16,
-            Self::Aes192 => 24,
-            Self::Aes256 => 32,
-        }
-    }
-}
-
-/// Return `true` when `pem` has an RFC 7468 `ENCRYPTED PRIVATE KEY` envelope.
+/// Return `true` when `pem` carries either PBES2 `ENCRYPTED PRIVATE KEY` or
+/// `SIGIL AUTHENTICATED PRIVATE KEY` custody armor.
 pub(crate) fn is_encrypted_pkcs8_pem(pem: &str) -> bool {
     matches!(
         pem_rfc7468::decode_label(pem.trim().as_bytes()),
-        Ok(ENCRYPTED_PRIVATE_KEY_LABEL)
+        Ok(ENCRYPTED_PRIVATE_KEY_LABEL | AUTHENTICATED_PRIVATE_KEY_LABEL)
     )
 }
 
@@ -115,7 +108,7 @@ pub(crate) fn encrypt_pkcs8_der_to_pem(
         passphrase.as_bytes(),
         &salt,
         iterations,
-        32,
+        AES256_KEY_LEN,
     )?;
     let ciphertext = encrypt_aes256_cbc(&key, &iv, pkcs8_der)?;
     let der = encode_pbes2_der(&salt, iterations, &iv, &ciphertext)?;
@@ -127,6 +120,55 @@ pub(crate) fn encrypt_pkcs8_der_to_pem(
     .map_err(|_| InvalidSigningKey)
 }
 
+/// Encrypt `pkcs8_der` into an authenticated Encrypt-then-MAC custody PEM
+/// (`version(1) || salt(16) || iters(4) || iv(16) || aes256_cbc_ct || hmac_sha384(48)`).
+pub(crate) fn encrypt_authenticated_pkcs8_der_to_pem(
+    pkcs8_der: &[u8],
+    passphrase: &str,
+    iterations: u32,
+) -> Result<Zeroizing<String>, InvalidSigningKey> {
+    if pkcs8_der.is_empty()
+        || passphrase.is_empty()
+        || !(MIN_AUTHENTICATED_PBKDF2_ITERATIONS..=MAX_PBKDF2_ITERATIONS).contains(&iterations)
+    {
+        return Err(InvalidSigningKey);
+    }
+    let mut salt = [0u8; SALT_LEN];
+    let mut iv = [0u8; AES_BLOCK_LEN];
+    getrandom::fill(&mut salt).map_err(|_| InvalidSigningKey)?;
+    getrandom::fill(&mut iv).map_err(|_| InvalidSigningKey)?;
+
+    let keys = derive_pbkdf2_key(
+        Pbkdf2Prf::Sha384,
+        passphrase.as_bytes(),
+        &salt,
+        iterations,
+        AES256_KEY_LEN * 2,
+    )?;
+    let (enc_key, mac_key) = keys.split_at(AES256_KEY_LEN);
+    let ciphertext = encrypt_aes256_cbc(enc_key, &iv, pkcs8_der)?;
+
+    let mut frame = Zeroizing::new(Vec::with_capacity(
+        1 + SALT_LEN + 4 + AES_BLOCK_LEN + ciphertext.len() + HMAC_SHA384_TAG_LEN,
+    ));
+    frame.push(AUTH_VERSION_V1);
+    frame.extend_from_slice(&salt);
+    frame.extend_from_slice(&iterations.to_be_bytes());
+    frame.extend_from_slice(&iv);
+    frame.extend_from_slice(&ciphertext);
+    let mut mac = Hmac::<Sha384>::new_from_slice(mac_key).map_err(|_| InvalidSigningKey)?;
+    mac.update(AUTHENTICATED_PRIVATE_KEY_LABEL.as_bytes());
+    mac.update(&frame);
+    frame.extend_from_slice(&mac.finalize().into_bytes());
+    pem_rfc7468::encode_string(
+        AUTHENTICATED_PRIVATE_KEY_LABEL,
+        pem_rfc7468::LineEnding::LF,
+        &frame,
+    )
+    .map(Zeroizing::new)
+    .map_err(|_| InvalidSigningKey)
+}
+
 pub(crate) fn decrypt_pkcs8_pem_to_der(
     pem: &str,
     passphrase: &str,
@@ -134,12 +176,23 @@ pub(crate) fn decrypt_pkcs8_pem_to_der(
     if passphrase.is_empty() {
         return Err(InvalidSigningKey);
     }
-    let (label, der) =
+    let (label, payload) =
         pem_rfc7468::decode_vec(pem.trim().as_bytes()).map_err(|_| InvalidSigningKey)?;
-    if label != ENCRYPTED_PRIVATE_KEY_LABEL {
-        return Err(InvalidSigningKey);
+    let payload = Zeroizing::new(payload);
+    match label {
+        ENCRYPTED_PRIVATE_KEY_LABEL => decrypt_pbes2_envelope(&payload, passphrase.as_bytes()),
+        AUTHENTICATED_PRIVATE_KEY_LABEL => {
+            decrypt_authenticated_envelope(&payload, passphrase.as_bytes())
+        }
+        _ => Err(InvalidSigningKey),
     }
-    let info = EncryptedPrivateKeyInfo::from_der(&der).map_err(|_| InvalidSigningKey)?;
+}
+
+fn decrypt_pbes2_envelope(
+    der: &[u8],
+    passphrase: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, InvalidSigningKey> {
+    let info = EncryptedPrivateKeyInfo::from_der(der).map_err(|_| InvalidSigningKey)?;
     if info.algorithm.oid != OID_PBES2 {
         return Err(InvalidSigningKey);
     }
@@ -147,18 +200,6 @@ pub(crate) fn decrypt_pkcs8_pem_to_der(
     let pbes2 = pbes2_raw
         .decode_as::<Pbes2Params<'_>>()
         .map_err(|_| InvalidSigningKey)?;
-    decrypt_pbes2(
-        &pbes2,
-        info.encrypted_data.as_bytes(),
-        passphrase.as_bytes(),
-    )
-}
-
-fn decrypt_pbes2(
-    pbes2: &Pbes2Params<'_>,
-    ciphertext: &[u8],
-    passphrase: &[u8],
-) -> Result<Zeroizing<Vec<u8>>, InvalidSigningKey> {
     if pbes2.kdf.oid != OID_PBKDF2 {
         return Err(InvalidSigningKey);
     }
@@ -168,10 +209,48 @@ fn decrypt_pbes2(
         .ok_or(InvalidSigningKey)?
         .decode_as::<Pbkdf2Params<'_>>()
         .map_err(|_| InvalidSigningKey)?;
-    let (scheme, iv) = parse_aes_cbc_scheme(&pbes2.scheme)?;
-    let (prf, iterations, salt) = validate_pbkdf2_params(&pbkdf2, scheme.key_len())?;
-    let key = derive_pbkdf2_key(prf, passphrase, salt, iterations, scheme.key_len())?;
-    decrypt_aes_cbc(scheme, &key, &iv, ciphertext)
+    let iv = parse_aes256_cbc_scheme(&pbes2.scheme)?;
+    let (prf, iterations, salt) = validate_pbkdf2_params(&pbkdf2, AES256_KEY_LEN)?;
+    let key = derive_pbkdf2_key(prf, passphrase, salt, iterations, AES256_KEY_LEN)?;
+    decrypt_aes256_cbc(&key, &iv, info.encrypted_data.as_bytes())
+}
+
+fn decrypt_authenticated_envelope(
+    frame: &[u8],
+    passphrase: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, InvalidSigningKey> {
+    let header_len = 1 + SALT_LEN + 4 + AES_BLOCK_LEN;
+    if frame.len() < header_len + AES_BLOCK_LEN + HMAC_SHA384_TAG_LEN || frame[0] != AUTH_VERSION_V1
+    {
+        return Err(InvalidSigningKey);
+    }
+    let (body, tag) = frame.split_at(frame.len() - HMAC_SHA384_TAG_LEN);
+    let salt = &body[1..1 + SALT_LEN];
+    let iter_bytes: [u8; 4] = body[1 + SALT_LEN..1 + SALT_LEN + 4]
+        .try_into()
+        .map_err(|_| InvalidSigningKey)?;
+    let iterations = u32::from_be_bytes(iter_bytes);
+    if !(MIN_AUTHENTICATED_PBKDF2_ITERATIONS..=MAX_PBKDF2_ITERATIONS).contains(&iterations) {
+        return Err(InvalidSigningKey);
+    }
+    let iv: [u8; AES_BLOCK_LEN] = body[1 + SALT_LEN + 4..header_len]
+        .try_into()
+        .map_err(|_| InvalidSigningKey)?;
+    let ciphertext = &body[header_len..];
+
+    let keys = derive_pbkdf2_key(
+        Pbkdf2Prf::Sha384,
+        passphrase,
+        salt,
+        iterations,
+        AES256_KEY_LEN * 2,
+    )?;
+    let (enc_key, mac_key) = keys.split_at(AES256_KEY_LEN);
+    let mut mac = Hmac::<Sha384>::new_from_slice(mac_key).map_err(|_| InvalidSigningKey)?;
+    mac.update(AUTHENTICATED_PRIVATE_KEY_LABEL.as_bytes());
+    mac.update(body);
+    mac.verify_slice(tag).map_err(|_| InvalidSigningKey)?;
+    decrypt_aes256_cbc(enc_key, &iv, ciphertext)
 }
 
 fn validate_pbkdf2_params<'a>(
@@ -182,7 +261,7 @@ fn validate_pbkdf2_params<'a>(
     if !(MIN_SALT_LEN..=MAX_SALT_LEN).contains(&salt.len()) {
         return Err(InvalidSigningKey);
     }
-    if !(1..=MAX_PBKDF2_ITERATIONS).contains(&params.iteration_count) {
+    if !(MIN_DECRYPT_PBKDF2_ITERATIONS..=MAX_PBKDF2_ITERATIONS).contains(&params.iteration_count) {
         return Err(InvalidSigningKey);
     }
     if let Some(klen) = params.key_length
@@ -213,28 +292,21 @@ fn parse_prf(prf: Option<&AlgorithmIdentifier<'_>>) -> Result<Pbkdf2Prf, Invalid
     }
 }
 
-fn parse_aes_cbc_scheme(
+fn parse_aes256_cbc_scheme(
     scheme: &AlgorithmIdentifier<'_>,
-) -> Result<(AesCbcScheme, [u8; AES_BLOCK_LEN]), InvalidSigningKey> {
-    let alg = if scheme.oid == OID_AES128_CBC_PAD {
-        AesCbcScheme::Aes128
-    } else if scheme.oid == OID_AES192_CBC_PAD {
-        AesCbcScheme::Aes192
-    } else if scheme.oid == OID_AES256_CBC_PAD {
-        AesCbcScheme::Aes256
-    } else {
+) -> Result<[u8; AES_BLOCK_LEN], InvalidSigningKey> {
+    if scheme.oid != OID_AES256_CBC_PAD {
         return Err(InvalidSigningKey);
-    };
+    }
     let iv_octet = scheme
         .parameters
         .ok_or(InvalidSigningKey)?
         .decode_as::<&OctetStringRef>()
         .map_err(|_| InvalidSigningKey)?;
-    let iv: [u8; AES_BLOCK_LEN] = iv_octet
+    iv_octet
         .as_bytes()
         .try_into()
-        .map_err(|_| InvalidSigningKey)?;
-    Ok((alg, iv))
+        .map_err(|_| InvalidSigningKey)
 }
 
 fn derive_pbkdf2_key(
@@ -291,7 +363,7 @@ fn encrypt_aes256_cbc(
     iv: &[u8; AES_BLOCK_LEN],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, InvalidSigningKey> {
-    let key_arr: &[u8; 32] = key.try_into().map_err(|_| InvalidSigningKey)?;
+    let key_arr: &[u8; AES256_KEY_LEN] = key.try_into().map_err(|_| InvalidSigningKey)?;
     let pad_len = AES_BLOCK_LEN - (plaintext.len() % AES_BLOCK_LEN);
     let mut buf = Zeroizing::new(vec![0u8; plaintext.len() + pad_len]);
     buf[..plaintext.len()].copy_from_slice(plaintext);
@@ -301,8 +373,7 @@ fn encrypt_aes256_cbc(
     Ok(ct.to_vec())
 }
 
-fn decrypt_aes_cbc(
-    scheme: AesCbcScheme,
+fn decrypt_aes256_cbc(
     key: &[u8],
     iv: &[u8; AES_BLOCK_LEN],
     ciphertext: &[u8],
@@ -310,30 +381,12 @@ fn decrypt_aes_cbc(
     if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(AES_BLOCK_LEN) {
         return Err(InvalidSigningKey);
     }
+    let key_arr: &[u8; AES256_KEY_LEN] = key.try_into().map_err(|_| InvalidSigningKey)?;
     let mut buf = Zeroizing::new(ciphertext.to_vec());
-    let pt_len = match scheme {
-        AesCbcScheme::Aes128 => {
-            let k: &[u8; 16] = key.try_into().map_err(|_| InvalidSigningKey)?;
-            cbc::Decryptor::<aes::Aes128>::new(k.into(), iv.into())
-                .decrypt_padded::<Pkcs7>(&mut buf)
-                .map_err(|_| InvalidSigningKey)?
-                .len()
-        }
-        AesCbcScheme::Aes192 => {
-            let k: &[u8; 24] = key.try_into().map_err(|_| InvalidSigningKey)?;
-            cbc::Decryptor::<aes::Aes192>::new(k.into(), iv.into())
-                .decrypt_padded::<Pkcs7>(&mut buf)
-                .map_err(|_| InvalidSigningKey)?
-                .len()
-        }
-        AesCbcScheme::Aes256 => {
-            let k: &[u8; 32] = key.try_into().map_err(|_| InvalidSigningKey)?;
-            cbc::Decryptor::<aes::Aes256>::new(k.into(), iv.into())
-                .decrypt_padded::<Pkcs7>(&mut buf)
-                .map_err(|_| InvalidSigningKey)?
-                .len()
-        }
-    };
+    let pt_len = cbc::Decryptor::<aes::Aes256>::new(key_arr.into(), iv.into())
+        .decrypt_padded::<Pkcs7>(&mut buf)
+        .map_err(|_| InvalidSigningKey)?
+        .len();
     Ok(Zeroizing::new(buf[..pt_len].to_vec()))
 }
 

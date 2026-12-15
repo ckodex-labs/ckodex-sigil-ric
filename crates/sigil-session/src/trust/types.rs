@@ -142,6 +142,16 @@ pub enum TrustError {
         "trust snapshot rollback detected: candidate version {candidate} < high-water mark {current}"
     )]
     RollbackDetected { current: u64, candidate: u64 },
+    #[error(
+        "trust snapshot equivocation at version {version}: committed {expected_digest}, candidate {actual_digest}"
+    )]
+    EquivocationDetected {
+        version: u64,
+        expected_digest: String,
+        actual_digest: String,
+    },
+    #[error("required established high-water mark state missing at {0}")]
+    MissingEstablishedState(String),
     #[error("high-water mark store failed: {0}")]
     HighWaterMarkIo(String),
     #[error("trust snapshot encoding failed: {0}")]

@@ -1,13 +1,14 @@
-//! Peer certificate identity extraction and tenant/operation authorization for mTLS.
+//! Peer certificate and Unix `SO_PEERCRED` identity extraction and authorization.
 //!
 //! When mTLS is active, every RPC extracts the verified leaf certificate from
 //! `request.peer_certs()` and enforces [`PeerAuthzPolicy`] before signing or
-//! verifying.
+//! verifying. Over a Unix Domain Socket, [`UdsConnectInfo`] peer credentials
+//! authenticate the caller without trusting request-supplied identity strings.
 
 use der::asn1::{Ia5StringRef, ObjectIdentifier, PrintableStringRef, Utf8StringRef};
 use der::{Decode as _, Encode as _, Tag, Tagged as _};
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha256, Sha384};
 use sigil_core::signing::hex_digest;
 use sigil_session::MAX_IDENTITY_LEN;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,9 +16,17 @@ use tonic::Request;
 use x509_cert::Certificate;
 use x509_cert::attr::AttributeTypeAndValue;
 use x509_cert::ext::pkix::name::{GeneralName, GeneralNames};
+use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage};
 
 const OID_COMMON_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.3");
+const OID_BASIC_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.19");
 const OID_SUBJECT_ALT_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.17");
+const OID_EXTENDED_KEY_USAGE: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.37");
+const OID_KP_CLIENT_AUTH: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.2");
+const OID_EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
+const OID_SECP256R1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
+const OID_ED25519: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.112");
+const OID_X25519: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.110");
 
 /// RPC operation gated by [`PeerAuthzPolicy`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,41 +35,69 @@ pub enum RpcOperation {
     Verify,
 }
 
-/// Verified identity attributes extracted from a peer X.509 certificate.
+/// Verified identity attributes extracted from a peer X.509 certificate or Unix socket.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerIdentity {
     pub subject_cn: Option<String>,
     pub uri_sans: Vec<String>,
     /// Lowercase hex SHA-256 of the peer certificate's DER SubjectPublicKeyInfo.
     pub spki_sha256: String,
+    /// Lowercase hex SHA-384 of the peer certificate's DER SubjectPublicKeyInfo.
+    pub spki_sha384: String,
+    /// Verified Unix UID from `SO_PEERCRED` when connected over a Unix socket.
+    pub uds_uid: Option<u32>,
+    /// Verified Unix GID from `SO_PEERCRED` when connected over a Unix socket.
+    pub uds_gid: Option<u32>,
 }
 
 impl PeerIdentity {
+    /// Construct a [`PeerIdentity`] from kernel Unix Domain Socket credentials.
+    #[must_use]
+    pub fn from_uds(uid: u32, gid: u32) -> Self {
+        Self {
+            subject_cn: None,
+            uri_sans: Vec::new(),
+            spki_sha256: String::new(),
+            spki_sha384: String::new(),
+            uds_uid: Some(uid),
+            uds_gid: Some(gid),
+        }
+    }
+
     /// Parse a DER-encoded X.509 leaf certificate into a [`PeerIdentity`].
     ///
+    /// Rejects CA certificates, certificates lacking `id-kp-clientAuth` EKU,
+    /// and 256-bit ECC (`P-256`, `Ed25519`, `X25519`) leaf keys fail-closed.
+    ///
     /// # Errors
-    /// Returns [`AuthzError::InvalidClientCert`] if DER parsing or SPKI
-    /// encoding fails.
+    /// Returns [`AuthzError::InvalidClientCert`] if DER parsing or leaf policy
+    /// validation fails.
     pub fn from_der(cert_der: &[u8]) -> Result<Self, AuthzError> {
         let cert = Certificate::from_der(cert_der)
             .map_err(|e| AuthzError::InvalidClientCert(e.to_string()))?;
+        validate_leaf_spki(&cert)?;
+        validate_leaf_constraints_and_eku(&cert)?;
         let spki_der = cert
             .tbs_certificate()
             .subject_public_key_info()
             .to_der()
             .map_err(|e| AuthzError::InvalidClientCert(e.to_string()))?;
         let spki_sha256 = hex_digest(&Sha256::digest(&spki_der));
+        let spki_sha384 = hex_digest(&Sha384::digest(&spki_der));
         let subject_cn = extract_subject_cn(&cert);
         let uri_sans = extract_uri_sans(&cert)?;
         Ok(Self {
             subject_cn,
             uri_sans,
             spki_sha256,
+            spki_sha384,
+            uds_uid: None,
+            uds_gid: None,
         })
     }
 
-    /// Canonical `caller_identity` stamped onto issued receipts under mTLS.
-    /// Prefers a valid URI SAN, then valid Subject CN, then `spki:<sha256>`.
+    /// Canonical `caller_identity` stamped onto issued receipts under mTLS or UDS.
+    /// Prefers a valid URI SAN, then valid Subject CN, UDS UID/GID, or `spki384:<sha384>` / `spki:<sha256>`.
     #[must_use]
     pub fn caller_identity(&self) -> String {
         if let Some(uri) = self.uri_sans.iter().find(|u| is_valid_caller_identity(u)) {
@@ -73,8 +110,64 @@ impl PeerIdentity {
         {
             return cn.to_string();
         }
-        format!("spki:{}", self.spki_sha256)
+        if let (Some(uid), Some(gid)) = (self.uds_uid, self.uds_gid) {
+            return format!("uds:uid={uid}:gid={gid}");
+        }
+        if !self.spki_sha256.is_empty() {
+            return format!("spki:{}", self.spki_sha256);
+        }
+        format!("spki384:{}", self.spki_sha384)
     }
+}
+
+fn validate_leaf_spki(cert: &Certificate) -> Result<(), AuthzError> {
+    let spki = cert.tbs_certificate().subject_public_key_info();
+    let alg = &spki.algorithm;
+    if alg.oid == OID_ED25519 || alg.oid == OID_X25519 {
+        return Err(AuthzError::InvalidClientCert(
+            "256-bit ECC leaf certificate key (Ed25519/X25519) is forbidden".into(),
+        ));
+    }
+    if alg.oid == OID_EC_PUBLIC_KEY
+        && let Some(params) = &alg.parameters
+        && let Ok(curve_oid) = params.decode_as::<ObjectIdentifier>()
+        && curve_oid == OID_SECP256R1
+    {
+        return Err(AuthzError::InvalidClientCert(
+            "256-bit ECC leaf certificate key (P-256) is forbidden".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_leaf_constraints_and_eku(cert: &Certificate) -> Result<(), AuthzError> {
+    let extensions = cert.tbs_certificate().extensions().ok_or_else(|| {
+        AuthzError::InvalidClientCert("client certificate missing required X.509 extensions".into())
+    })?;
+    let mut has_client_auth_eku = false;
+    for ext in extensions {
+        if ext.extn_id == OID_BASIC_CONSTRAINTS {
+            let bc = BasicConstraints::from_der(ext.extn_value.as_bytes())
+                .map_err(|e| AuthzError::InvalidClientCert(format!("BasicConstraints: {e}")))?;
+            if bc.ca {
+                return Err(AuthzError::InvalidClientCert(
+                    "CA certificate rejected as client leaf identity".into(),
+                ));
+            }
+        } else if ext.extn_id == OID_EXTENDED_KEY_USAGE {
+            let eku = ExtendedKeyUsage::from_der(ext.extn_value.as_bytes())
+                .map_err(|e| AuthzError::InvalidClientCert(format!("EKU: {e}")))?;
+            if eku.0.contains(&OID_KP_CLIENT_AUTH) {
+                has_client_auth_eku = true;
+            }
+        }
+    }
+    if !has_client_auth_eku {
+        return Err(AuthzError::InvalidClientCert(
+            "client certificate missing id-kp-clientAuth EKU".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Permissions granted to one authenticated peer identity.
@@ -102,8 +195,9 @@ impl PeerPermissions {
     }
 }
 
-/// Authorization policy mapping verified peer identities (Subject CN, URI SAN,
-/// or SPKI SHA-256) to allowed RPC operations and tenant IDs.
+/// Authorization policy mapping verified peer identities (`spki384:...`, SPKI
+/// SHA-256, `uds:uid=...`, URI SAN, or Subject CN) to allowed RPC operations
+/// and tenant IDs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PeerAuthzPolicy {
     pub peers: BTreeMap<String, PeerPermissions>,
@@ -179,14 +273,11 @@ impl PeerAuthzPolicy {
         Ok(())
     }
 
-    /// Look up permissions for `peer` by SPKI SHA-256, URI SAN, or Subject CN.
+    /// Look up permissions for `peer` by SPKI SHA-384, SPKI SHA-256, UDS UID/GID,
+    /// URI SAN, or Subject CN.
     #[must_use]
     pub fn lookup(&self, peer: &PeerIdentity) -> Option<&PeerPermissions> {
-        if let Some(perms) = self
-            .peers
-            .get(&peer.spki_sha256)
-            .or_else(|| self.peers.get(&format!("spki:{}", peer.spki_sha256)))
-        {
+        if let Some(perms) = self.lookup_spki_or_uds(peer) {
             return Some(perms);
         }
         for uri in &peer.uri_sans {
@@ -199,6 +290,33 @@ impl PeerAuthzPolicy {
                 .get(cn)
                 .or_else(|| self.peers.get(&format!("cn:{cn}")))
         })
+    }
+
+    fn lookup_spki_or_uds(&self, peer: &PeerIdentity) -> Option<&PeerPermissions> {
+        if !peer.spki_sha384.is_empty()
+            && let Some(p) = self.peers.get(&format!("spki384:{}", peer.spki_sha384))
+        {
+            return Some(p);
+        }
+        if !peer.spki_sha256.is_empty()
+            && let Some(p) = self
+                .peers
+                .get(&peer.spki_sha256)
+                .or_else(|| self.peers.get(&format!("spki:{}", peer.spki_sha256)))
+        {
+            return Some(p);
+        }
+        if let Some(uid) = peer.uds_uid {
+            if let Some(gid) = peer.uds_gid
+                && let Some(p) = self.peers.get(&format!("uds:uid={uid}:gid={gid}"))
+            {
+                return Some(p);
+            }
+            if let Some(p) = self.peers.get(&format!("uds:uid={uid}")) {
+                return Some(p);
+            }
+        }
+        None
     }
 
     /// Authorize `peer` for `op` and optional `tenant_id`.
@@ -241,22 +359,35 @@ pub enum AuthzError {
     TenantDenied(String),
 }
 
-/// Extract the leaf [`PeerIdentity`] from a tonic request's TLS peer certs.
-/// Returns `Ok(None)` when the connection has no TLS peer certs (plaintext).
+/// Extract the leaf [`PeerIdentity`] from a tonic request's TLS peer certs or
+/// Unix Domain Socket `SO_PEERCRED` credentials.
+/// Returns `Ok(None)` when the connection is plaintext TCP.
 ///
 /// # Errors
-/// Returns [`AuthzError::MissingClientCert`] if `peer_certs()` is an empty
-/// slice or [`AuthzError::InvalidClientCert`] if the leaf DER fails to parse.
+/// Returns [`AuthzError::MissingClientCert`] if `peer_certs()` is empty or
+/// `UdsConnectInfo` lacks credentials, or [`AuthzError::InvalidClientCert`]
+/// if the leaf certificate DER fails validation.
 pub fn peer_identity_from_request<T>(
     request: &Request<T>,
 ) -> Result<Option<PeerIdentity>, AuthzError> {
-    let Some(certs) = request.peer_certs() else {
-        return Ok(None);
-    };
-    let Some(leaf) = certs.first() else {
-        return Err(AuthzError::MissingClientCert);
-    };
-    PeerIdentity::from_der(leaf.as_ref()).map(Some)
+    if let Some(tls) = request.extensions().get::<crate::tls::SovereignTlsInfo>() {
+        let Some(certs) = tls.certs.as_ref() else {
+            return Err(AuthzError::MissingClientCert);
+        };
+        let Some(leaf) = certs.first() else {
+            return Err(AuthzError::MissingClientCert);
+        };
+        return PeerIdentity::from_der(leaf.as_ref()).map(Some);
+    }
+    #[cfg(unix)]
+    if let Some(uds) = request
+        .extensions()
+        .get::<tonic::transport::server::UdsConnectInfo>()
+    {
+        let cred = uds.peer_cred.ok_or(AuthzError::MissingClientCert)?;
+        return Ok(Some(PeerIdentity::from_uds(cred.uid(), cred.gid())));
+    }
+    Ok(None)
 }
 
 fn is_valid_caller_identity(value: &str) -> bool {

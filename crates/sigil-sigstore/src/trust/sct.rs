@@ -17,18 +17,26 @@ use crate::trust::ecdsa::verify_cert_prehash;
 use crate::trust::types::{TrustError, TrustRoot};
 use der::asn1::OctetString;
 use der::{Decode as _, Encode as _};
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha256, Sha384};
 use x509_cert::certificate::Certificate;
 
 /// OID 1.3.6.1.4.1.11129.2.4.2 — embedded SCT list extension (RFC 6962 §3.3).
 const SCT_LIST_OID: const_oid::ObjectIdentifier =
     const_oid::ObjectIdentifier::new_unwrap("1.3.6.1.4.1.11129.2.4.2");
 
+#[derive(Clone, Copy)]
+enum SctHashAlg {
+    #[cfg(feature = "legacy-public-sigstore-p256")]
+    Sha256,
+    Sha384,
+}
+
 /// A parsed RFC 6962 v1 SCT.
 struct Sct {
     log_id: [u8; 32],
     timestamp_ms: u64,
     extensions: Vec<u8>,
+    hash_alg: SctHashAlg,
     signature_der: Vec<u8>,
 }
 
@@ -95,11 +103,13 @@ fn parse_sct(bytes: &[u8]) -> Result<Sct, TrustError> {
         .filter(|d| *d + 4 <= bytes.len())
         .ok_or_else(|| sct_err("SCT extensions overrun entry"))?;
     let extensions = bytes[43..ds].to_vec();
-    // DigitallySigned: hash_alg must be 4 (SHA-256), sig_alg 3 (ECDSA) —
-    // the only pairing Sigstore CT logs issue.
-    if bytes[ds] != 4 {
-        return Err(sct_err("SCT hash algorithm is not SHA-256"));
-    }
+    let hash_alg = match bytes[ds] {
+        #[cfg(feature = "legacy-public-sigstore-p256")]
+        4 => SctHashAlg::Sha256,
+        5 => SctHashAlg::Sha384,
+        4 => return Err(sct_err("SCT SHA-256 hash disabled in sovereign mode")),
+        _ => return Err(sct_err("unsupported SCT hash algorithm")),
+    };
     if bytes[ds + 1] != 3 {
         return Err(sct_err("SCT signature algorithm is not ECDSA"));
     }
@@ -111,6 +121,7 @@ fn parse_sct(bytes: &[u8]) -> Result<Sct, TrustError> {
         log_id,
         timestamp_ms,
         extensions,
+        hash_alg,
         signature_der: bytes[ds + 4..].to_vec(),
     })
 }
@@ -269,7 +280,12 @@ fn sct_verifies(
         return Ok(false);
     };
     let input = sct_signature_input(sct, issuer_spki_der, precert)?;
-    Ok(verify_cert_prehash(key_der, &Sha256::digest(&input), &sct.signature_der).is_ok())
+    let digest: Vec<u8> = match sct.hash_alg {
+        #[cfg(feature = "legacy-public-sigstore-p256")]
+        SctHashAlg::Sha256 => Sha256::digest(&input).to_vec(),
+        SctHashAlg::Sha384 => Sha384::digest(&input).to_vec(),
+    };
+    Ok(verify_cert_prehash(key_der, &digest, &sct.signature_der).is_ok())
 }
 
 #[cfg(test)]
@@ -282,6 +298,7 @@ mod sct_encoding_tests {
             log_id: [0u8; 32],
             timestamp_ms: 1_700_000_000_000,
             extensions: vec![],
+            hash_alg: SctHashAlg::Sha384,
             signature_der: vec![],
         };
         let precert = [0x30u8; 300];

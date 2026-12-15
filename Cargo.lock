@@ -1746,19 +1746,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
-name = "p256"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
-dependencies = [
- "ecdsa",
- "elliptic-curve",
- "primefield",
- "primeorder",
- "sha2",
-]
-
-[[package]]
 name = "p384"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2606,6 +2593,7 @@ dependencies = [
  "sigil-vt",
  "tempfile",
  "toml",
+ "zeroize",
 ]
 
 [[package]]
@@ -2647,6 +2635,8 @@ dependencies = [
 name = "sigil-ffi"
 version = "0.5.0"
 dependencies = [
+ "base64 0.23.1",
+ "sigil-core",
  "sigil-tokenizer",
 ]
 
@@ -2655,13 +2645,17 @@ name = "sigil-grpc"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "clap",
  "der 0.8.3",
- "p256",
+ "hyper-util",
  "p384",
  "prost",
  "protox",
  "rustix",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2",
@@ -2669,6 +2663,7 @@ dependencies = [
  "sigil-session",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tonic",
  "tonic-health",
@@ -2782,7 +2777,6 @@ dependencies = [
  "const-oid 0.10.3",
  "der 0.8.3",
  "hex",
- "p256",
  "p384",
  "reqwest",
  "serde",

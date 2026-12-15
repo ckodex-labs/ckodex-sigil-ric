@@ -1,7 +1,9 @@
 use super::{CheckStatus, VerificationCheck, VerificationReason};
 use sigil_core::attestation::{DsseEnvelope, PAYLOAD_TYPE};
 use sigil_core::receipt::ReceiptVerifyError;
-use sigil_core::signing::{ReceiptSignature, SignatureVerifyError, verifying_key_id_inline};
+use sigil_core::signing::{
+    ReceiptSignature, SignatureVerifyError, verifying_key_algorithm_inline, verifying_key_id_inline,
+};
 
 pub(crate) fn push_check(
     checks: &mut Vec<VerificationCheck>,
@@ -85,9 +87,10 @@ fn check_verification_key(
     reasons: &mut Vec<VerificationReason>,
 ) -> Option<String> {
     let parsed_kid = verifying_key_id_inline(key).ok();
+    let alg = verifying_key_algorithm_inline(key).unwrap_or("unknown");
     let ok_detail = parsed_kid
         .as_deref()
-        .map(|kid| format!("parsed ECDSA P-384 verification key (key_id {kid})"))
+        .map(|kid| format!("parsed {alg} verification key (key_id {kid})"))
         .unwrap_or_default();
     push_bool_check(
         checks,
@@ -95,7 +98,7 @@ fn check_verification_key(
         "verification_key",
         parsed_kid.is_some(),
         ok_detail,
-        "invalid verification key encoding (expected 194-hex SEC1 point or SPKI PEM)",
+        "invalid verification key encoding (expected P-384, ML-DSA-65, or ML-DSA-87 key)",
         "invalid_key",
     );
     parsed_kid
@@ -107,7 +110,10 @@ fn evaluate_receipt_metadata(
     checks: &mut Vec<VerificationCheck>,
     reasons: &mut Vec<VerificationReason>,
 ) -> (bool, Option<String>) {
-    let supported = sig.algorithm == "ecdsa-p384-sha384" || sig.algorithm == "ml-dsa-65";
+    let supported = matches!(
+        sig.algorithm.as_str(),
+        "ecdsa-p384-sha384" | "ml-dsa-65" | "ml-dsa-87"
+    );
     let alg_ok = push_bool_check(
         checks,
         reasons,

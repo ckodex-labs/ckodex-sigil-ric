@@ -86,11 +86,14 @@ fn verify_message_digest(
     bundle: &SigstoreBundle,
     message: &[u8],
 ) -> Result<(), SignatureVerifyError> {
-    use sha2::{Digest as _, Sha256, Sha384};
+    #[cfg(feature = "legacy-public-sigstore-p256")]
+    use sha2::Sha256;
+    use sha2::{Digest as _, Sha384};
     let expected = base64::engine::general_purpose::STANDARD
         .decode(&bundle.message_signature.message_digest.digest)
         .map_err(|_| SignatureVerifyError::InvalidSignature)?;
     let actual: Vec<u8> = match bundle.message_signature.message_digest.algorithm.as_str() {
+        #[cfg(feature = "legacy-public-sigstore-p256")]
         "SHA2_256" | "sha256" => Sha256::digest(message).to_vec(),
         "SHA2_384" | "sha384" => Sha384::digest(message).to_vec(),
         other => {

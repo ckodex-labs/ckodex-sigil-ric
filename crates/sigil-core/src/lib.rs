@@ -19,6 +19,7 @@ pub mod scan;
 pub mod signing;
 pub mod sink;
 mod sink_async;
+mod sink_chain;
 pub mod taint;
 pub mod terminal;
 pub use sigil_tokenizer as tokenizer_ffi;
@@ -43,13 +44,15 @@ pub use signing::{
     verify_receipt_signature_aws_lc_returning_key_id,
 };
 pub use signing::{
-    EcdsaP384Signer, ML_DSA_65_ALGORITHM, MlDsa65Signer, ReceiptSignature, ReceiptSigner,
-    SignatureVerifyError,
+    DEFAULT_AUTHENTICATED_PBKDF2_ITERATIONS, EcdsaP384Signer, MIN_AUTHENTICATED_PBKDF2_ITERATIONS,
+    ML_DSA_65_ALGORITHM, ML_DSA_87_ALGORITHM, MlDsa65Signer, MlDsa87Signer, ReceiptSignature,
+    ReceiptSigner, SignatureVerifyError, verifying_key_algorithm_inline,
 };
 pub use sink::{
-    AsyncEvidenceConfig, AsyncEvidenceSink, AsyncEvidenceStats, DEFAULT_EVIDENCE_MAX_BATCH_SIZE,
+    AsyncEvidenceConfig, AsyncEvidenceSink, AsyncEvidenceStats, ChainVerificationSummary,
+    ChainedEvidenceRecord, ChainedEvidenceSink, DEFAULT_EVIDENCE_MAX_BATCH_SIZE,
     DEFAULT_EVIDENCE_QUEUE_CAPACITY, EvidenceBackpressure, EvidenceSink, JsonlEvidenceSink,
-    MAX_EVIDENCE_MAX_BATCH_SIZE, MAX_EVIDENCE_QUEUE_CAPACITY,
+    MAX_EVIDENCE_MAX_BATCH_SIZE, MAX_EVIDENCE_QUEUE_CAPACITY, verify_evidence_chain,
 };
 pub use types::{
     BoundaryContext, ByteRange, ByteSegment, DlpAction, DlpFinding, DlpKind, EntropyProfile,

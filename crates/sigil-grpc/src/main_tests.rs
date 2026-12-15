@@ -137,6 +137,9 @@ fn startup_supports_encrypted_pkcs8_and_crypto_backend() {
 fn default_test_args(dir: &Path) -> Args {
     Args {
         listen: "127.0.0.1:50061".parse().expect("addr"),
+        #[cfg(unix)]
+        listen_unix: None,
+        sovereign: false,
         signing_key: dir.join("k.pem"),
         signing_key_passphrase_file: None,
         crypto_backend: CryptoBackend::PureRust,
@@ -192,6 +195,22 @@ fn security_and_telemetry_config_validation() {
         validate_listen_policy(non_loopback, &policy).is_ok()
             && validate_listen_policy(non_loopback, &ListenPolicy::LoopbackPlaintext).is_err()
     );
+
+    // --sovereign rejects loopback plaintext, classical backend, and unencrypted keys.
+    let mut sov_plain = default_test_args(&dir.0);
+    sov_plain.sovereign = true;
+    sov_plain.crypto_backend = CryptoBackend::MlDsa65;
+    sov_plain.signing_key_passphrase_file = Some(dir.0.join("pass.txt"));
+    assert!(load_security_config(&sov_plain).is_err());
+
+    let mut sov_classical = args;
+    sov_classical.sovereign = true;
+    sov_classical.crypto_backend = CryptoBackend::PureRust;
+    sov_classical.signing_key_passphrase_file = Some(dir.0.join("pass.txt"));
+    assert!(load_security_config(&sov_classical).is_err());
+
+    sov_classical.crypto_backend = CryptoBackend::MlDsa65;
+    assert!(load_security_config(&sov_classical).is_ok());
 }
 
 #[test]
@@ -314,32 +333,79 @@ struct TestRawCert {
     signature: der::asn1::BitString,
 }
 
-fn build_test_cert_der(cn: Option<&str>, san_bytes: Option<Vec<u8>>) -> Vec<u8> {
-    use der::asn1::{BitString, ObjectIdentifier, OctetString, UtcTime};
+fn build_test_extensions(
+    san_bytes: Option<Vec<u8>>,
+    include_client_eku: bool,
+    ca: bool,
+) -> Vec<x509_cert::ext::Extension> {
+    use der::Encode as _;
+    use der::asn1::{ObjectIdentifier, OctetString};
+    use x509_cert::ext::Extension;
+    use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage};
+
+    let mut exts = Vec::new();
+    if ca {
+        exts.push(Extension {
+            extn_id: ObjectIdentifier::new_unwrap("2.5.29.19"),
+            critical: true,
+            extn_value: OctetString::new(
+                BasicConstraints {
+                    ca: true,
+                    path_len_constraint: None,
+                }
+                .to_der()
+                .expect("bc"),
+            )
+            .expect("octet"),
+        });
+    }
+    if include_client_eku {
+        exts.push(Extension {
+            extn_id: ObjectIdentifier::new_unwrap("2.5.29.37"),
+            critical: false,
+            extn_value: OctetString::new(
+                ExtendedKeyUsage(vec![ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.2")])
+                    .to_der()
+                    .expect("eku"),
+            )
+            .expect("octet"),
+        });
+    }
+    if let Some(raw) = san_bytes {
+        exts.push(Extension {
+            extn_id: ObjectIdentifier::new_unwrap("2.5.29.17"),
+            critical: false,
+            extn_value: OctetString::new(raw).expect("octet"),
+        });
+    }
+    exts
+}
+
+fn build_test_cert_der(
+    cn: Option<&str>,
+    san_bytes: Option<Vec<u8>>,
+    include_client_eku: bool,
+    ca: bool,
+) -> Vec<u8> {
+    use der::asn1::{BitString, ObjectIdentifier, UtcTime};
     use der::{Decode as _, Encode as _};
-    use p256::ecdsa::{Signature as P256Sig, SigningKey as P256Key, signature::Signer as _};
-    use p256::pkcs8::EncodePublicKey as _;
+    use p384::ecdsa::{Signature as P384Sig, SigningKey as P384Key, signature::Signer as _};
+    use p384::pkcs8::EncodePublicKey as _;
     use std::str::FromStr as _;
     use std::time::Duration;
     use x509_cert::certificate::Version;
     use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
     use x509_cert::time::{Time, Validity};
-    use x509_cert::{ext::Extension, name::Name, serial_number::SerialNumber};
+    use x509_cert::{name::Name, serial_number::SerialNumber};
 
-    let key = P256Key::from_slice(&[7u8; 32]).expect("p256 key");
+    let key = P384Key::from_slice(&[7u8; 48]).expect("p384 key");
     let spki_der = key.verifying_key().to_public_key_der().expect("spki");
     let alg = AlgorithmIdentifierOwned {
-        oid: ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2"),
+        oid: ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.3"),
         parameters: None,
     };
     let utc = |s| Time::UtcTime(UtcTime::from_unix_duration(Duration::from_secs(s)).expect("t"));
-    let extensions = san_bytes.map(|raw| {
-        vec![Extension {
-            extn_id: ObjectIdentifier::new_unwrap("2.5.29.17"),
-            critical: false,
-            extn_value: OctetString::new(raw).expect("octet"),
-        }]
-    });
+    let exts = build_test_extensions(san_bytes, include_client_eku, ca);
     let tbs = TestRawTbs {
         version: Version::V3,
         serial_number: SerialNumber::new(&[1]).expect("serial"),
@@ -350,9 +416,9 @@ fn build_test_cert_der(cn: Option<&str>, san_bytes: Option<Vec<u8>>) -> Vec<u8> 
             .expect("sub"),
         subject_public_key_info: SubjectPublicKeyInfoOwned::from_der(spki_der.as_bytes())
             .expect("spki"),
-        extensions,
+        extensions: (!exts.is_empty()).then_some(exts),
     };
-    let sig: P256Sig = key.sign(&tbs.to_der().expect("tbs"));
+    let sig: P384Sig = key.sign(&tbs.to_der().expect("tbs"));
     TestRawCert {
         tbs_certificate: tbs,
         signature_algorithm: alg,
@@ -374,12 +440,26 @@ fn peer_identity_from_der_rejects_malformed_and_extracts_valid() {
     )]
     .to_der()
     .expect("san der");
-    let valid_der = build_test_cert_der(Some("gw-cn"), Some(san));
+    let valid_der = build_test_cert_der(Some("gw-cn"), Some(san.clone()), true, false);
     let parsed = PeerIdentity::from_der(&valid_der).expect("valid cert");
     assert_eq!(parsed.subject_cn.as_deref(), Some("gw-cn"));
     assert_eq!(parsed.uri_sans, vec!["spiffe://sigil.local/gw"]);
     assert_eq!(parsed.spki_sha256.len(), 64);
+    assert_eq!(parsed.spki_sha384.len(), 96);
 
+    assert!(matches!(
+        PeerIdentity::from_der(&build_test_cert_der(
+            Some("gw-cn"),
+            Some(san.clone()),
+            false,
+            false
+        )),
+        Err(AuthzError::InvalidClientCert(_))
+    ));
+    assert!(matches!(
+        PeerIdentity::from_der(&build_test_cert_der(Some("ca"), Some(san), true, true)),
+        Err(AuthzError::InvalidClientCert(_))
+    ));
     assert!(matches!(
         PeerIdentity::from_der(&[]),
         Err(AuthzError::InvalidClientCert(_))
@@ -392,7 +472,7 @@ fn peer_identity_from_der_rejects_malformed_and_extracts_valid() {
         PeerIdentity::from_der(&valid_der[..valid_der.len() / 2]),
         Err(AuthzError::InvalidClientCert(_))
     ));
-    let bad_san_der = build_test_cert_der(Some("gw-cn"), Some(vec![0x30, 0x80, 0xff]));
+    let bad_san_der = build_test_cert_der(Some("gw-cn"), Some(vec![0x30, 0x80, 0xff]), true, false);
     assert!(matches!(
         PeerIdentity::from_der(&bad_san_der),
         Err(AuthzError::InvalidClientCert(_))
@@ -407,6 +487,9 @@ fn caller_identity_prefers_uri_san_then_subject_cn_then_spki() {
         subject_cn: Some("gw-cn".into()),
         uri_sans: vec!["spiffe://sigil.local/gw".into()],
         spki_sha256: "ab".repeat(32),
+        spki_sha384: "ef".repeat(48),
+        uds_uid: None,
+        uds_gid: None,
     };
     assert_eq!(id.caller_identity(), "spiffe://sigil.local/gw");
 
@@ -432,12 +515,17 @@ fn peer_authz_policy_lookup_precedence() {
         tenants: BTreeSet::from([tag.to_string()]),
     };
     let spki = "cd".repeat(32);
+    let spki384 = "ef".repeat(48);
     let peer = PeerIdentity {
         subject_cn: Some("gw-cn".into()),
         uri_sans: vec!["spiffe://sigil.local/gw".into()],
         spki_sha256: spki.clone(),
+        spki_sha384: spki384.clone(),
+        uds_uid: None,
+        uds_gid: None,
     };
     let mut map = BTreeMap::new();
+    map.insert(format!("spki384:{spki384}"), perms("spki384"));
     map.insert(spki.clone(), perms("raw-spki"));
     map.insert(format!("spki:{spki}"), perms("prefixed-spki"));
     map.insert("spiffe://sigil.local/gw".into(), perms("uri-san"));
@@ -446,15 +534,16 @@ fn peer_authz_policy_lookup_precedence() {
 
     let mut policy = PeerAuthzPolicy { peers: map };
     for (removed_key, expected_tag) in [
-        (spki.as_str(), "raw-spki"),
-        (&format!("spki:{spki}"), "prefixed-spki"),
-        ("spiffe://sigil.local/gw", "uri-san"),
-        ("gw-cn", "raw-cn"),
-        ("cn:gw-cn", "prefixed-cn"),
+        (format!("spki384:{spki384}"), "spki384"),
+        (spki.clone(), "raw-spki"),
+        (format!("spki:{spki}"), "prefixed-spki"),
+        ("spiffe://sigil.local/gw".to_string(), "uri-san"),
+        ("gw-cn".to_string(), "raw-cn"),
+        ("cn:gw-cn".to_string(), "prefixed-cn"),
     ] {
         let found = policy.lookup(&peer).expect("match");
         assert!(found.tenants.contains(expected_tag));
-        policy.peers.remove(removed_key);
+        policy.peers.remove(&removed_key);
     }
     assert!(policy.lookup(&peer).is_none());
 }
@@ -547,5 +636,71 @@ fn startup_supports_ml_dsa_65_encrypted_key_and_trust_snapshot() {
     let (k, p, s, r, st) = write_ml_dsa_fixture(&dir.0, &key, &root);
     let startup = load_startup_state(&k, Some(&p), CryptoBackend::MlDsa65, &s, &r, &st, 1_500)
         .expect("ml-dsa-65 startup");
+    assert_eq!(startup.signer_key_id, key.key_id());
+}
+
+fn write_ml_dsa87_fixture(
+    dir: &Path,
+    key: &MlDsa87Signer,
+    root: &MlDsa87Signer,
+) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+    let (key_path, pass_path) = (dir.join("mldsa87.auth.pem"), dir.join("mldsa87.pass"));
+    let auth_pem = key
+        .to_authenticated_pkcs8_pem_with_iterations(
+            "sovereign-pqc-pass",
+            sigil_core::signing::MIN_AUTHENTICATED_PBKDF2_ITERATIONS,
+        )
+        .expect("auth pem");
+    fs::write(&key_path, auth_pem.as_str()).expect("write key");
+    fs::write(&pass_path, "sovereign-pqc-pass\n").expect("write pass");
+    let snap = TrustSnapshot {
+        snapshot_id: "snap-pqc-87".into(),
+        version: 1,
+        issued_at_unix: 1_000,
+        expires_unix: 2_000,
+        max_age_secs: 1_000,
+        keys: vec![TrustedKey {
+            key_id: key.key_id(),
+            spki_key_id: spki_key_id_for_ml_dsa87_signer(key).expect("spki"),
+            algorithm: key.algorithm(),
+            public_key: key.public_key_pem().expect("pub"),
+            revocation: RevocationStatus::Good,
+            valid_from_unix: 900,
+            valid_until_unix: Some(3_000),
+            revoked_at_unix: None,
+        }],
+    };
+    let policy = TrustRootPolicy {
+        threshold: 1,
+        root_keys: vec![RootTrustKey {
+            key_id: root.key_id(),
+            algorithm: root.algorithm(),
+            public_key: root.public_key_pem().expect("root pub"),
+        }],
+    };
+    let (snap_path, root_path, state_dir) = (
+        dir.join("snap87.json"),
+        dir.join("root87.json"),
+        dir.join("state87"),
+    );
+    let snap_bytes = SignedTrustSnapshot::sign(&snap, &[root])
+        .expect("sign")
+        .to_json()
+        .expect("json");
+    fs::write(&snap_path, snap_bytes).expect("write snap");
+    fs::write(&root_path, serde_json::to_vec(&policy).expect("json")).expect("write root");
+    (key_path, pass_path, snap_path, root_path, state_dir)
+}
+
+#[test]
+fn startup_supports_ml_dsa_87_authenticated_key_and_trust_snapshot() {
+    let dir = temp_dir();
+    let (key, root) = (
+        MlDsa87Signer::from_seed(&[21u8; 32]),
+        MlDsa87Signer::from_seed(&[88u8; 32]),
+    );
+    let (k, p, s, r, st) = write_ml_dsa87_fixture(&dir.0, &key, &root);
+    let startup = load_startup_state(&k, Some(&p), CryptoBackend::MlDsa87, &s, &r, &st, 1_500)
+        .expect("ml-dsa-87 startup");
     assert_eq!(startup.signer_key_id, key.key_id());
 }

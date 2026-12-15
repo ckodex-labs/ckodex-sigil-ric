@@ -290,9 +290,11 @@ async fn flush_serialized_batch(
 }
 
 fn flush_metrics_snapshot(metrics_enabled: bool, path: Option<&Path>, metrics: &TelemetryMetrics) {
-    if metrics_enabled && let Some(target) = path {
-        let text = metrics.snapshot().render_prometheus();
-        let _ = write_prometheus_text(target, &text);
+    if metrics_enabled
+        && let Some(target) = path
+        && write_prometheus_text(target, &metrics.snapshot().render_prometheus()).is_err()
+    {
+        metrics.record_telemetry_dropped();
     }
 }
 

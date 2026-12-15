@@ -3,26 +3,30 @@
 
 use crate::proto::session_evidence_service_server::SessionEvidenceServiceServer;
 use crate::service::SessionEvidence;
+use crate::tls::{SovereignTlsStream, build_sovereign_server_config};
 use sigil_core::signing::EcdsaP384Signer;
 use sigil_session::{
     Freshness, KeyValidity, RevocationStatus, TrustSnapshot, spki_key_id_for_signer,
 };
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::future::Future;
 use std::io::Write as _;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Semaphore, mpsc, watch};
+use tokio_rustls::TlsAcceptor;
 use tokio_stream::StreamExt as _;
-use tokio_stream::wrappers::TcpListenerStream;
-use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
+use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
+use tonic::transport::Server;
 use tonic_health::ServingStatus;
 use tonic_health::server::HealthReporter;
 use tower::limit::ConcurrencyLimitLayer;
+use zeroize::Zeroizing;
 
 /// Upper bound for one request or response, artifact bytes included.
 pub const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
@@ -32,13 +36,37 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION: usize = 8;
 /// Default HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` per connection.
 pub const DEFAULT_MAX_CONCURRENT_STREAMS: u32 = 64;
+const DEFAULT_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONCURRENT_TLS_HANDSHAKES: usize = 64;
 
 /// Static-CA mutual TLS material for non-loopback or authenticated binds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MtlsConfig {
     pub server_cert_pem: Vec<u8>,
-    pub server_key_pem: Vec<u8>,
+    pub server_key_pem: Zeroizing<Vec<u8>>,
     pub client_ca_pem: Vec<u8>,
+}
+
+impl MtlsConfig {
+    /// Construct an [`MtlsConfig`] with zeroized private-key buffer custody.
+    #[must_use]
+    pub fn new(server_cert_pem: Vec<u8>, server_key_pem: Vec<u8>, client_ca_pem: Vec<u8>) -> Self {
+        Self {
+            server_cert_pem,
+            server_key_pem: Zeroizing::new(server_key_pem),
+            client_ca_pem,
+        }
+    }
+}
+
+impl std::fmt::Debug for MtlsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MtlsConfig")
+            .field("server_cert_len", &self.server_cert_pem.len())
+            .field("server_key_pem", &"[REDACTED]")
+            .field("client_ca_len", &self.client_ca_pem.len())
+            .finish()
+    }
 }
 
 /// Listener security policy. Non-loopback binds MUST fail closed unless
@@ -48,6 +76,9 @@ pub enum ListenPolicy {
     #[default]
     LoopbackPlaintext,
     MutualTls(MtlsConfig),
+    /// Authenticated Unix Domain Socket using kernel `SO_PEERCRED` peer checks.
+    #[cfg(unix)]
+    UnixPeerCred,
 }
 
 /// Day-2 transport and concurrency limits for [`serve_with_config`].
@@ -114,6 +145,8 @@ pub fn validate_listen_policy(
     match policy {
         ListenPolicy::LoopbackPlaintext => ensure_loopback(address),
         ListenPolicy::MutualTls(mtls) => validate_mtls(mtls),
+        #[cfg(unix)]
+        ListenPolicy::UnixPeerCred => Ok(()),
     }
 }
 
@@ -173,6 +206,85 @@ where
     F: Future<Output = ()> + Send,
 {
     validate_listen_policy(listener.local_addr()?, &config.listen_policy)?;
+    let (health_reporter, health_service, monitor, stop_tx) =
+        start_health_monitor(&service, &config).await;
+    let endpoint = make_endpoint(service);
+    let shutdown_fut = make_shutdown(shutdown, health_reporter, stop_tx);
+    let builder = configure_server_builder(&config);
+    let result = match &config.listen_policy {
+        ListenPolicy::LoopbackPlaintext => {
+            let incoming = incoming_stream(listener, config.nodelay);
+            builder
+                .layer(ConcurrencyLimitLayer::new(config.global_concurrency_limit))
+                .add_service(health_service)
+                .add_service(endpoint)
+                .serve_with_incoming_shutdown(incoming, shutdown_fut)
+                .await
+        }
+        ListenPolicy::MutualTls(mtls) => {
+            let tls_cfg = build_sovereign_server_config(mtls)?;
+            let (incoming, acceptor_task) = spawn_tls_acceptor(listener, tls_cfg, config.nodelay);
+            let res = builder
+                .layer(ConcurrencyLimitLayer::new(config.global_concurrency_limit))
+                .add_service(health_service)
+                .add_service(endpoint)
+                .serve_with_incoming_shutdown(incoming, shutdown_fut)
+                .await;
+            acceptor_task.abort();
+            res
+        }
+        #[cfg(unix)]
+        ListenPolicy::UnixPeerCred => {
+            monitor.abort();
+            return Err(ServeError::InvalidTlsConfig(
+                "UnixPeerCred requires serve_unix_with_config",
+            ));
+        }
+    };
+    monitor.abort();
+    result?;
+    Ok(())
+}
+
+/// Serve `service` over a Unix Domain Socket using `SO_PEERCRED` caller authentication.
+///
+/// # Errors
+/// Returns [`ServeError`] if transport startup or execution fails.
+#[cfg(unix)]
+pub async fn serve_unix_with_config<F>(
+    listener: tokio::net::UnixListener,
+    service: SessionEvidence,
+    config: ServerConfig,
+    shutdown: F,
+) -> Result<(), ServeError>
+where
+    F: Future<Output = ()> + Send,
+{
+    let (health_reporter, health_service, monitor, stop_tx) =
+        start_health_monitor(&service, &config).await;
+    let incoming = tokio_stream::wrappers::UnixListenerStream::new(listener);
+    let endpoint = make_endpoint(service);
+    let shutdown_fut = make_shutdown(shutdown, health_reporter, stop_tx);
+    let result = configure_server_builder(&config)
+        .layer(ConcurrencyLimitLayer::new(config.global_concurrency_limit))
+        .add_service(health_service)
+        .add_service(endpoint)
+        .serve_with_incoming_shutdown(incoming, shutdown_fut)
+        .await;
+    monitor.abort();
+    result?;
+    Ok(())
+}
+
+async fn start_health_monitor(
+    service: &SessionEvidence,
+    config: &ServerConfig,
+) -> (
+    HealthReporter,
+    tonic_health::pb::health_server::HealthServer<impl tonic_health::pb::health_server::Health>,
+    tokio::task::JoinHandle<()>,
+    watch::Sender<bool>,
+) {
     let (health_reporter, health_service) = tonic_health::server::health_reporter();
     let reload_rx = service.subscribe_trust_reload();
     let initial_healthy = service.is_healthy_at(service.now_unix());
@@ -186,31 +298,66 @@ where
         stop_rx,
         initial_healthy,
     ));
-    let incoming = incoming_stream(listener, config.nodelay);
-    let endpoint = SessionEvidenceServiceServer::new(service)
+    (health_reporter, health_service, monitor, stop_tx)
+}
+
+fn make_endpoint(service: SessionEvidence) -> SessionEvidenceServiceServer<SessionEvidence> {
+    SessionEvidenceServiceServer::new(service)
         .max_decoding_message_size(MAX_MESSAGE_BYTES)
-        .max_encoding_message_size(MAX_MESSAGE_BYTES);
-    let shutdown_fut = async move {
-        shutdown.await;
-        set_health_status(&health_reporter, false).await;
-        let _ = stop_tx.send(true);
-    };
-    let builder = configure_server(&config)?;
-    let result = builder
-        .layer(ConcurrencyLimitLayer::new(config.global_concurrency_limit))
-        .add_service(health_service)
-        .add_service(endpoint)
-        .serve_with_incoming_shutdown(incoming, shutdown_fut)
-        .await;
-    monitor.abort();
-    result?;
-    Ok(())
+        .max_encoding_message_size(MAX_MESSAGE_BYTES)
+}
+
+async fn make_shutdown<F>(
+    shutdown: F,
+    health_reporter: HealthReporter,
+    stop_tx: watch::Sender<bool>,
+) where
+    F: Future<Output = ()> + Send,
+{
+    shutdown.await;
+    set_health_status(&health_reporter, false).await;
+    let _ = stop_tx.send(true);
+}
+
+fn spawn_tls_acceptor(
+    listener: TcpListener,
+    tls_cfg: Arc<rustls::ServerConfig>,
+    nodelay: bool,
+) -> (
+    ReceiverStream<std::io::Result<SovereignTlsStream>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let acceptor = TlsAcceptor::from(tls_cfg);
+    let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_TLS_HANDSHAKES));
+    let (tx, rx) = mpsc::channel(MAX_CONCURRENT_TLS_HANDSHAKES);
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _peer)) = listener.accept().await {
+            if nodelay {
+                let _ = stream.set_nodelay(true);
+            }
+            let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
+                break;
+            };
+            let acceptor = acceptor.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                if let Ok(Ok(tls_stream)) =
+                    tokio::time::timeout(DEFAULT_TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream))
+                        .await
+                {
+                    let _ = tx.send(Ok(SovereignTlsStream(tls_stream))).await;
+                }
+            });
+        }
+    });
+    (ReceiverStream::new(rx), task)
 }
 
 fn incoming_stream(
     listener: TcpListener,
     nodelay: bool,
-) -> impl tokio_stream::Stream<Item = std::io::Result<tokio::net::TcpStream>> {
+) -> impl tokio_stream::Stream<Item = std::io::Result<TcpStream>> {
     TcpListenerStream::new(listener).map(move |res| {
         res.inspect(|stream| {
             if nodelay {
@@ -220,25 +367,13 @@ fn incoming_stream(
     })
 }
 
-fn configure_server(config: &ServerConfig) -> Result<Server, ServeError> {
-    let builder = Server::builder()
+fn configure_server_builder(config: &ServerConfig) -> Server {
+    Server::builder()
         .tcp_nodelay(config.nodelay)
         .concurrency_limit_per_connection(config.concurrency_limit_per_connection)
         .load_shed(true)
         .timeout(config.request_timeout)
-        .max_concurrent_streams(Some(config.max_concurrent_streams));
-    match &config.listen_policy {
-        ListenPolicy::LoopbackPlaintext => Ok(builder),
-        ListenPolicy::MutualTls(mtls) => {
-            let tls = ServerTlsConfig::new()
-                .identity(Identity::from_pem(
-                    &mtls.server_cert_pem,
-                    &mtls.server_key_pem,
-                ))
-                .client_ca_root(Certificate::from_pem(&mtls.client_ca_pem));
-            Ok(builder.tls_config(tls)?)
-        }
-    }
+        .max_concurrent_streams(Some(config.max_concurrent_streams))
 }
 
 async fn set_health_status(reporter: &HealthReporter, serving: bool) {
@@ -316,6 +451,39 @@ pub fn write_prometheus_snapshot(target: &Path, service: &SessionEvidence) -> st
     write_prometheus_text(target, &text)
 }
 
+fn create_private_tmp(tmp: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    opts.open(tmp)
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(dir: &Path) -> std::io::Result<()> {
+    let handle = File::open(dir)?;
+    match handle.sync_all() {
+        Ok(()) => Ok(()),
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 pub(crate) fn write_prometheus_text(target: &Path, text: &str) -> std::io::Result<()> {
     let parent = target
         .parent()
@@ -325,10 +493,11 @@ pub(crate) fn write_prometheus_text(target: &Path, text: &str) -> std::io::Resul
     let seq = METRICS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".metrics.{}.{seq}.tmp", std::process::id()));
     let write_res = (|| -> std::io::Result<()> {
-        let mut file = File::create(&tmp)?;
+        let mut file = create_private_tmp(&tmp)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
-        fs::rename(&tmp, target)
+        fs::rename(&tmp, target)?;
+        sync_parent_dir(parent)
     })();
     if write_res.is_err() {
         let _ = fs::remove_file(&tmp);

@@ -25,7 +25,7 @@ case "$os" in
     Linux)
         out="$TARGET_DIR/$PROFILE/libsigil.so"
         cc -shared -o "$out" \
-            -Wl,-u,sigil_ffi_pin -Wl,-u,sigil_version \
+            -Wl,-u,sigil_ffi_pin -Wl,-u,sigil_version -Wl,-u,sigil_verify_ml_dsa_spki \
             -Wl,"--version-script=$MAP" \
             "$STATIC_LIB"
         ;;
@@ -38,7 +38,7 @@ case "$os" in
             export_flags+=("-Wl,-exported_symbol,_$sym")
         done < <(grep -E '^ +(zig_tiktoken|sigil_)' "$MAP" | tr -d ' ;')
         clang -dynamiclib -o "$out" \
-            -Wl,-u,_sigil_ffi_pin -Wl,-u,_sigil_version \
+            -Wl,-u,_sigil_ffi_pin -Wl,-u,_sigil_version -Wl,-u,_sigil_verify_ml_dsa_spki \
             "${export_flags[@]}" \
             "$STATIC_LIB"
         ;;

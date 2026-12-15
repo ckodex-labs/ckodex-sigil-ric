@@ -117,9 +117,7 @@ pub(crate) fn fulcio_exchange(
     oidc_token: &str,
     csr_der: &[u8],
 ) -> Result<Vec<u8>, SigstoreError> {
-    let client = reqwest::blocking::Client::builder()
-        .build()
-        .map_err(|err| SigstoreError::Fulcio(format!("client: {err}")))?;
+    let client = crate::http::build_http_client(fulcio_url).map_err(SigstoreError::Fulcio)?;
     let csr_pem = pem_csr(csr_der)?;
     let body = FulcioRequest {
         credentials: FulcioCredentials {

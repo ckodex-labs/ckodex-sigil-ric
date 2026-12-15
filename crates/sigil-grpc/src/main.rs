@@ -14,7 +14,7 @@ use cli_config::{
     Args, CryptoBackend, load_security_config, load_telemetry_config, read_bounded_secret,
     read_passphrase_file,
 };
-use sigil_core::signing::{EcdsaP384Signer, MlDsa65Signer, ReceiptSigner};
+use sigil_core::signing::{EcdsaP384Signer, MlDsa65Signer, MlDsa87Signer, ReceiptSigner};
 use sigil_grpc::{
     AsyncTelemetryHandle, ListenPolicy, ServerConfig, SessionEvidence, TelemetryRecorder,
     serve_with_config, validate_listen_policy, validate_startup_trust_signer,
@@ -22,7 +22,8 @@ use sigil_grpc::{
 };
 use sigil_session::{
     FileHighWaterMarkStore, HighWaterMarkStore as _, SignedTrustSnapshot, TrustRootPolicy,
-    TrustSnapshot, spki_key_id_for_ml_dsa65_signer, spki_key_id_for_signer,
+    TrustSnapshot, spki_key_id_for_ml_dsa65_signer, spki_key_id_for_ml_dsa87_signer,
+    spki_key_id_for_signer,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+#[derive(Clone)]
 struct StartupState {
     service: SessionEvidence,
     signer_key_id: String,
@@ -40,6 +42,7 @@ struct StartupState {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    sigil_grpc::mem_hardening::harden_process_memory().map_err(|err| anyhow::anyhow!("{err}"))?;
     let args = Args::parse();
     let (listen_policy, authz_policy) = load_security_config(&args)?;
     let (telemetry_cfg, metrics_path, async_cfg) = load_telemetry_config(&args)?;
@@ -98,6 +101,72 @@ async fn run_server(
     telemetry_handle: Option<AsyncTelemetryHandle>,
     startup: StartupState,
 ) -> anyhow::Result<()> {
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let reload_handle = spawn_reload_task(args, &startup, stop_rx);
+    let server_config = ServerConfig {
+        listen_policy: listen_policy.clone(),
+        ..ServerConfig::default()
+    };
+    let result = serve_transport(args, &listen_policy, startup.clone(), server_config).await;
+    let _ = stop_tx.send(true);
+    let _ = reload_handle.await;
+    if let Some(mut handle) = telemetry_handle {
+        handle.shutdown();
+    }
+    if let Some(p) = metrics_path.as_deref() {
+        write_prometheus_snapshot(p, &startup.service).context("writing metrics snapshot")?;
+    }
+    result
+}
+
+fn spawn_reload_task(
+    args: &Args,
+    startup: &StartupState,
+    stop_rx: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    let target = ReloadTarget {
+        service: startup.service.clone(),
+        signer_key_id: startup.signer_key_id.clone(),
+        trust_snapshot: args.trust_snapshot.clone(),
+        trust_root: args.trust_root.clone(),
+        state_dir: args.state_dir.clone(),
+        metrics_path: args.metrics_snapshot_path.clone(),
+    };
+    tokio::spawn(reload_loop(
+        target,
+        args.trust_reload_interval_secs,
+        stop_rx,
+    ))
+}
+
+async fn serve_transport(
+    args: &Args,
+    listen_policy: &ListenPolicy,
+    startup: StartupState,
+    server_config: ServerConfig,
+) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    if let Some(unix_path) = args.listen_unix.as_deref() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::remove_file(unix_path);
+        let listener = tokio::net::UnixListener::bind(unix_path).context("binding unix socket")?;
+        fs::set_permissions(unix_path, fs::Permissions::from_mode(0o600))
+            .context("setting unix socket permissions")?;
+        eprintln!(
+            "sigil-session-server listening on unix:{} (key_id {}, trust snapshot {} v{})",
+            unix_path.display(),
+            startup.signer_key_id,
+            startup.snapshot_id,
+            startup.snapshot_version,
+        );
+        return Ok(sigil_grpc::serve_unix_with_config(
+            listener,
+            startup.service,
+            server_config,
+            shutdown_signal(),
+        )
+        .await?);
+    }
     let listener = TcpListener::bind(args.listen)
         .await
         .context("binding listener")?;
@@ -109,40 +178,7 @@ async fn run_server(
         startup.snapshot_version,
         matches!(listen_policy, ListenPolicy::MutualTls(_)),
     );
-    let (stop_tx, stop_rx) = watch::channel(false);
-    let target = ReloadTarget {
-        service: startup.service.clone(),
-        signer_key_id: startup.signer_key_id,
-        trust_snapshot: args.trust_snapshot.clone(),
-        trust_root: args.trust_root.clone(),
-        state_dir: args.state_dir.clone(),
-        metrics_path: metrics_path.clone(),
-    };
-    let reload_handle = tokio::spawn(reload_loop(
-        target,
-        args.trust_reload_interval_secs,
-        stop_rx,
-    ));
-    let server_config = ServerConfig {
-        listen_policy,
-        ..ServerConfig::default()
-    };
-    let result = serve_with_config(
-        listener,
-        startup.service.clone(),
-        server_config,
-        shutdown_signal(),
-    )
-    .await;
-    let _ = stop_tx.send(true);
-    let _ = reload_handle.await;
-    if let Some(mut handle) = telemetry_handle {
-        handle.shutdown();
-    }
-    if let Some(p) = metrics_path.as_deref() {
-        write_prometheus_snapshot(p, &startup.service).context("writing metrics snapshot")?;
-    }
-    Ok(result?)
+    Ok(serve_with_config(listener, startup.service, server_config, shutdown_signal()).await?)
 }
 
 fn load_signer(
@@ -170,6 +206,13 @@ fn load_signer(
                 .context("signing key failed PKCS#8 ML-DSA-65 loading (check key format or --signing-key-passphrase-file)")?;
             let spki = spki_key_id_for_ml_dsa65_signer(&signer)
                 .context("deriving ML-DSA-65 signing key SPKI id")?;
+            Ok((Arc::new(signer), spki))
+        }
+        CryptoBackend::MlDsa87 => {
+            let signer = MlDsa87Signer::from_pkcs8_pem_with_passphrase(&pem, pass_ref)
+                .context("signing key failed PKCS#8 ML-DSA-87 loading (check key format or --signing-key-passphrase-file)")?;
+            let spki = spki_key_id_for_ml_dsa87_signer(&signer)
+                .context("deriving ML-DSA-87 signing key SPKI id")?;
             Ok((Arc::new(signer), spki))
         }
     }
@@ -221,7 +264,10 @@ fn load_startup_state(
     validate_startup_trust_signer(signer.as_ref(), &spki_key_id, &trust, now_unix)
         .map_err(|e| anyhow::anyhow!(e))?;
     let hwm = FileHighWaterMarkStore::new(state_dir.join("trust_snapshot_hwm.json"));
-    hwm.check_and_advance(trust.version)
+    let commitment = signed_snap
+        .commitment(&policy, &trust)
+        .context("computing trust snapshot commitment")?;
+    hwm.check_and_advance_committed(&commitment)
         .context("advancing trust snapshot high-water mark")?;
     let (signer_key_id, snapshot_id, snapshot_version) =
         (signer.key_id(), trust.snapshot_id.clone(), trust.version);

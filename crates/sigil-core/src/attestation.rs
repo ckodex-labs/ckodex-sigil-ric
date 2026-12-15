@@ -230,6 +230,7 @@ pub fn verify_attestation(
     let algorithm = match sig_bytes.len() {
         96 => "ecdsa-p384-sha384",
         crate::signing::ML_DSA_65_SIGNATURE_BYTES => crate::signing::ML_DSA_65_ALGORITHM,
+        crate::signing::ML_DSA_87_SIGNATURE_BYTES => crate::signing::ML_DSA_87_ALGORITHM,
         _ => return Err(SignatureVerifyError::InvalidSignature),
     };
     let receipt_signature = crate::signing::ReceiptSignature {

@@ -29,7 +29,7 @@ impl PinnedTool {
     fn open_binary_nofollow(&self) -> Result<std::fs::File, PerceptionError> {
         use rustix::fs::{Mode, OFlags};
         use rustix::io::Errno;
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
         if !self.binary.is_absolute() {
             return Err(self.failure("binary path must be absolute".to_string()));
@@ -53,8 +53,15 @@ impl PinnedTool {
         if !meta.is_file() {
             return Err(self.failure("binary path must be a regular file".to_string()));
         }
-        if meta.permissions().mode() & 0o002 != 0 {
+        let mode = meta.permissions().mode();
+        if mode & 0o002 != 0 {
             return Err(self.failure("binary must not be world-writable".to_string()));
+        }
+        if mode & 0o020 != 0 && meta.uid() != 0 && meta.uid() != rustix::process::geteuid().as_raw()
+        {
+            return Err(
+                self.failure("binary must not be group-writable by another owner".to_string())
+            );
         }
         if meta.len() > MAX_STAGED_BINARY_BYTES {
             return Err(self.failure("binary exceeds staged size limit".to_string()));

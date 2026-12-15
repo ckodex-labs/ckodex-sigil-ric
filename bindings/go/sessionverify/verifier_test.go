@@ -765,3 +765,47 @@ func mustMarshalRaw(t *testing.T, v any) []byte {
 	}
 	return raw
 }
+
+func TestMLDSAParseAndUnregisteredFailClosed(t *testing.T) {
+	raw65 := make([]byte, mlDsa65PublicKeyLen)
+	raw65[0] = 0x5a
+	pem65 := string(pem.EncodeToMemory(&pem.Block{
+		Type:  "PUBLIC KEY",
+		Bytes: append(append([]byte(nil), mlDsa65SPKIHeader...), raw65...),
+	}))
+	p65, err := ParsePublicKey(pem65)
+	if err != nil || p65.Algorithm != AlgorithmMLDSA65 || len(p65.KeyID) != 32 || len(p65.SPKIKeyID) != 64 {
+		t.Fatalf("ParsePublicKey(ml-dsa-65) failed: parsed=%+v err=%v", p65, err)
+	}
+	p65Hex, err := ParsePublicKey(hex.EncodeToString(raw65))
+	if err != nil || p65Hex.KeyID != p65.KeyID || p65Hex.SPKIKeyID != p65.SPKIKeyID {
+		t.Fatalf("hex parse mismatch for ml-dsa-65: %+v vs %+v (err=%v)", p65Hex, p65, err)
+	}
+
+	raw87 := make([]byte, mlDsa87PublicKeyLen)
+	raw87[0] = 0xa5
+	pem87 := string(pem.EncodeToMemory(&pem.Block{
+		Type:  "PUBLIC KEY",
+		Bytes: append(append([]byte(nil), mlDsa87SPKIHeader...), raw87...),
+	}))
+	p87, err := ParsePublicKey(pem87)
+	if err != nil || p87.Algorithm != AlgorithmMLDSA87 || len(p87.KeyID) != 32 || len(p87.SPKIKeyID) != 64 {
+		t.Fatalf("ParsePublicKey(ml-dsa-87) failed: parsed=%+v err=%v", p87, err)
+	}
+
+	mldsaMu.RLock()
+	prev65 := mldsaVerifiers[AlgorithmMLDSA65]
+	mldsaMu.RUnlock()
+	RegisterMLDSAVerifier(AlgorithmMLDSA65, nil)
+	defer RegisterMLDSAVerifier(AlgorithmMLDSA65, prev65)
+	if VerifyMLDSASignature(AlgorithmMLDSA65, raw65, []byte("msg"), make([]byte, mlDsa65SignatureLen)) {
+		t.Fatal("expected unregistered ML-DSA-65 verifier to fail closed")
+	}
+
+	RegisterMLDSAVerifier(AlgorithmMLDSA65, func(alg string, pk, msg, sig []byte) bool {
+		return alg == AlgorithmMLDSA65 && len(pk) == mlDsa65PublicKeyLen && len(msg) == 3 && len(sig) == mlDsa65SignatureLen
+	})
+	if !VerifyMLDSASignature(AlgorithmMLDSA65, raw65, []byte("msg"), make([]byte, mlDsa65SignatureLen)) {
+		t.Fatal("expected registered ML-DSA-65 verifier hook to be invoked")
+	}
+}

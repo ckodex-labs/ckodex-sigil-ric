@@ -310,6 +310,17 @@ pub struct VerifyAttestationCommand {
     pub explain: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum KeyAlgorithmArg {
+    #[default]
+    #[value(name = "ecdsa-p384")]
+    EcdsaP384,
+    #[value(name = "ml-dsa-65")]
+    MlDsa65,
+    #[value(name = "ml-dsa-87")]
+    MlDsa87,
+}
+
 #[derive(clap::Args, Debug)]
 pub struct KeygenCommand {
     /// Output path for the PKCS#8 PEM private key.
@@ -318,9 +329,15 @@ pub struct KeygenCommand {
     /// Output path for the SPKI PEM public key.
     #[arg(long)]
     pub out_public: PathBuf,
+    /// Signing key algorithm (`ecdsa-p384`, `ml-dsa-65`, or `ml-dsa-87`).
+    #[arg(long, value_enum, default_value_t = KeyAlgorithmArg::EcdsaP384)]
+    pub algorithm: KeyAlgorithmArg,
     /// Encrypt `--out-private` as PBES2 PKCS#8 PEM using the passphrase from this file.
     #[arg(long)]
     pub encrypt_passphrase_file: Option<PathBuf>,
+    /// Use SIGIL's authenticated EtM (`SIGIL AUTHENTICATED PRIVATE KEY`) custody format instead of legacy PBES2.
+    #[arg(long, default_value_t = false)]
+    pub authenticated_encryption: bool,
     /// Finish interrupted transaction or orphan-fence cleanup without rotating keys.
     #[arg(long, default_value_t = false)]
     pub recover_only: bool,

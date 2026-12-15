@@ -16,6 +16,7 @@
         zig_tiktoken_free;
         sigil_ffi_pin;
         sigil_version;
+        sigil_verify_ml_dsa_spki;
     local:
         *;
 };

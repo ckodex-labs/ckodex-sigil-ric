@@ -21,21 +21,29 @@ pub(crate) enum CryptoBackend {
     PureRust,
     AwsLc,
     MlDsa65,
+    MlDsa87,
 }
 
 #[derive(Parser)]
 #[command(
-    about = "Issue and verify SIGIL session receipts over gRPC (loopback plaintext or non-loopback mTLS + peer authz)"
+    about = "Issue and verify SIGIL session receipts over gRPC (mTLS, Unix SO_PEERCRED, or loopback)"
 )]
 pub(crate) struct Args {
     #[arg(long, default_value = "127.0.0.1:50061")]
     pub(crate) listen: SocketAddr,
+    /// Authenticated Unix Domain Socket path (`SO_PEERCRED`); mutually exclusive with TLS.
+    #[cfg(unix)]
+    #[arg(long)]
+    pub(crate) listen_unix: Option<PathBuf>,
+    /// Enforce sovereign profile (refuses plaintext TCP, classical signers, unencrypted keys).
+    #[arg(long, default_value_t = false)]
+    pub(crate) sovereign: bool,
     #[arg(long)]
     pub(crate) signing_key: PathBuf,
     /// Optional passphrase file for an encrypted PKCS#8 PEM `--signing-key`.
     #[arg(long)]
     pub(crate) signing_key_passphrase_file: Option<PathBuf>,
-    /// Receipt signing backend (`pure-rust` P-384, `aws-lc` P-384, or `ml-dsa-65` FIPS 204).
+    /// Receipt signing backend (`pure-rust` P-384, `aws-lc` P-384, `ml-dsa-65`, or `ml-dsa-87`).
     #[arg(long, value_enum, default_value_t = CryptoBackend::PureRust)]
     pub(crate) crypto_backend: CryptoBackend,
     #[arg(long)]
@@ -136,22 +144,38 @@ fn resolve_sidecar_target(args: &Args) -> anyhow::Result<SidecarTarget> {
 pub(crate) fn load_security_config(
     args: &Args,
 ) -> anyhow::Result<(ListenPolicy, Option<PeerAuthzPolicy>)> {
+    #[cfg(unix)]
+    if args.listen_unix.is_some() {
+        if args.tls_cert.is_some() || args.tls_key.is_some() || args.tls_client_ca.is_some() {
+            bail!("--listen-unix cannot be combined with --tls-cert/--tls-key/--tls-client-ca");
+        }
+        let authz_path = args
+            .authz_policy
+            .as_ref()
+            .context("--authz-policy is required when --listen-unix is enabled")?;
+        enforce_sovereign_cli_policy(args, true)?;
+        let authz_bytes = fs::read(authz_path).context("reading --authz-policy")?;
+        let authz = PeerAuthzPolicy::from_json(&authz_bytes).context("parsing --authz-policy")?;
+        return Ok((ListenPolicy::UnixPeerCred, Some(authz)));
+    }
     match (&args.tls_cert, &args.tls_key, &args.tls_client_ca) {
         (None, None, None) => {
             if args.authz_policy.is_some() {
                 bail!("--authz-policy requires --tls-cert, --tls-key, and --tls-client-ca");
             }
+            enforce_sovereign_cli_policy(args, false)?;
             Ok((ListenPolicy::LoopbackPlaintext, None))
         }
         (Some(cert), Some(key), Some(ca)) => {
             let authz_path = args.authz_policy.as_ref().context(
                 "--authz-policy is required when mTLS (--tls-cert/--tls-key/--tls-client-ca) is enabled",
             )?;
-            let mtls = MtlsConfig {
-                server_cert_pem: fs::read(cert).context("reading --tls-cert")?,
-                server_key_pem: fs::read(key).context("reading --tls-key")?,
-                client_ca_pem: fs::read(ca).context("reading --tls-client-ca")?,
-            };
+            enforce_sovereign_cli_policy(args, true)?;
+            let mtls = MtlsConfig::new(
+                fs::read(cert).context("reading --tls-cert")?,
+                fs::read(key).context("reading --tls-key")?,
+                fs::read(ca).context("reading --tls-client-ca")?,
+            );
             let authz_bytes = fs::read(authz_path).context("reading --authz-policy")?;
             let authz =
                 PeerAuthzPolicy::from_json(&authz_bytes).context("parsing --authz-policy")?;
@@ -159,6 +183,25 @@ pub(crate) fn load_security_config(
         }
         _ => bail!("--tls-cert, --tls-key, and --tls-client-ca must all be provided together"),
     }
+}
+
+fn enforce_sovereign_cli_policy(args: &Args, authenticated_transport: bool) -> anyhow::Result<()> {
+    if !args.sovereign {
+        return Ok(());
+    }
+    if !authenticated_transport {
+        bail!("--sovereign refuses LoopbackPlaintext; configure mTLS or --listen-unix");
+    }
+    if !matches!(
+        args.crypto_backend,
+        CryptoBackend::MlDsa65 | CryptoBackend::MlDsa87
+    ) {
+        bail!("--sovereign requires `--crypto-backend ml-dsa-65` or `ml-dsa-87`");
+    }
+    if args.signing_key_passphrase_file.is_none() {
+        bail!("--sovereign requires an encrypted signing key via --signing-key-passphrase-file");
+    }
+    Ok(())
 }
 
 pub(crate) fn read_bounded_secret(

@@ -4,15 +4,15 @@
 
 use der::asn1::{BitString, Ia5String, OctetString, UtcTime};
 use der::{Decode as _, Encode as _};
-use p256::ecdsa::{
-    Signature as P256Signature, SigningKey as P256SigningKey, signature::Signer as _,
+use p384::ecdsa::{
+    Signature as P384Signature, SigningKey as P384SigningKey, signature::Signer as _,
 };
-use p384::ecdsa::SigningKey as P384SigningKey;
 use p384::pkcs8::EncodePublicKey as _;
 use p384::pkcs8::der::pem;
 use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner};
 use sigil_grpc::proto::session_evidence_service_client::SessionEvidenceServiceClient;
 use sigil_grpc::proto::{self, IssueSessionReceiptRequest, VerifySessionReceiptRequest};
+use sigil_grpc::{build_sovereign_client_config, connect_sovereign_channel};
 use sigil_session::{
     RevocationStatus, RootTrustKey, SignedSessionReceipt, SignedTrustSnapshot, TrustRootPolicy,
     TrustSnapshot, TrustedKey, spki_key_id_for_signer,
@@ -26,7 +26,7 @@ use std::str::FromStr as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tonic::Code;
-use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
+use tonic::transport::Channel;
 use tonic_health::pb::HealthCheckRequest;
 use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
@@ -89,11 +89,6 @@ fn cert_pem(cert: &X509Certificate) -> Vec<u8> {
         .into_bytes()
 }
 
-fn p256_spki(key: &P256SigningKey) -> SubjectPublicKeyInfoOwned {
-    let der = key.verifying_key().to_public_key_der().expect("p256 spki");
-    SubjectPublicKeyInfoOwned::from_der(der.as_bytes()).expect("spki")
-}
-
 fn p384_spki(key: &P384SigningKey) -> SubjectPublicKeyInfoOwned {
     let der = key.verifying_key().to_public_key_der().expect("p384 spki");
     SubjectPublicKeyInfoOwned::from_der(der.as_bytes()).expect("spki")
@@ -105,7 +100,7 @@ fn sign_cert(
     issuer: &str,
     spki: SubjectPublicKeyInfoOwned,
     extensions: Vec<Extension>,
-    issuer_key: &P256SigningKey,
+    issuer_key: &P384SigningKey,
 ) -> X509Certificate {
     #[derive(der::Sequence)]
     struct RawTbs {
@@ -129,7 +124,7 @@ fn sign_cert(
 
     let now = now_secs();
     let alg = AlgorithmIdentifierOwned {
-        oid: oid("1.2.840.10045.4.3.2"),
+        oid: oid("1.2.840.10045.4.3.3"),
         parameters: None,
     };
     let tbs = RawTbs {
@@ -149,7 +144,7 @@ fn sign_cert(
         subject_public_key_info: spki,
         extensions: (!extensions.is_empty()).then_some(extensions),
     };
-    let sig: P256Signature = issuer_key.sign(&tbs.to_der().expect("tbs der"));
+    let sig: P384Signature = issuer_key.sign(&tbs.to_der().expect("tbs der"));
     let der = RawCert {
         tbs_certificate: tbs,
         signature_algorithm: alg,
@@ -208,7 +203,7 @@ fn p384_leaf(
     san: GeneralName,
     eku_oid: &str,
     seed: u8,
-    ca_key: &P256SigningKey,
+    ca_key: &P384SigningKey,
 ) -> (Vec<u8>, Vec<u8>) {
     let key = P384SigningKey::from_slice(&[seed; 48]).expect("p384 leaf key");
     let cert = sign_cert(
@@ -227,12 +222,12 @@ fn p384_leaf(
 }
 
 fn write_mtls_pki(dir: &Path) -> (PathBuf, PathBuf, PathBuf, Vec<u8>, Vec<u8>, Vec<u8>) {
-    let ca_key = P256SigningKey::from_slice(&[17u8; 32]).expect("ca key");
+    let ca_key = P384SigningKey::from_slice(&[17u8; 48]).expect("ca key");
     let ca = sign_cert(
         1,
         "CN=sigil-e2e-ca",
         "CN=sigil-e2e-ca",
-        p256_spki(&ca_key),
+        p384_spki(&ca_key),
         ca_extensions(),
         &ca_key,
     );
@@ -436,15 +431,10 @@ fn spawn_server(fx: &ServerFixture) -> (ChildGuard, SocketAddr) {
 }
 
 async fn connect_mtls(addr: SocketAddr, fx: &ServerFixture) -> Channel {
-    let tls = ClientTlsConfig::new()
-        .domain_name("localhost")
-        .ca_certificate(Certificate::from_pem(&fx.ca_pem))
-        .identity(Identity::from_pem(&fx.gw_cert_pem, &fx.gw_key_pem));
-    Channel::from_shared(format!("https://{addr}"))
-        .expect("uri")
-        .tls_config(tls)
-        .expect("tls config")
-        .connect()
+    let tls_cfg =
+        build_sovereign_client_config(&fx.ca_pem, Some(&fx.gw_cert_pem), Some(&fx.gw_key_pem))
+            .expect("client tls cfg");
+    connect_sovereign_channel(addr, "localhost", tls_cfg)
         .await
         .expect("connect mtls")
 }

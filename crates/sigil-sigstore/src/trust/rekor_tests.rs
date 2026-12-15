@@ -129,16 +129,16 @@ fn rekor_binding_rejects_different_logged_leaf_certificate() {
 }
 
 fn sign_rekor_checkpoint_root(
-    rk: &p256::ecdsa::SigningKey,
+    rk: &p384::ecdsa::SigningKey,
     tree_size: u64,
     root: [u8; 32],
 ) -> String {
-    use p256::ecdsa::{Signature as P256Signature, signature::Signer as _};
+    use p384::ecdsa::{Signature as P384Signature, signature::Signer as _};
     let note = format!(
         "sigstore.dev/rekor\n{tree_size}\n{}\n",
         base64::engine::general_purpose::STANDARD.encode(root)
     );
-    let sig: P256Signature = rk.sign(note.as_bytes());
+    let sig: P384Signature = rk.sign(note.as_bytes());
     let mut raw = vec![0x01, 0x02, 0x03, 0x04];
     raw.extend_from_slice(sig.to_der().as_bytes());
     format!(
@@ -150,12 +150,12 @@ fn sign_rekor_checkpoint_root(
 #[test]
 fn spki_der_rekor_set_and_signed_checkpoint_verify() {
     use der::Encode as _;
-    use p256::ecdsa::{
-        Signature as P256Signature, SigningKey as P256SigningKey, signature::Signer as _,
+    use p384::ecdsa::{
+        Signature as P384Signature, SigningKey as P384SigningKey, signature::Signer as _,
     };
     use x509_cert::spki::SubjectPublicKeyInfoOwned;
 
-    let rk = P256SigningKey::from_slice(&[17u8; 32]).expect("rekor key");
+    let rk = P384SigningKey::from_slice(&[17u8; 48]).expect("rekor key");
     let spki_der = SubjectPublicKeyInfoOwned::from_key(rk.verifying_key())
         .expect("spki")
         .to_der()
@@ -169,7 +169,7 @@ fn spki_der_rekor_set_and_signed_checkpoint_verify() {
         r#"{{"body":"{}","integratedTime":{},"logID":"{}","logIndex":{}}}"#,
         entry.body, entry.integrated_time, entry.log_id, entry.log_index
     );
-    let der_sig: P256Signature = rk.sign(canonical.as_bytes());
+    let der_sig: P384Signature = rk.sign(canonical.as_bytes());
     let set_b64 = base64::engine::general_purpose::STANDARD.encode(der_sig.to_der().as_bytes());
     assert_eq!(verify_rekor_set(&entry, &set_b64, &spki_der), Ok(()));
 
@@ -194,10 +194,10 @@ fn spki_der_rekor_set_and_signed_checkpoint_verify() {
 #[test]
 fn unbalanced_sharded_rekor_inclusion_proof_and_surplus_rejection() {
     use der::Encode as _;
-    use p256::ecdsa::SigningKey as P256SigningKey;
+    use p384::ecdsa::SigningKey as P384SigningKey;
     use x509_cert::spki::SubjectPublicKeyInfoOwned;
 
-    let rk = P256SigningKey::from_slice(&[17u8; 32]).expect("rekor key");
+    let rk = P384SigningKey::from_slice(&[17u8; 48]).expect("rekor key");
     let spki_der = SubjectPublicKeyInfoOwned::from_key(rk.verifying_key())
         .expect("spki")
         .to_der()

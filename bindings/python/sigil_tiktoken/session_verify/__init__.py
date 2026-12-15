@@ -12,6 +12,7 @@ from .crypto import (
     dsse_pae,
     parse_public_key,
     sha384_hex,
+    verify_ml_dsa_signature,
     verify_p384_signature,
 )
 from .jcs import (
@@ -21,6 +22,9 @@ from .jcs import (
 )
 from .schema import (
     ALGORITHM_ECDSA_P384_SHA384,
+    ALGORITHM_ML_DSA_65,
+    ALGORITHM_ML_DSA_87,
+    SUPPORTED_SIGNATURE_ALGORITHMS,
     DIGEST_ALGORITHM_SHA384,
     DISPOSITION_ACCEPT,
     DISPOSITION_REJECT,
@@ -68,6 +72,9 @@ from .verify import (
 
 __all__ = [
     "ALGORITHM_ECDSA_P384_SHA384",
+    "ALGORITHM_ML_DSA_65",
+    "ALGORITHM_ML_DSA_87",
+    "SUPPORTED_SIGNATURE_ALGORITHMS",
     "CheckResult",
     "DIGEST_ALGORITHM_SHA384",
     "DISPOSITION_ACCEPT",
@@ -112,6 +119,7 @@ __all__ = [
     "validate_outcome",
     "verify_direct",
     "verify_dsse",
+    "verify_ml_dsa_signature",
     "verify_p384_signature",
     "verify_signed_trust_snapshot",
 ]

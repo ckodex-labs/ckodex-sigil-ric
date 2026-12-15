@@ -1,16 +1,19 @@
 use super::checks::build_attestation_diagnostics;
 use super::{AttestationVerificationOutcome, format_key_error, load_receipt, resolve_verify_key};
 use crate::cli::helpers::{
-    MAX_INPUT_BYTES, MAX_KEY_BYTES, inline_key_path_hint, load_p384_signer, read_bounded_to_string,
+    LoadedSigner, MAX_INPUT_BYTES, MAX_KEY_BYTES, inline_key_path_hint, load_receipt_signer,
+    read_bounded_to_string,
 };
 use crate::cli::types::*;
 use anyhow::{Result, anyhow};
-use sigil_core::EcdsaP384Signer;
 use sigil_core::attestation::{DsseEnvelope, attest_representation, verify_attestation};
 use sigil_core::receipt::verify_receipt_inline_returning_key_id;
-use sigil_core::signing::{ReceiptSignature, ReceiptSigner};
+use sigil_core::signing::{
+    ML_DSA_65_ALGORITHM, ML_DSA_65_SIGNATURE_BYTES, ML_DSA_87_ALGORITHM, ML_DSA_87_SIGNATURE_BYTES,
+    ReceiptSignature, ReceiptSigner,
+};
 
-fn resolve_receipt_key(command: &AttestCommand, signer: &EcdsaP384Signer) -> Result<String> {
+fn resolve_receipt_key(command: &AttestCommand, signer: &LoadedSigner) -> Result<String> {
     if let Some(ref path) = command.receipt_key_file {
         return read_bounded_to_string(path, MAX_KEY_BYTES, "receipt verification key");
     }
@@ -24,7 +27,7 @@ fn verify_receipt_before_attest(
     command: &AttestCommand,
     receipt: &sigil_core::RepresentationReceipt,
     sig: &ReceiptSignature,
-    signer: &EcdsaP384Signer,
+    signer: &LoadedSigner,
 ) -> Result<()> {
     let receipt_key = resolve_receipt_key(command, signer)?;
     let expected_key_id =
@@ -61,15 +64,21 @@ pub fn attest_command_with_passphrase(
     command: &AttestCommand,
     passphrase_file: Option<&std::path::PathBuf>,
 ) -> Result<DsseEnvelope> {
-    let signer = load_p384_signer(&command.signing_key, passphrase_file)?;
+    let signer = load_receipt_signer(&command.signing_key, passphrase_file)?;
     let receipt = load_receipt(&command.receipt)?;
     let sig = receipt
         .signature
         .as_ref()
         .ok_or_else(|| anyhow!("receipt is unsigned — attest a signed receipt"))?;
-    if sig.algorithm != "ecdsa-p384-sha384"
+    let expected_hex_len = match sig.algorithm.as_str() {
+        "ecdsa-p384-sha384" => 192,
+        ML_DSA_65_ALGORITHM => ML_DSA_65_SIGNATURE_BYTES * 2,
+        ML_DSA_87_ALGORITHM => ML_DSA_87_SIGNATURE_BYTES * 2,
+        _ => 0,
+    };
+    if expected_hex_len == 0
         || sig.key_id.is_empty()
-        || sig.signature.len() != 192
+        || sig.signature.len() != expected_hex_len
         || !sig.signature.bytes().all(|b| b.is_ascii_hexdigit())
     {
         return Err(anyhow!(

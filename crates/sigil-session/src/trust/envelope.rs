@@ -1,4 +1,4 @@
-use super::hwm::HighWaterMarkStore;
+use super::hwm::{HighWaterMarkStore, SnapshotCommitment};
 use super::spki::spki_key_id;
 use super::types::{
     Freshness, SignedTrustSnapshot, SnapshotSignature, TRUST_SNAPSHOT_PAYLOAD_TYPE, TrustError,
@@ -7,8 +7,8 @@ use super::types::{
 use crate::jcs;
 use base64ct::{Base64, Encoding as _};
 use sigil_core::signing::{
-    ReceiptSignature, ReceiptSigner, hex_digest, verify_receipt_signature_inline_returning_key_id,
-    verifying_key_id_inline,
+    ReceiptSignature, ReceiptSigner, hex_digest, sha384_hex,
+    verify_receipt_signature_inline_returning_key_id, verifying_key_id_inline,
 };
 use std::collections::BTreeSet;
 
@@ -205,18 +205,42 @@ impl SignedTrustSnapshot {
         TrustSnapshot::from_json(&payload_bytes)
     }
 
-    /// Verify threshold signatures and enforce monotonic version against `hwm`.
+    /// Compute the canonical SHA-384 [`SnapshotCommitment`] for this envelope
+    /// and its governing [`TrustRootPolicy`].
+    ///
+    /// # Errors
+    /// Returns [`TrustError`] if payload decoding or canonical serialization fails.
+    pub fn commitment(
+        &self,
+        policy: &TrustRootPolicy,
+        snapshot: &TrustSnapshot,
+    ) -> Result<SnapshotCommitment, TrustError> {
+        let payload_bytes = Base64::decode_vec(&self.payload)
+            .map_err(|e| TrustError::Malformed(format!("invalid base64 payload: {e}")))?;
+        let policy_val =
+            serde_json::to_value(policy).map_err(|e| TrustError::Encoding(e.to_string()))?;
+        let policy_canon =
+            jcs::canonicalize(&policy_val).map_err(|e| TrustError::Encoding(e.to_string()))?;
+        Ok(SnapshotCommitment {
+            version: snapshot.version,
+            snapshot_sha384: sha384_hex(&payload_bytes),
+            root_policy_sha384: sha384_hex(&policy_canon),
+        })
+    }
+
+    /// Verify threshold signatures and enforce monotonic epoch + content commitment against `hwm`.
     /// Signatures and snapshot consistency are verified before advancing `hwm`.
     ///
     /// # Errors
-    /// Returns [`TrustError`] on signature failure, invalid snapshot, or rollback.
+    /// Returns [`TrustError`] on signature failure, invalid snapshot, equivocation, or rollback.
     pub fn verify_with_hwm(
         &self,
         policy: &TrustRootPolicy,
         hwm: &dyn HighWaterMarkStore,
     ) -> Result<TrustSnapshot, TrustError> {
         let snapshot = self.verify(policy)?;
-        hwm.check_and_advance(snapshot.version)?;
+        let commitment = self.commitment(policy, &snapshot)?;
+        hwm.check_and_advance_committed(&commitment)?;
         Ok(snapshot)
     }
 }

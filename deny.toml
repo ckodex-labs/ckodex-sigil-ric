@@ -20,6 +20,12 @@ allow-wildcard-paths = true
 highlight = "all"
 workspace-default-features = "allow"
 external-default-features = "allow"
+deny = [
+    { name = "ed25519-dalek", reason = "Cardinal Crypto Rule: 256-bit ECC Ed25519 is forbidden" },
+    { name = "curve25519-dalek", reason = "Cardinal Crypto Rule: 256-bit ECC Curve25519 is forbidden" },
+    { name = "x25519-dalek", reason = "Cardinal Crypto Rule: 256-bit ECC X25519 is forbidden" },
+    { name = "p256", reason = "Cardinal Crypto Rule: NIST P-256 (secp256r1) is forbidden" },
+]
 
 [sources]
 unknown-registry = "deny"

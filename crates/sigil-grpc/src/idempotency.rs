@@ -174,6 +174,8 @@ pub(crate) const fn trust_error_kind(err: &TrustError) -> &'static str {
         T::InvalidPayloadType(_) => "invalid_payload_type",
         T::ThresholdNotMet { .. } => "threshold_not_met",
         T::RollbackDetected { .. } => "rollback_detected",
+        T::EquivocationDetected { .. } => "equivocation_detected",
+        T::MissingEstablishedState(_) => "missing_established_state",
         T::HighWaterMarkIo(_) => "hwm_io",
         T::Encoding(_) => "encoding",
         T::SnapshotExpired { .. } => "snapshot_expired",

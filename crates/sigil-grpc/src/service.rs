@@ -190,7 +190,8 @@ impl SessionEvidence {
                     now_unix,
                 });
             }
-            hwm.check_and_advance(candidate.version)?;
+            let commitment = signed.commitment(root_policy, &candidate)?;
+            hwm.check_and_advance_committed(&commitment)?;
             let version = candidate.version;
             let mut guard = self
                 .trust

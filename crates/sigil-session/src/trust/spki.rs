@@ -1,7 +1,8 @@
 use super::types::TrustError;
 use sha2::{Digest as _, Sha256};
 use sigil_core::signing::{
-    EcdsaP384Signer, MlDsa65Signer, hex_digest, verifying_key_ml_dsa65_spki_der_inline,
+    EcdsaP384Signer, MlDsa65Signer, MlDsa87Signer, hex_digest,
+    verifying_key_ml_dsa65_spki_der_inline, verifying_key_ml_dsa87_spki_der_inline,
     verifying_key_uncompressed_sec1_inline,
 };
 
@@ -17,11 +18,10 @@ const P384_SPKI_HEADER: [u8; 23] = [
 
 /// Compute lowercase hex SHA-256 over the canonical SPKI DER encoding for an
 /// ECDSA P-384 key (`P384_SPKI_HEADER || uncompressed_sec1_97`) or an RFC 9881
-/// `ML-DSA-65` public key.
+/// `ML-DSA-65` / `ML-DSA-87` public key.
 ///
 /// # Errors
-/// Returns [`TrustError::InvalidKey`] if the input is neither a valid P-384 key
-/// nor a valid `ML-DSA-65` key.
+/// Returns [`TrustError::InvalidKey`] if the input is not a supported key.
 pub fn spki_key_id(public_key: &str) -> Result<String, TrustError> {
     if let Ok(point) = verifying_key_uncompressed_sec1_inline(public_key) {
         let mut der = Vec::with_capacity(P384_SPKI_HEADER.len() + point.len());
@@ -34,6 +34,10 @@ pub fn spki_key_id(public_key: &str) -> Result<String, TrustError> {
         let digest = Sha256::digest(&der);
         return Ok(hex_digest(&digest));
     }
+    if let Ok(der) = verifying_key_ml_dsa87_spki_der_inline(public_key) {
+        let digest = Sha256::digest(&der);
+        return Ok(hex_digest(&digest));
+    }
     Err(TrustError::InvalidKey(String::new()))
 }
 
@@ -42,6 +46,14 @@ pub fn spki_key_id(public_key: &str) -> Result<String, TrustError> {
 /// # Errors
 /// Returns [`TrustError::InvalidKey`] if the key fails SPKI derivation.
 pub fn spki_key_id_for_ml_dsa65_signer(signer: &MlDsa65Signer) -> Result<String, TrustError> {
+    spki_key_id(&signer.verification_key_hex())
+}
+
+/// Compute the `spki_key_id` for an [`MlDsa87Signer`].
+///
+/// # Errors
+/// Returns [`TrustError::InvalidKey`] if the key fails SPKI derivation.
+pub fn spki_key_id_for_ml_dsa87_signer(signer: &MlDsa87Signer) -> Result<String, TrustError> {
     spki_key_id(&signer.verification_key_hex())
 }
 
@@ -130,18 +142,21 @@ mod tests {
     }
 
     fn build_ml_dsa_verified_snap(
-        root: &MlDsa65Signer,
-        leaf: &MlDsa65Signer,
+        root: &dyn sigil_core::ReceiptSigner,
+        root_pem: String,
+        leaf: &dyn sigil_core::ReceiptSigner,
+        leaf_pem: String,
         spki: &str,
     ) -> crate::TrustSnapshot {
         use crate::{
             RevocationStatus, RootTrustKey, SignedTrustSnapshot, TrustRootPolicy, TrustSnapshot,
             TrustedKey,
         };
-        use sigil_core::ReceiptSigner as _;
 
-        let pem = leaf.public_key_pem().expect("pem");
-        assert_eq!(spki_key_id_for_public_key_pem(&pem), Ok(spki.to_string()));
+        assert_eq!(
+            spki_key_id_for_public_key_pem(&leaf_pem),
+            Ok(spki.to_string())
+        );
         let snap = TrustSnapshot {
             snapshot_id: "snap-mldsa".into(),
             version: 1,
@@ -152,7 +167,7 @@ mod tests {
                 key_id: leaf.key_id(),
                 spki_key_id: spki.to_string(),
                 algorithm: leaf.algorithm(),
-                public_key: pem,
+                public_key: leaf_pem,
                 revocation: RevocationStatus::Good,
                 valid_from_unix: 900,
                 valid_until_unix: Some(3_000),
@@ -164,7 +179,7 @@ mod tests {
             root_keys: vec![RootTrustKey {
                 key_id: root.key_id(),
                 algorithm: root.algorithm(),
-                public_key: root.public_key_pem().expect("root pem"),
+                public_key: root_pem,
             }],
         };
         SignedTrustSnapshot::sign(&snap, &[root])
@@ -186,7 +201,13 @@ mod tests {
             MlDsa65Signer::from_seed(&[2u8; 32]),
         );
         let spki = spki_key_id_for_ml_dsa65_signer(&leaf).expect("spki");
-        let verified = build_ml_dsa_verified_snap(&root, &leaf, &spki);
+        let verified = build_ml_dsa_verified_snap(
+            &root,
+            root.public_key_pem().expect("root"),
+            &leaf,
+            leaf.public_key_pem().expect("pem"),
+            &spki,
+        );
         let outcome = AttemptOutcome {
             tenant_id: "t-pqc".into(),
             session_id: "s-pqc".into(),
@@ -216,5 +237,71 @@ mod tests {
             1_500,
         );
         assert_eq!(report.disposition, Disposition::Accept);
+    }
+
+    fn sample_outcome() -> crate::AttemptOutcome {
+        use crate::{
+            ArtifactRole, AttemptOutcome, EvidenceClaim, EvidenceKind, TerminalStatus, TrustTier,
+        };
+        AttemptOutcome {
+            tenant_id: "t-cnsa".into(),
+            session_id: "s-cnsa".into(),
+            turn_id: "turn-1".into(),
+            attempt_id: "att-1".into(),
+            artifact_role: ArtifactRole::Original,
+            effective_input_digest: sigil_core::signing::sha384_hex(b"in"),
+            model_id: "m".into(),
+            runtime_id: "r".into(),
+            terminal_status: TerminalStatus::Completed,
+            parent: None,
+            representation_receipt_digest: None,
+            evidence_claims: vec![EvidenceClaim {
+                kind: EvidenceKind::GatewayObserved,
+                verifier_id: "gw".into(),
+                result_digest: None,
+                tier: TrustTier::Affirming,
+            }],
+        }
+    }
+
+    #[test]
+    fn ml_dsa_87_root_signs_snapshot_for_ml_dsa_65_leaf_and_verifies_receipt() {
+        use crate::{Disposition, ExpectedBinding, issue_session_receipt, verify_session_receipt};
+
+        let root = MlDsa87Signer::from_seed(&[9u8; 32]);
+        let leaf = MlDsa65Signer::from_seed(&[7u8; 32]);
+        let leaf87 = MlDsa87Signer::from_seed(&[8u8; 32]);
+        let root_pem = root.public_key_pem().expect("root");
+        let spki = spki_key_id_for_ml_dsa65_signer(&leaf).expect("spki");
+        let spki87 = spki_key_id_for_ml_dsa87_signer(&leaf87).expect("spki87");
+        let v65 = build_ml_dsa_verified_snap(
+            &root,
+            root_pem.clone(),
+            &leaf,
+            leaf.public_key_pem().expect("p"),
+            &spki,
+        );
+        let v87 = build_ml_dsa_verified_snap(
+            &root,
+            root_pem,
+            &leaf87,
+            leaf87.public_key_pem().expect("p"),
+            &spki87,
+        );
+        let outcome = sample_outcome();
+        let r65 =
+            issue_session_receipt(outcome.clone(), b"art", 1_500, &leaf, &spki, None).expect("65");
+        let r87 =
+            issue_session_receipt(outcome, b"art", 1_500, &leaf87, &spki87, None).expect("87");
+        assert_eq!(
+            verify_session_receipt(&r65, b"art", &ExpectedBinding::default(), &v65, 1_500)
+                .disposition,
+            Disposition::Accept
+        );
+        assert_eq!(
+            verify_session_receipt(&r87, b"art", &ExpectedBinding::default(), &v87, 1_500)
+                .disposition,
+            Disposition::Accept
+        );
     }
 }

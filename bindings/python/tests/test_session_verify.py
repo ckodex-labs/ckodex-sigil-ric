@@ -581,3 +581,50 @@ def test_expiry_precedence_and_signature_flood_rejection() -> None:
         sv.verify_signed_trust_snapshot(flood_snap, policy)
 
 
+def test_ml_dsa_65_and_87_vectors_direct_dsse_and_snapshot() -> None:
+    pqc_path = REPO_ROOT / "tests" / "fixtures" / "session" / "v2_pqc_vectors.json"
+    vectors = json.loads(pqc_path.read_text(encoding="utf-8"))["vectors"]
+    assert [v["algorithm"] for v in vectors] == [sv.ALGORITHM_ML_DSA_65, sv.ALGORITHM_ML_DSA_87]
+
+    for vec in vectors:
+        artifact = vec["artifact_utf8"].encode("utf-8")
+        snap = sv.verify_signed_trust_snapshot(vec["signed_trust_snapshot"], vec["trust_root_policy"])
+        assert snap["snapshot_id"] == vec["trust_snapshot"]["snapshot_id"]
+
+        direct_rep = sv.verify_direct(vec["receipt"], artifact, vec["expected_binding"], snap, vec["now_unix"])
+        assert direct_rep.disposition == sv.DISPOSITION_ACCEPT, direct_rep.reasons
+        assert direct_rep.signature_valid is True
+
+        dsse_rep = sv.verify_dsse(vec["dsse_envelope"], artifact, vec["expected_binding"], snap, vec["now_unix"])
+        assert dsse_rep.disposition == sv.DISPOSITION_ACCEPT, dsse_rep.reasons
+        assert dsse_rep.signature_valid is True
+
+        # Tampered direct signature fails closed.
+        bad_rcpt = copy.deepcopy(vec["receipt"])
+        sig_hex = bad_rcpt["signature"]["signature"]
+        bad_rcpt["signature"]["signature"] = ("ff" if sig_hex[:2] != "ff" else "00") + sig_hex[2:]
+        bad_rep = sv.verify_direct(bad_rcpt, artifact, vec["expected_binding"], snap, vec["now_unix"])
+        assert bad_rep.disposition == sv.DISPOSITION_REJECT
+        assert bad_rep.signature_valid is False
+        assert sv.REASON_SIGNATURE_INVALID in bad_rep.reasons
+
+
+def test_ml_dsa_fails_closed_without_libsigil(monkeypatch: pytest.MonkeyPatch) -> None:
+    pqc_path = REPO_ROOT / "tests" / "fixtures" / "session" / "v2_pqc_vectors.json"
+    vec = json.loads(pqc_path.read_text(encoding="utf-8"))["vectors"][0]
+    from sigil_tiktoken.session_verify import crypto as sv_crypto
+
+    monkeypatch.setattr(sv_crypto, "_load_ml_dsa_verify_fn", lambda: None)
+    rep = sv.verify_direct(
+        vec["receipt"],
+        vec["artifact_utf8"].encode("utf-8"),
+        vec["expected_binding"],
+        vec["trust_snapshot"],
+        vec["now_unix"],
+    )
+    assert rep.disposition == sv.DISPOSITION_REJECT
+    assert rep.signature_valid is False
+    assert sv.REASON_SIGNATURE_INVALID in rep.reasons
+
+
+

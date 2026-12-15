@@ -1,7 +1,11 @@
-use aws_lc_rs::digest::{Algorithm as DigestAlgorithm, Digest, SHA256, SHA384};
+#[cfg(feature = "legacy-public-sigstore-p256")]
+use aws_lc_rs::digest::SHA256;
+use aws_lc_rs::digest::{Algorithm as DigestAlgorithm, Digest, SHA384};
+#[cfg(feature = "legacy-public-sigstore-p256")]
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_FIXED};
 use aws_lc_rs::signature::{
-    ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_FIXED, ECDSA_P384_SHA384_ASN1,
-    ECDSA_P384_SHA384_FIXED, EcdsaVerificationAlgorithm, ParsedPublicKey, UnparsedPublicKey,
+    ECDSA_P384_SHA384_ASN1, ECDSA_P384_SHA384_FIXED, EcdsaVerificationAlgorithm, ParsedPublicKey,
+    UnparsedPublicKey,
 };
 use const_oid::ObjectIdentifier;
 use der::Decode as _;
@@ -21,6 +25,7 @@ struct CurveSpec {
     fixed_alg: &'static EcdsaVerificationAlgorithm,
 }
 
+#[cfg(feature = "legacy-public-sigstore-p256")]
 const P256_SPEC: CurveSpec = CurveSpec {
     label: "P-256",
     fixed_sig_len: 64,
@@ -74,7 +79,12 @@ fn select_curve_spec(
     point_len: usize,
 ) -> Result<&'static CurveSpec, String> {
     match (curve_oid, point_len) {
+        #[cfg(feature = "legacy-public-sigstore-p256")]
         (None | Some(SECP256R1_OID), 33 | 65) => Ok(&P256_SPEC),
+        #[cfg(not(feature = "legacy-public-sigstore-p256"))]
+        (None | Some(SECP256R1_OID), 33 | 65) => Err(
+            "ECDSA P-256 verification is forbidden in sovereign builds (enable legacy-public-sigstore-p256 only behind an explicit gateway derogation)".to_string(),
+        ),
         (None | Some(SECP384R1_OID), 49 | 97) => Ok(&P384_SPEC),
         (Some(oid), len) => Err(format!("SPKI curve {oid} mismatches point length {len}")),
         (None, other) => Err(format!("unsupported ECDSA point length: {other}")),
@@ -120,7 +130,12 @@ pub(crate) fn verify_cert_prehash(
 ) -> Result<(), String> {
     let (point, curve_oid) = spki_point_and_curve(spki_der)?;
     let spec = match (curve_oid, point.len()) {
+        #[cfg(feature = "legacy-public-sigstore-p256")]
         (Some(SECP256R1_OID), 33 | 65) => &P256_SPEC,
+        #[cfg(not(feature = "legacy-public-sigstore-p256"))]
+        (Some(SECP256R1_OID), 33 | 65) => {
+            return Err("ECDSA P-256 verification is forbidden in sovereign builds".to_string());
+        }
         (Some(SECP384R1_OID), 49 | 97) => &P384_SPEC,
         (oid, len) => return Err(format!("unsupported issuer SPKI {oid:?} ({len} bytes)")),
     };
@@ -150,13 +165,14 @@ pub(crate) fn verify_cert_prehash(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_lc_rs::digest::digest;
+    use aws_lc_rs::digest::{SHA256, digest};
     use aws_lc_rs::encoding::{AsBigEndian, AsDer, EcPublicKeyCompressedBin, PublicKeyX509Der};
     use aws_lc_rs::rand::SystemRandom;
+    #[cfg(feature = "legacy-public-sigstore-p256")]
+    use aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING;
     use aws_lc_rs::signature::{
-        ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED_SIGNING,
-        ECDSA_P384_SHA384_ASN1_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair,
-        EcdsaSigningAlgorithm, KeyPair as _,
+        ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P384_SHA384_ASN1_SIGNING,
+        ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, EcdsaSigningAlgorithm, KeyPair as _,
     };
 
     fn roundtrip_key_and_sig_formats(
@@ -196,6 +212,7 @@ mod tests {
         assert!(verify_cert_prehash(compressed.as_ref(), d.as_ref(), sig_asn1.as_ref()).is_err());
     }
 
+    #[cfg(feature = "legacy-public-sigstore-p256")]
     #[test]
     fn p256_spki_uncompressed_compressed_and_prehash() {
         roundtrip_key_and_sig_formats(
@@ -204,6 +221,24 @@ mod tests {
             &SHA256,
             33,
         );
+    }
+
+    #[cfg(not(feature = "legacy-public-sigstore-p256"))]
+    #[test]
+    fn p256_fails_closed_in_sovereign_mode() {
+        let rng = SystemRandom::new();
+        let p256 = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING).expect("p256");
+        let msg = b"forbidden curve probe";
+        let sig256 = p256.sign(&rng, msg).expect("sig256");
+        let spki256 = p256.public_key().as_der().expect("spki256");
+        let uncompressed = p256.public_key().as_ref();
+        let comp256: EcPublicKeyCompressedBin<'_> =
+            p256.public_key().as_be_bytes().expect("comp256");
+        for key in [spki256.as_ref(), uncompressed, comp256.as_ref()] {
+            assert!(verify_ecdsa_spki_or_sec1(key, msg, sig256.as_ref()).is_err());
+        }
+        let d256 = digest(&SHA256, msg);
+        assert!(verify_cert_prehash(spki256.as_ref(), d256.as_ref(), sig256.as_ref()).is_err());
     }
 
     #[test]

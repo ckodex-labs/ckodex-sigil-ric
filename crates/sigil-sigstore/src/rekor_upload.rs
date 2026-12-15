@@ -18,9 +18,7 @@ pub fn upload_to_rekor(
     signature: &[u8],
     public_key_pem: &str,
 ) -> Result<RekorUploadReceipt, SigstoreError> {
-    let client = reqwest::blocking::Client::builder()
-        .build()
-        .map_err(|err| SigstoreError::Rekor(format!("client: {err}")))?;
+    let client = crate::http::build_http_client(rekor_url).map_err(SigstoreError::Rekor)?;
     let body = hashedrekord_body(message, signature, public_key_pem);
     let response = client
         .post(format!("{rekor_url}/api/v1/log/entries"))

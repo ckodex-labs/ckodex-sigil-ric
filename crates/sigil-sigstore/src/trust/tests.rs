@@ -146,7 +146,7 @@ fn set_canonical_json_shape() {
 /// workload identities. Signature and chain fields are inert; the test only
 /// exercises `check_san_identity`.
 pub(crate) fn cert_with_uri_san(identity: &str) -> x509_cert::certificate::Certificate {
-    use super::e2e_fixture::{RawTbs, ecdsa_sha256_alg, encode_signed_cert, now_secs, utc_time};
+    use super::e2e_fixture::{RawTbs, ecdsa_sha384_alg, encode_signed_cert, now_secs, utc_time};
     use der::Encode;
     use der::asn1::{Ia5String, OctetString};
     use x509_cert::certificate::Version;
@@ -165,9 +165,9 @@ pub(crate) fn cert_with_uri_san(identity: &str) -> x509_cert::certificate::Certi
         critical: false,
         extn_value: OctetString::new(names.to_der().expect("san der")).expect("octets"),
     };
-    let signing_key = p256::ecdsa::SigningKey::from_slice(&[7u8; 32]).expect("key");
+    let signing_key = p384::ecdsa::SigningKey::from_slice(&[7u8; 48]).expect("key");
     let spki = SubjectPublicKeyInfoOwned::from_key(signing_key.verifying_key()).expect("spki");
-    let alg = ecdsa_sha256_alg();
+    let alg = ecdsa_sha384_alg();
     let t = now_secs();
     let tbs = RawTbs {
         version: Version::V3,
@@ -179,7 +179,7 @@ pub(crate) fn cert_with_uri_san(identity: &str) -> x509_cert::certificate::Certi
         subject_public_key_info: spki,
         extensions: Some(vec![san_ext]),
     };
-    encode_signed_cert(tbs, alg, vec![0u8; 64])
+    encode_signed_cert(tbs, alg, vec![0u8; 96])
 }
 
 #[test]

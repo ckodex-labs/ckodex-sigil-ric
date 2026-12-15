@@ -197,18 +197,19 @@ def verify_direct(
     if trusted is None:
         _record_check(checks, reasons, "signature", False, _s.REASON_UNKNOWN_KEY)
     else:
+        sig_expected_len = _c._expected_sig_len(sig["algorithm"])
         if (
             signing_msg is not None
-            and sig["algorithm"] == _s.ALGORITHM_ECDSA_P384_SHA384
-            and trusted["algorithm"] == _s.ALGORITHM_ECDSA_P384_SHA384
-            and len(sig["signature"]) == _c.RAW_P384_SIGNATURE_LEN * 2
+            and sig_expected_len is not None
+            and sig["algorithm"] == trusted["algorithm"]
+            and len(sig["signature"]) == sig_expected_len * 2
         ):
             try:
                 sig_bytes = bytes.fromhex(sig["signature"])
             except ValueError:
                 sig_bytes = b""
-            signature_valid = _c._verify_trusted_p384_sig(
-                trusted["public_key"], trusted["key_id"], signing_msg, sig_bytes
+            signature_valid = _c._verify_trusted_sig(
+                trusted["algorithm"], trusted["public_key"], trusted["key_id"], signing_msg, sig_bytes
             )
         _record_check(checks, reasons, "signature", signature_valid, _s.REASON_SIGNATURE_INVALID)
 
@@ -266,15 +267,15 @@ def verify_dsse(
         _record_check(checks, reasons, "signature", False, sig_reason)
     else:
         if (
-            body["signature_algorithm"] == _s.ALGORITHM_ECDSA_P384_SHA384
-            and trusted["algorithm"] == _s.ALGORITHM_ECDSA_P384_SHA384
+            body["signature_algorithm"] in _s.SUPPORTED_SIGNATURE_ALGORITHMS
+            and body["signature_algorithm"] == trusted["algorithm"]
         ):
             try:
                 sig_bytes = _c._decode_base64_strict(sig_entry["sig"], "DsseSignature.sig")
             except ValueError:
                 sig_bytes = b""
-            signature_valid = _c._verify_trusted_p384_sig(
-                trusted["public_key"], trusted["key_id"], pae, sig_bytes
+            signature_valid = _c._verify_trusted_sig(
+                trusted["algorithm"], trusted["public_key"], trusted["key_id"], pae, sig_bytes
             )
         _record_check(checks, reasons, "signature", signature_valid, _s.REASON_SIGNATURE_INVALID)
 
@@ -354,13 +355,13 @@ def verify_signed_trust_snapshot(
         if key_id in verified_signers:
             continue
         root_key = root_by_id.get(key_id)
-        if root_key is None or root_key["algorithm"] != _s.ALGORITHM_ECDSA_P384_SHA384:
+        if root_key is None or root_key["algorithm"] not in _s.SUPPORTED_SIGNATURE_ALGORITHMS:
             continue
         try:
             sig_bytes = _c._decode_base64_strict(entry["sig"], "SnapshotSignature.sig")
         except ValueError:
             continue
-        if _c._verify_trusted_p384_sig(root_key["public_key"], root_key["key_id"], pae, sig_bytes):
+        if _c._verify_trusted_sig(root_key["algorithm"], root_key["public_key"], root_key["key_id"], pae, sig_bytes):
             verified_signers.add(key_id)
 
     if len(verified_signers) < policy["threshold"]:

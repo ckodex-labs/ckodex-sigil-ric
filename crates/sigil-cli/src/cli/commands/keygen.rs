@@ -3,10 +3,10 @@ use super::keygen_tx::{
     KeygenJournal, KeygenPhase, KeygenTxHandles, MAX_KEY_FILE_BYTES, check_os_str_dest_valid,
     keygen_journal_name, keygen_pair_tag, keygen_pub_fence_name, lock_and_open_pair, sha256_hex,
 };
+use crate::cli::helpers::{LoadedSigner, harden_process_memory};
 use crate::cli::types::*;
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
-use sigil_core::EcdsaP384Signer;
 use sigil_core::signing::ReceiptSigner;
 use std::fs;
 
@@ -56,17 +56,28 @@ pub fn keygen_command(command: &KeygenCommand) -> Result<KeygenOutcome> {
             "keygen_command cannot be called with recover_only=true; use recover_keygen_pair"
         ));
     }
+    if command.authenticated_encryption && command.encrypt_passphrase_file.is_none() {
+        return Err(anyhow!(
+            "--authenticated-encryption requires --encrypt-passphrase-file"
+        ));
+    }
+    harden_process_memory()?;
     let (handles, _locks) = lock_and_open_pair(&command.out_private, &command.out_public)?;
     recover_interrupted_keygen(&handles)?;
 
-    let signer = EcdsaP384Signer::generate().map_err(|e| anyhow!("{e}"))?;
+    let signer = LoadedSigner::generate(command.algorithm)?;
     let passphrase = command
         .encrypt_passphrase_file
         .as_deref()
-        .map(crate::cli::helpers::read_passphrase_file)
+        .map(crate::cli::helpers::read_passphrase_file_zeroizing)
         .transpose()?;
     let journal_name = keygen_journal_name(&handles.priv_dest.dest_id, &handles.pub_dest.dest_id);
-    let journal = prepare_keygen_journal(&handles, &signer, passphrase.as_deref())?;
+    let journal = prepare_keygen_journal(
+        &handles,
+        &signer,
+        passphrase.as_deref().map(String::as_str),
+        command.authenticated_encryption,
+    )?;
     commit_key_pair_with(&handles, &journal_name, &journal, |h, j| {
         crate::cli::delegation::rename_entry_at(
             &h.pub_tx_fd,
@@ -145,16 +156,16 @@ fn backup_key_pair_at(
 #[cfg(unix)]
 fn prepare_keygen_journal(
     h: &KeygenTxHandles,
-    signer: &EcdsaP384Signer,
+    signer: &LoadedSigner,
     passphrase: Option<&str>,
+    authenticated_encryption: bool,
 ) -> Result<KeygenJournal> {
-    let private_pem = match passphrase {
-        Some(pass) => signer
-            .to_encrypted_pkcs8_pem(pass)
-            .map_err(|e| anyhow!("{e}"))?,
-        None => signer.to_pkcs8_pem().map_err(|e| anyhow!("{e}"))?,
+    let private_pem = match (passphrase, authenticated_encryption) {
+        (Some(pass), true) => signer.to_authenticated_pkcs8_pem(pass)?,
+        (Some(pass), false) => signer.to_encrypted_pkcs8_pem(pass)?,
+        (None, _) => signer.to_pkcs8_pem()?,
     };
-    let public_pem = signer.public_key_pem().map_err(|e| anyhow!("{e}"))?;
+    let public_pem = signer.public_key_pem()?;
     let pair_tag = keygen_pair_tag(&h.priv_dest.dest_id, &h.pub_dest.dest_id);
     let out_private_name = check_os_str_dest_valid(&h.priv_dest.file_name)?;
     let out_public_name = check_os_str_dest_valid(&h.pub_dest.file_name)?;

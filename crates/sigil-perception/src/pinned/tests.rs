@@ -296,3 +296,33 @@ fn rejects_fifo_without_blocking() {
     assert!(started.elapsed() < Duration::from_secs(2));
     fifo_tool.binary_digest.clear();
 }
+
+#[cfg(unix)]
+#[test]
+fn timeout_kills_entire_process_group_including_grandchildren() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pid_file = dir.path().join("grandchild.pid");
+    let script = Script::new(
+        "pgkill",
+        &format!("sleep 30 &\necho $! > '{}'\nwait", pid_file.display()),
+    );
+    let limits = ExecLimits {
+        timeout: Duration::from_millis(250),
+        ..ExecLimits::default()
+    };
+    let err = script
+        .tool()
+        .with_limits(limits)
+        .run(b"")
+        .expect_err("timeout");
+    assert!(failure_message(err).contains("timed out"));
+
+    let raw_pid = std::fs::read_to_string(&pid_file).expect("grandchild pid");
+    let pid_num: i32 = raw_pid.trim().parse().expect("numeric pid");
+    let pid = rustix::process::Pid::from_raw(pid_num).expect("valid pid");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        rustix::process::test_kill_process(pid).is_err(),
+        "grandchild process {pid_num} must be terminated with process group"
+    );
+}

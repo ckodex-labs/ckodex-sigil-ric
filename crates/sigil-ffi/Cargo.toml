@@ -19,6 +19,8 @@ name = "sigil"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+base64 = "0.23"
+sigil-core = { path = "../sigil-core" }
 sigil-tokenizer = { path = "../sigil-tokenizer" }
 
 [lints]

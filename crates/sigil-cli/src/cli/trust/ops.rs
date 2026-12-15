@@ -3,11 +3,11 @@ use super::args::{
     TrustRevokeCommand, TrustSignCommand, TrustSignOutcome, TrustSnapshotOutcome,
 };
 use crate::cli::helpers::{
-    MAX_INPUT_BYTES, MAX_KEY_BYTES, load_p384_signer, read_bounded_to_string,
+    MAX_INPUT_BYTES, MAX_KEY_BYTES, load_receipt_signer, read_bounded_to_string,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
-use sigil_core::signing::{ReceiptSigner, verifying_key_id_inline};
+use sigil_core::signing::{ReceiptSigner, verifying_key_algorithm_inline, verifying_key_id_inline};
 use sigil_session::{
     RevocationStatus, SignedTrustSnapshot, TRUST_SNAPSHOT_PAYLOAD_TYPE, TrustError, TrustSnapshot,
     TrustedKey, spki_key_id,
@@ -48,14 +48,26 @@ pub fn trust_add_key_command(cmd: &TrustAddKeyCommand) -> Result<TrustSnapshotOu
     let mut snapshot = load_unsigned_snapshot(&cmd.snapshot)?;
     let raw_key = read_bounded_to_string(&cmd.key_file, MAX_KEY_BYTES, "public key")?;
     let public_key = raw_key.trim().to_string();
-    let key_id = verifying_key_id_inline(&public_key)
-        .map_err(|_| anyhow!("invalid P-384 public key in {}", cmd.key_file.display()))?;
+    let key_id = verifying_key_id_inline(&public_key).map_err(|_| {
+        anyhow!(
+            "invalid verification public key in {}",
+            cmd.key_file.display()
+        )
+    })?;
+    let algorithm = verifying_key_algorithm_inline(&public_key)
+        .map_err(|_| {
+            anyhow!(
+                "unsupported public key algorithm in {}",
+                cmd.key_file.display()
+            )
+        })?
+        .to_string();
     let spki_id = spki_key_id(&public_key)?;
     let valid_from_unix = cmd.valid_from.unwrap_or(snapshot.issued_at_unix);
     snapshot.keys.push(TrustedKey {
         key_id: key_id.clone(),
         spki_key_id: spki_id.clone(),
-        algorithm: "ecdsa-p384-sha384".to_string(),
+        algorithm,
         public_key,
         revocation: RevocationStatus::Good,
         valid_from_unix,
@@ -115,7 +127,7 @@ pub fn trust_sign_command_with_passphrase(
     let snapshot = load_unsigned_snapshot(&cmd.snapshot)?;
     let mut signers = Vec::with_capacity(cmd.signing_key.len());
     for key_path in &cmd.signing_key {
-        signers.push(load_p384_signer(key_path, passphrase_file)?);
+        signers.push(load_receipt_signer(key_path, passphrase_file)?);
     }
     let signer_refs: Vec<&dyn ReceiptSigner> =
         signers.iter().map(|s| s as &dyn ReceiptSigner).collect();

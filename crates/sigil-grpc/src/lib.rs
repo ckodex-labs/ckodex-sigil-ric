@@ -11,6 +11,7 @@
 pub mod authz;
 pub mod convert;
 mod idempotency;
+pub mod mem_hardening;
 pub mod server;
 pub mod service;
 mod service_rpc;
@@ -18,6 +19,7 @@ pub mod telemetry;
 pub mod telemetry_async;
 mod telemetry_prom;
 mod telemetry_sink;
+pub mod tls;
 
 /// Generated protobuf and tonic code for `sigil.session.v1`.
 pub mod proto {
@@ -29,6 +31,8 @@ pub use authz::{
     AuthzError, PeerAuthzPolicy, PeerIdentity, PeerPermissions, RpcOperation,
     peer_identity_from_request,
 };
+#[cfg(unix)]
+pub use server::serve_unix_with_config;
 pub use server::{
     DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION, DEFAULT_MAX_CONCURRENT_STREAMS,
     DEFAULT_REQUEST_TIMEOUT, ListenPolicy, MAX_MESSAGE_BYTES, MtlsConfig, ServeError, ServerConfig,
@@ -46,3 +50,7 @@ pub use telemetry_async::{
     MAX_TELEMETRY_QUEUE_CAPACITY, SidecarTarget, spawn_telemetry_sidecar,
 };
 pub use telemetry_sink::AsyncEventSink;
+pub use tls::{
+    build_sovereign_client_config, build_sovereign_server_config, connect_sovereign_channel,
+    sovereign_crypto_provider,
+};

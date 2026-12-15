@@ -26,6 +26,7 @@ mod bundle_ops;
 mod bundle_types;
 mod csr;
 mod error;
+mod http;
 mod rekor_upload;
 mod signer;
 

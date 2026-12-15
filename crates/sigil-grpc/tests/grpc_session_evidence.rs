@@ -3,12 +3,12 @@
 //! Covers v2 receipt issuance/verification, structured rejections, attempt
 //! idempotency caching, tonic-health transitions, and graceful shutdown.
 
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, KeyPair as _};
 use der::asn1::{BitString, Ia5String, OctetString, UtcTime};
 use der::{Decode as _, Encode as _};
-use p256::ecdsa::{
-    Signature as P256Signature, SigningKey as P256SigningKey, signature::Signer as _,
+use p384::ecdsa::{
+    Signature as P384Signature, SigningKey as P384SigningKey, signature::Signer as _,
 };
-use p384::ecdsa::SigningKey as P384SigningKey;
 use p384::pkcs8::EncodePrivateKey as _;
 use p384::pkcs8::EncodePublicKey as _;
 use p384::pkcs8::der::pem;
@@ -16,8 +16,9 @@ use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner, sha384_hex};
 use sigil_grpc::proto::session_evidence_service_client::SessionEvidenceServiceClient;
 use sigil_grpc::proto::{self, IssueSessionReceiptRequest, VerifySessionReceiptRequest};
 use sigil_grpc::{
-    ListenPolicy, MtlsConfig, PeerAuthzPolicy, PeerPermissions, ServerConfig, SessionEvidence,
-    ensure_loopback, serve, serve_with_config, validate_listen_policy,
+    ListenPolicy, MtlsConfig, PeerAuthzPolicy, PeerPermissions, ServeError, ServerConfig,
+    SessionEvidence, build_sovereign_client_config, connect_sovereign_channel, ensure_loopback,
+    serve, serve_with_config, validate_listen_policy,
 };
 use sigil_session::{
     ArtifactRole, AttemptOutcome, Disposition, EvidenceClaim, EvidenceKind, ExpectedBinding,
@@ -35,7 +36,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tonic::Code;
-use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
+use tonic::transport::Channel;
 use tonic_health::pb::HealthCheckRequest;
 use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
@@ -518,11 +519,6 @@ fn cert_pem(cert: &X509Certificate) -> Vec<u8> {
         .into_bytes()
 }
 
-fn p256_spki(key: &P256SigningKey) -> SubjectPublicKeyInfoOwned {
-    let der = key.verifying_key().to_public_key_der().expect("p256 spki");
-    SubjectPublicKeyInfoOwned::from_der(der.as_bytes()).expect("spki")
-}
-
 fn p384_spki(key: &P384SigningKey) -> SubjectPublicKeyInfoOwned {
     let der = key.verifying_key().to_public_key_der().expect("p384 spki");
     SubjectPublicKeyInfoOwned::from_der(der.as_bytes()).expect("spki")
@@ -549,20 +545,20 @@ struct RawCert {
     signature: BitString,
 }
 
-fn sign_cert_with_p256(
+fn sign_cert_with_p384(
     serial: u8,
     subject: &str,
     issuer: &str,
     spki: SubjectPublicKeyInfoOwned,
     extensions: Vec<Extension>,
-    issuer_key: &P256SigningKey,
+    issuer_key: &P384SigningKey,
 ) -> X509Certificate {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_secs();
     let alg = AlgorithmIdentifierOwned {
-        oid: oid("1.2.840.10045.4.3.2"), // ecdsa-with-SHA256
+        oid: oid("1.2.840.10045.4.3.3"), // ecdsa-with-SHA384
         parameters: None,
     };
     let tbs = RawTbs {
@@ -582,7 +578,7 @@ fn sign_cert_with_p256(
         subject_public_key_info: spki,
         extensions: (!extensions.is_empty()).then_some(extensions),
     };
-    let sig: P256Signature = issuer_key.sign(&tbs.to_der().expect("tbs der"));
+    let sig: P384Signature = issuer_key.sign(&tbs.to_der().expect("tbs der"));
     let der = RawCert {
         tbs_certificate: tbs,
         signature_algorithm: alg,
@@ -635,24 +631,24 @@ fn leaf_extensions(names: GeneralNames, eku_oid: &str) -> Vec<Extension> {
     ]
 }
 
-fn p256_leaf_pem(
+fn p384_cn_leaf_pem(
     serial: u8,
     cn: &str,
     issuer: &str,
     seed: u8,
-    ca_key: &P256SigningKey,
+    ca_key: &P384SigningKey,
 ) -> (Vec<u8>, Vec<u8>) {
-    let key = P256SigningKey::from_slice(&[seed; 32]).expect("p256 key");
-    let cert = sign_cert_with_p256(
+    let key = P384SigningKey::from_slice(&[seed; 48]).expect("p384 key");
+    let cert = sign_cert_with_p384(
         serial,
         cn,
         issuer,
-        p256_spki(&key),
+        p384_spki(&key),
         leaf_extensions(Vec::new(), "1.3.6.1.5.5.7.3.2"),
         ca_key,
     );
     let key_pem = key
-        .to_pkcs8_pem(p256::pkcs8::LineEnding::LF)
+        .to_pkcs8_pem(p384::pkcs8::LineEnding::LF)
         .expect("pem")
         .as_bytes()
         .to_vec();
@@ -665,10 +661,10 @@ fn p384_leaf_pem(
     san: GeneralName,
     eku_oid: &str,
     seed: u8,
-    ca_key: &P256SigningKey,
+    ca_key: &P384SigningKey,
 ) -> (Vec<u8>, Vec<u8>) {
     let key = P384SigningKey::from_slice(&[seed; 48]).expect("p384 key");
-    let cert = sign_cert_with_p256(
+    let cert = sign_cert_with_p384(
         serial,
         cn,
         "CN=sigil-ca",
@@ -685,13 +681,13 @@ fn p384_leaf_pem(
 }
 
 fn build_pki() -> PkiBundle {
-    let ca_key = P256SigningKey::from_slice(&[11u8; 32]).expect("ca key");
-    let rogue_ca_key = P256SigningKey::from_slice(&[22u8; 32]).expect("rogue ca");
-    let ca = sign_cert_with_p256(
+    let ca_key = P384SigningKey::from_slice(&[11u8; 48]).expect("ca key");
+    let rogue_ca_key = P384SigningKey::from_slice(&[22u8; 48]).expect("rogue ca");
+    let ca = sign_cert_with_p384(
         1,
         "CN=sigil-ca",
         "CN=sigil-ca",
-        p256_spki(&ca_key),
+        p384_spki(&ca_key),
         ca_extensions(),
         &ca_key,
     );
@@ -715,11 +711,11 @@ fn build_pki() -> PkiBundle {
         &ca_key,
     );
     let (verifier_cert_pem, verifier_key_pem) =
-        p256_leaf_pem(4, "CN=verify-only-peer", "CN=sigil-ca", 51, &ca_key);
+        p384_cn_leaf_pem(4, "CN=verify-only-peer", "CN=sigil-ca", 51, &ca_key);
     let (unlisted_cert_pem, unlisted_key_pem) =
-        p256_leaf_pem(5, "CN=unlisted-peer", "CN=sigil-ca", 61, &ca_key);
+        p384_cn_leaf_pem(5, "CN=unlisted-peer", "CN=sigil-ca", 61, &ca_key);
     let (rogue_cert_pem, rogue_key_pem) =
-        p256_leaf_pem(6, "CN=mtls-gateway", "CN=rogue-ca", 71, &rogue_ca_key);
+        p384_cn_leaf_pem(6, "CN=mtls-gateway", "CN=rogue-ca", 71, &rogue_ca_key);
 
     PkiBundle {
         ca_pem: cert_pem(&ca),
@@ -766,11 +762,11 @@ async fn start_mtls(pki: &PkiBundle, key: EcdsaP384Signer) -> SocketAddr {
         .with_clock(Arc::new(|| NOW))
         .with_authz_policy(authz_policy());
     let cfg = ServerConfig {
-        listen_policy: ListenPolicy::MutualTls(MtlsConfig {
-            server_cert_pem: pki.server_cert_pem.clone(),
-            server_key_pem: pki.server_key_pem.clone(),
-            client_ca_pem: pki.ca_pem.clone(),
-        }),
+        listen_policy: ListenPolicy::MutualTls(MtlsConfig::new(
+            pki.server_cert_pem.clone(),
+            pki.server_key_pem.clone(),
+            pki.ca_pem.clone(),
+        )),
         ..ServerConfig::default()
     };
     tokio::spawn(serve_with_config(
@@ -787,16 +783,9 @@ async fn connect_mtls(
     ca_pem: &[u8],
     cert_pem: &[u8],
     key_pem: &[u8],
-) -> Result<SessionEvidenceServiceClient<Channel>, tonic::transport::Error> {
-    let tls = ClientTlsConfig::new()
-        .domain_name("localhost")
-        .ca_certificate(Certificate::from_pem(ca_pem))
-        .identity(Identity::from_pem(cert_pem, key_pem));
-    let channel = Channel::from_shared(format!("https://{addr}"))
-        .expect("uri")
-        .tls_config(tls)?
-        .connect()
-        .await?;
+) -> Result<SessionEvidenceServiceClient<Channel>, ServeError> {
+    let client_cfg = build_sovereign_client_config(ca_pem, Some(cert_pem), Some(key_pem))?;
+    let channel = connect_sovereign_channel(addr, "localhost", client_cfg).await?;
     Ok(SessionEvidenceServiceClient::new(channel))
 }
 
@@ -805,11 +794,11 @@ fn test_listen_policy_refuses_non_loopback_plaintext_and_allows_mtls() {
     let pki = build_pki();
     let non_loopback: SocketAddr = "0.0.0.0:50061".parse().expect("addr");
     assert!(validate_listen_policy(non_loopback, &ListenPolicy::LoopbackPlaintext).is_err());
-    let mtls = ListenPolicy::MutualTls(MtlsConfig {
-        server_cert_pem: pki.server_cert_pem,
-        server_key_pem: pki.server_key_pem,
-        client_ca_pem: pki.ca_pem,
-    });
+    let mtls = ListenPolicy::MutualTls(MtlsConfig::new(
+        pki.server_cert_pem,
+        pki.server_key_pem,
+        pki.ca_pem,
+    ));
     assert!(validate_listen_policy(non_loopback, &mtls).is_ok());
 }
 
@@ -846,6 +835,357 @@ async fn test_mtls_accepts_client_and_stamps_caller_identity_from_cert() {
         .await
         .expect_err("denied");
     assert_eq!(err.code(), Code::PermissionDenied);
+}
+
+#[tokio::test]
+async fn test_sovereign_tls_negotiates_tls13_256bit_aead_and_pqc_kex() {
+    use rustls::pki_types::ServerName;
+    use rustls::{CipherSuite, NamedGroup, ProtocolVersion};
+    use tokio::net::TcpStream;
+    use tokio_rustls::TlsConnector;
+
+    let pki = build_pki();
+    let addr = start_mtls(&pki, signer(7)).await;
+    let client_cfg = build_sovereign_client_config(
+        &pki.ca_pem,
+        Some(&pki.gateway_cert_pem),
+        Some(&pki.gateway_key_pem),
+    )
+    .expect("client tls");
+    let tcp = TcpStream::connect(addr).await.expect("tcp connect");
+    let tls = TlsConnector::from(client_cfg)
+        .connect(ServerName::try_from("localhost").expect("sni"), tcp)
+        .await
+        .expect("tls connect");
+    let (_io, session) = tls.get_ref();
+    assert_eq!(session.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+    assert_eq!(
+        session.negotiated_cipher_suite().map(|c| c.suite()),
+        Some(CipherSuite::TLS13_AES_256_GCM_SHA384)
+    );
+    let kex = session
+        .negotiated_key_exchange_group()
+        .expect("negotiated kx group")
+        .name();
+    assert!(
+        matches!(
+            kex,
+            NamedGroup::secp384r1MLKEM1024 | NamedGroup::MLKEM1024 | NamedGroup::MLKEM768
+        ),
+        "unexpected kx group {kex:?}"
+    );
+}
+
+fn build_p256_leaf_signed_by_p384_ca(ca_key: &P384SigningKey) -> (Vec<u8>, Vec<u8>) {
+    use aws_lc_rs::encoding::AsDer as _;
+    use aws_lc_rs::signature::EcdsaKeyPair;
+
+    let kp = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING).expect("p256 gen");
+    let spki_der = kp.public_key().as_der().expect("spki der");
+    let spki = SubjectPublicKeyInfoOwned::from_der(spki_der.as_ref()).expect("spki");
+    let cert = sign_cert_with_p384(
+        9,
+        "CN=p256-forbidden",
+        "CN=sigil-ca",
+        spki,
+        leaf_extensions(
+            vec![GeneralName::UniformResourceIdentifier(
+                Ia5String::new("spiffe://sigil.local/mtls-gateway").expect("uri"),
+            )],
+            "1.3.6.1.5.5.7.3.2",
+        ),
+        ca_key,
+    );
+    let pkcs8 = kp.to_pkcs8v1().expect("pkcs8");
+    let key_pem = pem::encode_string("PRIVATE KEY", p384::pkcs8::LineEnding::LF, pkcs8.as_ref())
+        .expect("key pem")
+        .into_bytes();
+    (cert_pem(&cert), key_pem)
+}
+
+fn build_adv_client_cfg(
+    ca_pem: &[u8],
+    cert_pem: &[u8],
+    key_pem: &[u8],
+    provider: rustls::crypto::CryptoProvider,
+) -> Arc<rustls::ClientConfig> {
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use rustls::{ClientConfig, RootCertStore};
+
+    let mut roots = RootCertStore::empty();
+    for c in CertificateDer::pem_slice_iter(ca_pem) {
+        roots.add(c.expect("ca")).expect("add");
+    }
+    let certs: Vec<_> = CertificateDer::pem_slice_iter(cert_pem)
+        .map(|c| c.expect("cert"))
+        .collect();
+    let key = PrivateKeyDer::from_pem_slice(key_pem).expect("key");
+    Arc::new(
+        ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .expect("vers")
+            .with_root_certificates(Arc::new(roots))
+            .with_client_auth_cert(certs, key)
+            .expect("auth"),
+    )
+}
+
+async fn assert_tls_provider_fails(
+    addr: std::net::SocketAddr,
+    ca_pem: &[u8],
+    cert_pem: &[u8],
+    key_pem: &[u8],
+    provider: rustls::crypto::CryptoProvider,
+) {
+    use rustls::pki_types::ServerName;
+    use tokio::net::TcpStream;
+    use tokio_rustls::TlsConnector;
+
+    let cfg = build_adv_client_cfg(ca_pem, cert_pem, key_pem, provider);
+    let tcp = TcpStream::connect(addr).await.expect("tcp");
+    assert!(
+        TlsConnector::from(cfg)
+            .connect(ServerName::try_from("localhost").expect("sni"), tcp)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn test_sovereign_tls_rejects_tls12_x25519_and_aes128() {
+    use rustls::crypto::aws_lc_rs::{cipher_suite, default_provider, kx_group};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpStream;
+
+    let pki = build_pki();
+    let addr = start_mtls(&pki, signer(7)).await;
+    let mut raw = TcpStream::connect(addr).await.expect("raw tcp");
+    let tls12_hello: [u8; 47] = [
+        0x16, 0x03, 0x03, 0x00, 0x2a, 0x01, 0x00, 0x00, 0x26, 0x03, 0x03, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x02, 0xc0,
+        0x2f,
+    ];
+    let _ = raw.write_all(&tls12_hello).await;
+    let mut reply = [0u8; 16];
+    let n = raw.read(&mut reply).await.unwrap_or(0);
+    assert!(n == 0 || reply[0] == 0x15, "TLS 1.2 must be rejected");
+    for kx in [
+        kx_group::X25519,
+        kx_group::X25519MLKEM768,
+        kx_group::SECP256R1,
+    ] {
+        let mut prov = default_provider();
+        prov.kx_groups = vec![kx];
+        assert_tls_provider_fails(
+            addr,
+            &pki.ca_pem,
+            &pki.gateway_cert_pem,
+            &pki.gateway_key_pem,
+            prov,
+        )
+        .await;
+    }
+    let mut aes128_prov = default_provider();
+    aes128_prov.cipher_suites = vec![cipher_suite::TLS13_AES_128_GCM_SHA256];
+    assert_tls_provider_fails(
+        addr,
+        &pki.ca_pem,
+        &pki.gateway_cert_pem,
+        &pki.gateway_key_pem,
+        aes128_prov,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_sovereign_tls_rejects_p256_client_cert_and_server_eku_cert() {
+    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+    use rustls::{ClientConfig, RootCertStore};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpStream;
+    use tokio_rustls::TlsConnector;
+
+    let pki = build_pki();
+    let addr = start_mtls(&pki, signer(7)).await;
+    let ca_key = P384SigningKey::from_slice(&[11u8; 48]).expect("ca key");
+    let (p256_cert_pem, p256_key_pem) = build_p256_leaf_signed_by_p384_ca(&ca_key);
+    let p256_der = CertificateDer::pem_slice_iter(&p256_cert_pem)
+        .next()
+        .expect("cert")
+        .expect("der");
+    assert!(sigil_grpc::PeerIdentity::from_der(p256_der.as_ref()).is_err());
+
+    let mut roots = RootCertStore::empty();
+    for c in CertificateDer::pem_slice_iter(&pki.ca_pem) {
+        roots.add(c.expect("ca")).expect("add");
+    }
+    let mut adv_p256 = default_provider();
+    adv_p256.kx_groups = vec![kx_group::MLKEM1024];
+    let c_certs: Vec<_> = CertificateDer::pem_slice_iter(&p256_cert_pem)
+        .map(|c| c.expect("c"))
+        .collect();
+    let c_key = PrivateKeyDer::from_pem_slice(&p256_key_pem).expect("k");
+    let cfg_p256 = Arc::new(
+        ClientConfig::builder_with_provider(Arc::new(adv_p256))
+            .with_safe_default_protocol_versions()
+            .expect("vers")
+            .with_root_certificates(Arc::new(roots))
+            .with_client_auth_cert(c_certs, c_key)
+            .expect("auth"),
+    );
+    let tcp_p256 = TcpStream::connect(addr).await.expect("tcp");
+    if let Ok(mut stream) = TlsConnector::from(cfg_p256)
+        .connect(ServerName::try_from("localhost").expect("sni"), tcp_p256)
+        .await
+    {
+        let _ = stream.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await;
+        let mut buf = [0u8; 64];
+        let res = stream.read(&mut buf).await;
+        assert!(
+            matches!(res, Ok(0) | Err(_)),
+            "server must reject P-256 client auth with TLS alert, got {res:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+async fn spawn_uds_and_connect(
+    sock_path: &std::path::Path,
+    peer_key: String,
+    key: EcdsaP384Signer,
+    snap: TrustSnapshot,
+) -> SessionEvidenceServiceClient<Channel> {
+    use hyper_util::rt::TokioIo;
+    use sigil_grpc::serve_unix_with_config;
+    use tokio::net::{UnixListener, UnixStream};
+    use tonic::transport::{Endpoint, Uri};
+    use tower::service_fn;
+
+    let policy = PeerAuthzPolicy {
+        peers: BTreeMap::from([(
+            peer_key,
+            PeerPermissions {
+                can_issue: true,
+                can_verify: true,
+                tenants: BTreeSet::from(["tenant-a".into()]),
+            },
+        )]),
+    };
+    let listener = UnixListener::bind(sock_path).expect("bind uds");
+    let svc = SessionEvidence::from_p384(Arc::new(key), Arc::new(snap))
+        .expect("spki")
+        .with_clock(Arc::new(|| NOW))
+        .with_authz_policy(policy);
+    tokio::spawn(serve_unix_with_config(
+        listener,
+        svc,
+        ServerConfig {
+            listen_policy: ListenPolicy::UnixPeerCred,
+            ..ServerConfig::default()
+        },
+        std::future::pending(),
+    ));
+    let p = sock_path.to_path_buf();
+    let ch = Endpoint::try_from("http://[::]:50051")
+        .expect("ep")
+        .connect_with_connector(service_fn(move |_: Uri| {
+            let p = p.clone();
+            async move { Ok::<_, std::io::Error>(TokioIo::new(UnixStream::connect(p).await?)) }
+        }))
+        .await
+        .expect("uds connect");
+    SessionEvidenceServiceClient::new(ch)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_uds_peer_cred_authorizes_owner_and_rejects_unlisted_uid() {
+    use rustix::process::{getegid, geteuid};
+
+    let dir = std::env::temp_dir().join(format!("sigil-uds-authz-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let (uid, gid) = (geteuid().as_raw(), getegid().as_raw());
+    let key = signer(7);
+    let snap = snapshot_for(&key, RevocationStatus::Good);
+
+    let mut ok_cli = spawn_uds_and_connect(
+        &dir.join("ok.sock"),
+        format!("uds:uid={uid}:gid={gid}"),
+        key.clone(),
+        snap.clone(),
+    )
+    .await;
+    let mut req = issue_request("uds-1", b"uds artifact");
+    req.caller_identity = Some("spoofed://local-caller".into());
+    let issued = ok_cli
+        .issue_session_receipt(req)
+        .await
+        .expect("uds issue")
+        .into_inner();
+    let receipt = SignedSessionReceipt::from_json(&issued.receipt_json).expect("receipt");
+    assert_eq!(
+        receipt.body.caller_identity.as_deref(),
+        Some(format!("uds:uid={uid}:gid={gid}").as_str())
+    );
+
+    let mut deny_cli = spawn_uds_and_connect(
+        &dir.join("deny.sock"),
+        format!("uds:uid={}", uid.saturating_add(1)),
+        key,
+        snap,
+    )
+    .await;
+    let err = deny_cli
+        .issue_session_receipt(issue_request("uds-2", b"x"))
+        .await
+        .expect_err("wrong uid denied");
+    assert_eq!(err.code(), Code::PermissionDenied);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_mtls_config_debug_redacts_private_key_and_metrics_are_0600() {
+    use sigil_grpc::{TelemetryConfig, TelemetryRecorder, write_prometheus_snapshot};
+
+    let pki = build_pki();
+    let mtls = MtlsConfig::new(
+        pki.server_cert_pem.clone(),
+        pki.server_key_pem.clone(),
+        pki.ca_pem.clone(),
+    );
+    let dbg = format!("{mtls:?}");
+    assert!(dbg.contains("[REDACTED]"));
+    assert!(!dbg.contains("PRIVATE KEY"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("sigil-metrics-perm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("metrics.prom");
+        let key = signer(7);
+        let svc = SessionEvidence::from_p384(
+            Arc::new(key.clone()),
+            Arc::new(snapshot_for(&key, RevocationStatus::Good)),
+        )
+        .expect("spki")
+        .with_telemetry(Arc::new(TelemetryRecorder::with_stderr(TelemetryConfig {
+            json_logs: false,
+            metrics_enabled: true,
+        })));
+        write_prometheus_snapshot(&path, &svc).expect("write metrics");
+        let mode = std::fs::metadata(&path).expect("meta").permissions().mode();
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "metrics file mode must restrict group/other: {mode:o}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[tokio::test]

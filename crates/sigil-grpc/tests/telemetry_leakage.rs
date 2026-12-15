@@ -2,10 +2,9 @@
 
 use der::asn1::{BitString, Ia5String, OctetString, UtcTime};
 use der::{Decode as _, Encode as _};
-use p256::ecdsa::{
-    Signature as P256Signature, SigningKey as P256SigningKey, signature::Signer as _,
+use p384::ecdsa::{
+    Signature as P384Signature, SigningKey as P384SigningKey, signature::Signer as _,
 };
-use p384::ecdsa::SigningKey as P384SigningKey;
 use p384::pkcs8::der::pem;
 use p384::pkcs8::{EncodePrivateKey as _, EncodePublicKey as _};
 use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner, sha384_hex};
@@ -13,7 +12,8 @@ use sigil_grpc::proto::session_evidence_service_client::SessionEvidenceServiceCl
 use sigil_grpc::proto::{self, IssueSessionReceiptRequest, VerifySessionReceiptRequest};
 use sigil_grpc::{
     ListenPolicy, MemoryEventSink, MtlsConfig, PeerAuthzPolicy, PeerPermissions, ServerConfig,
-    SessionEvidence, TelemetryConfig, TelemetryRecorder, serve_with_config,
+    SessionEvidence, TelemetryConfig, TelemetryRecorder, build_sovereign_client_config,
+    connect_sovereign_channel, serve_with_config,
 };
 use sigil_session::{
     FileHighWaterMarkStore, RevocationStatus, RootTrustKey, SignedTrustSnapshot, TrustRootPolicy,
@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tonic::Code;
-use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
+use tonic::transport::Channel;
 use x509_cert::certificate::Version;
 use x509_cert::ext::Extension;
 use x509_cert::ext::pkix::name::GeneralName;
@@ -185,14 +185,14 @@ fn make_cert_der_pem(
     subject: &str,
     spki: SubjectPublicKeyInfoOwned,
     extensions: Vec<Extension>,
-    ca_key: &P256SigningKey,
+    ca_key: &P384SigningKey,
 ) -> Vec<u8> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_secs();
     let alg = AlgorithmIdentifierOwned {
-        oid: oid("1.2.840.10045.4.3.2"),
+        oid: oid("1.2.840.10045.4.3.3"),
         parameters: None,
     };
     let tbs = RawTbs {
@@ -212,7 +212,7 @@ fn make_cert_der_pem(
         subject_public_key_info: spki,
         extensions: (!extensions.is_empty()).then_some(extensions),
     };
-    let sig: P256Signature = ca_key.sign(&tbs.to_der().expect("tbs der"));
+    let sig: P384Signature = ca_key.sign(&tbs.to_der().expect("tbs der"));
     let der = RawCert {
         tbs_certificate: tbs,
         signature_algorithm: alg,
@@ -231,7 +231,7 @@ fn leaf_cert_pem(
     san: GeneralName,
     eku_oid: &str,
     seed: u8,
-    ca_key: &P256SigningKey,
+    ca_key: &P384SigningKey,
 ) -> (Vec<u8>, Vec<u8>) {
     let key = P384SigningKey::from_slice(&[seed; 48]).expect("p384 key");
     let spki = SubjectPublicKeyInfoOwned::from_der(
@@ -267,7 +267,7 @@ fn leaf_cert_pem(
     )
 }
 
-fn ca_bundle(ca_key: &P256SigningKey) -> Vec<u8> {
+fn ca_bundle(ca_key: &P384SigningKey) -> Vec<u8> {
     let spki = SubjectPublicKeyInfoOwned::from_der(
         ca_key
             .verifying_key()
@@ -299,7 +299,7 @@ fn ca_bundle(ca_key: &P256SigningKey) -> Vec<u8> {
 }
 
 fn build_mtls_bundle() -> (MtlsConfig, Vec<u8>, Vec<u8>, String) {
-    let ca_key = P256SigningKey::from_slice(&[11u8; 32]).expect("ca key");
+    let ca_key = P384SigningKey::from_slice(&[11u8; 48]).expect("ca key");
     let ca_pem = ca_bundle(&ca_key);
     let (srv_cert, srv_key) = leaf_cert_pem(
         2,
@@ -318,11 +318,7 @@ fn build_mtls_bundle() -> (MtlsConfig, Vec<u8>, Vec<u8>, String) {
         41,
         &ca_key,
     );
-    let mtls = MtlsConfig {
-        server_cert_pem: srv_cert,
-        server_key_pem: srv_key,
-        client_ca_pem: ca_pem,
-    };
+    let mtls = MtlsConfig::new(srv_cert, srv_key, ca_pem);
     (mtls, cli_cert, cli_key, client_uri)
 }
 
@@ -336,12 +332,8 @@ async fn trigger_mtls_authz_denied(key: &EcdsaP384Signer, recorder: Arc<Telemetr
             tenants: BTreeSet::from(["allowed-other-tenant".to_string()]),
         },
     )]);
-    let (addr, tls) = spawn_mtls_server(key, recorder, peers, mtls, (cli_cert, cli_key)).await;
-    let ch = Channel::from_shared(format!("https://{addr}"))
-        .expect("uri")
-        .tls_config(tls)
-        .expect("tls")
-        .connect()
+    let (addr, tls_cfg) = spawn_mtls_server(key, recorder, peers, mtls, (cli_cert, cli_key)).await;
+    let ch = connect_sovereign_channel(addr, "localhost", tls_cfg)
         .await
         .expect("conn");
     let err = SessionEvidenceServiceClient::new(ch)
@@ -357,7 +349,7 @@ async fn spawn_mtls_server(
     peers: BTreeMap<String, PeerPermissions>,
     mtls: MtlsConfig,
     client_pem: (Vec<u8>, Vec<u8>),
-) -> (std::net::SocketAddr, ClientTlsConfig) {
+) -> (std::net::SocketAddr, Arc<sigil_grpc::tls::ClientConfig>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let service =
@@ -366,10 +358,12 @@ async fn spawn_mtls_server(
             .with_clock(Arc::new(|| NOW))
             .with_authz_policy(PeerAuthzPolicy { peers })
             .with_telemetry(recorder);
-    let tls = ClientTlsConfig::new()
-        .domain_name("localhost")
-        .ca_certificate(Certificate::from_pem(mtls.client_ca_pem.clone()))
-        .identity(Identity::from_pem(client_pem.0, client_pem.1));
+    let tls = build_sovereign_client_config(
+        &mtls.client_ca_pem,
+        Some(&client_pem.0),
+        Some(&client_pem.1),
+    )
+    .expect("client tls");
     tokio::spawn(serve_with_config(
         listener,
         service,

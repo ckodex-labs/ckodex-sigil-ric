@@ -23,6 +23,7 @@ sigil-sigstore = { path = "../sigil-sigstore" }
 sigil-vt = { path = "../sigil-vt" }
 clap_complete = "4.6"
 sha2 = "0.11"
+zeroize = "1.9"
 
 [dev-dependencies]
 tempfile = "3"

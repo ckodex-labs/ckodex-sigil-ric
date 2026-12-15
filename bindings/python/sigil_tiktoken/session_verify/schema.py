@@ -12,6 +12,13 @@ SESSION_RECEIPT_VERSION = 2
 SESSION_SIGNING_DOMAIN = "sigil-session-receipt-v2"
 DIGEST_ALGORITHM_SHA384 = "sha384"
 ALGORITHM_ECDSA_P384_SHA384 = "ecdsa-p384-sha384"
+ALGORITHM_ML_DSA_65 = "ml-dsa-65"
+ALGORITHM_ML_DSA_87 = "ml-dsa-87"
+SUPPORTED_SIGNATURE_ALGORITHMS = frozenset({
+    ALGORITHM_ECDSA_P384_SHA384,
+    ALGORITHM_ML_DSA_65,
+    ALGORITHM_ML_DSA_87,
+})
 IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json"
 IN_TOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 SESSION_PREDICATE_TYPE_V2 = "https://sigil.dev/session/receipt/v2"

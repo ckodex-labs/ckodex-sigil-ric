@@ -3,7 +3,9 @@ use crate::trust::types::{TrustError, TrustRoot};
 use const_oid::ObjectIdentifier;
 use der::asn1::Utf8StringRef;
 use der::{Decode as _, Encode as _};
-use sha2::{Digest as _, Sha256, Sha384};
+#[cfg(feature = "legacy-public-sigstore-p256")]
+use sha2::Sha256;
+use sha2::{Digest as _, Sha384};
 use x509_cert::certificate::Certificate;
 use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage};
 use x509_cert::spki::AlgorithmIdentifierOwned;
@@ -18,6 +20,7 @@ const FULCIO_ISSUER_V1_OID: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.1.1");
 const FULCIO_ISSUER_V2_OID: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.1.8");
+#[cfg(feature = "legacy-public-sigstore-p256")]
 const ECDSA_WITH_SHA256_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
 const ECDSA_WITH_SHA384_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.3");
 
@@ -271,6 +274,7 @@ fn cert_signature_digest(
             "ECDSA signature algorithm must omit parameters".to_string(),
         ));
     }
+    #[cfg(feature = "legacy-public-sigstore-p256")]
     if alg.oid == ECDSA_WITH_SHA256_OID {
         return Ok(Sha256::digest(tbs).to_vec());
     }

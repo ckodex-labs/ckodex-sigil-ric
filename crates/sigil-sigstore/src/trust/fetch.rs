@@ -18,9 +18,7 @@ pub fn fetch_trust_bundle(fulcio_url: &str) -> Result<Vec<Vec<u8>>, SigstoreErro
     struct TrustChain {
         certificates: Vec<String>,
     }
-    let client = reqwest::blocking::Client::builder()
-        .build()
-        .map_err(|e| SigstoreError::Fulcio(format!("client: {e}")))?;
+    let client = crate::http::build_http_client(fulcio_url).map_err(SigstoreError::Fulcio)?;
     let response = client
         .get(format!("{fulcio_url}/api/v2/trustBundle"))
         .send()

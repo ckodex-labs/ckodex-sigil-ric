@@ -5,8 +5,8 @@ use crate::trust::verify::verify_bundle_with_trust;
 use crate::{SigstoreBundle, build_bundle};
 use base64::Engine as _;
 use der::Encode as _;
-use p256::ecdsa::{
-    Signature as P256Signature, SigningKey as P256SigningKey, signature::Signer as _,
+use p384::ecdsa::{
+    Signature as P384Signature, SigningKey as P384SigningKey, signature::Signer as _,
 };
 use sha2::{Digest as _, Sha256};
 use x509_cert::ext::Extension;
@@ -62,7 +62,7 @@ pub(crate) fn make_entry(f: &Fixture, message: &[u8], bundle: &SigstoreBundle) -
         r#"{{"body":"{}","integratedTime":{},"logID":"{}","logIndex":{}}}"#,
         body, f.integrated_time, f.trust.rekor_log_id, 0
     );
-    let set: P256Signature = f.rekor_key.sign(canonical.as_bytes());
+    let set: P384Signature = f.rekor_key.sign(canonical.as_bytes());
     let body_bytes = base64::engine::general_purpose::STANDARD
         .decode(&body)
         .expect("body decode");
@@ -74,7 +74,7 @@ pub(crate) fn make_entry(f: &Fixture, message: &[u8], bundle: &SigstoreBundle) -
         "sigstore.dev/rekor\n1\n{}\n",
         base64::engine::general_purpose::STANDARD.encode(root_bytes)
     );
-    let cp_sig: P256Signature = f.rekor_key.sign(note_body.as_bytes());
+    let cp_sig: P384Signature = f.rekor_key.sign(note_body.as_bytes());
     let mut cp_sig_raw = vec![0x01, 0x02, 0x03, 0x04];
     cp_sig_raw.extend_from_slice(cp_sig.to_der().as_bytes());
     let checkpoint = format!(
@@ -185,7 +185,7 @@ fn leaf_variant_fixture(
     sct: Option<Extension>,
     message: &[u8],
 ) -> (SigstoreBundle, RekorEntry) {
-    let ca_key = P256SigningKey::from_slice(&[3u8; 32]).expect("ca key");
+    let ca_key = P384SigningKey::from_slice(&[3u8; 48]).expect("ca key");
     let leaf_spki =
         SubjectPublicKeyInfoOwned::from_key(f.leaf_key.verifying_key()).expect("leaf spki");
     let leaf = build_leaf(&ca_key, leaf_spki, sct.map(|ext| move |_: &[u8]| ext));
@@ -213,11 +213,11 @@ fn orchestrator_rejects_sct_signed_by_rogue_key() {
     let f = fixture();
     let message = b"sigil test artifact";
     // SCT claims the trusted CT log_id but is signed by a rogue key.
-    let rogue = P256SigningKey::from_slice(&[11u8; 32]).expect("rogue key");
+    let rogue = P384SigningKey::from_slice(&[11u8; 48]).expect("rogue key");
     let trusted_log_id: [u8; 32] = f.trust.ctfe_keys[0].0.clone().try_into().expect("32 bytes");
     let ca_spki_der = root_spki_der(&f.trust);
     // Rebuild with the forged SCT.
-    let ca_key = P256SigningKey::from_slice(&[3u8; 32]).expect("ca key");
+    let ca_key = P384SigningKey::from_slice(&[3u8; 48]).expect("ca key");
     let leaf_spki =
         SubjectPublicKeyInfoOwned::from_key(f.leaf_key.verifying_key()).expect("leaf spki");
     let leaf = build_leaf(
@@ -239,9 +239,9 @@ fn orchestrator_rejects_sct_from_untrusted_ct_log() {
     let f = fixture();
     let message = b"sigil test artifact";
     // SCT is well-formed but the claimed log_id is not in the trust root.
-    let rogue = P256SigningKey::from_slice(&[13u8; 32]).expect("rogue key");
+    let rogue = P384SigningKey::from_slice(&[13u8; 48]).expect("rogue key");
     let (rogue_log_id, _) = ct_log_id(&rogue);
-    let ca_key = P256SigningKey::from_slice(&[3u8; 32]).expect("ca key");
+    let ca_key = P384SigningKey::from_slice(&[3u8; 48]).expect("ca key");
     let ca_spki_der = root_spki_der(&f.trust);
     let leaf_spki =
         SubjectPublicKeyInfoOwned::from_key(f.leaf_key.verifying_key()).expect("leaf spki");

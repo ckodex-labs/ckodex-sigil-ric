@@ -267,6 +267,11 @@ impl PinnedTool {
         let mut attempt = 0;
         loop {
             let mut cmd = Command::new(&staged.path);
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt as _;
+                cmd.process_group(0);
+            }
             cmd.env_clear();
             for key in ALLOWED_ENV {
                 if let Some(val) = std::env::var_os(key) {
@@ -373,7 +378,16 @@ enum Capped {
 }
 
 fn kill(child: &mut Child) {
-    // Best effort: the child may already have exited.
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, Signal, kill_process_group};
+        if let Ok(pgid_raw) = i32::try_from(child.id())
+            && let Some(pgid) = Pid::from_raw(pgid_raw)
+        {
+            let _ = kill_process_group(pgid, Signal::KILL);
+        }
+    }
+    // Best effort: the child (and process group) may already have exited.
     let _ = child.kill();
     let _ = child.wait();
 }

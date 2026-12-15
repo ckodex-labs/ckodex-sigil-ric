@@ -5,7 +5,9 @@ pub(super) fn kg(out_private: std::path::PathBuf, out_public: std::path::PathBuf
     KeygenCommand {
         out_private,
         out_public,
+        algorithm: KeyAlgorithmArg::EcdsaP384,
         encrypt_passphrase_file: None,
+        authenticated_encryption: false,
         recover_only: false,
     }
 }

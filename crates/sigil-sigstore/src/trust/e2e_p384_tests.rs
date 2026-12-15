@@ -1,6 +1,6 @@
 use super::e2e_fixture::{
-    Fixture, RawTbs, ca_extensions, ecdsa_sha256_alg, eku_code_signing_extension,
-    encode_signed_cert, fixture, leaf_key_usage_extension, now_secs, utc_time,
+    Fixture, RawTbs, ca_extensions, eku_code_signing_extension, encode_signed_cert, fixture,
+    leaf_key_usage_extension, now_secs, utc_time,
 };
 use crate::trust::types::TrustRoot;
 use der::Encode as _;
@@ -313,7 +313,11 @@ fn cert_signature_algorithm_rejects_params_and_digest_mismatch() {
         parameters: None,
     });
     assert!(crate::trust::chain::validate_chain(&[wrong_oid], &trust, t).is_err());
-    let mismatch_digest = resign(ecdsa_sha256_alg());
+    let sha256_alg = AlgorithmIdentifierOwned {
+        oid: const_oid::db::rfc5912::ECDSA_WITH_SHA_256,
+        parameters: None,
+    };
+    let mismatch_digest = resign(sha256_alg);
     assert!(crate::trust::chain::validate_chain(&[mismatch_digest], &trust, t).is_err());
 }
 

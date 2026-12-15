@@ -26,9 +26,14 @@ pub use aws_lc::{
 };
 pub use ml_dsa::{
     ML_DSA_65_ALGORITHM, ML_DSA_65_CONTEXT, ML_DSA_65_SIGNATURE_BYTES,
-    ML_DSA_65_VERIFICATION_KEY_BYTES, MlDsa65Signer, verifying_key_ml_dsa65_spki_der_inline,
+    ML_DSA_65_VERIFICATION_KEY_BYTES, ML_DSA_87_ALGORITHM, ML_DSA_87_CONTEXT,
+    ML_DSA_87_SIGNATURE_BYTES, ML_DSA_87_VERIFICATION_KEY_BYTES, MlDsa65Signer, MlDsa87Signer,
+    verifying_key_ml_dsa65_spki_der_inline, verifying_key_ml_dsa87_spki_der_inline,
 };
-pub use pkcs8_enc::DEFAULT_PBKDF2_ITERATIONS;
+pub use pkcs8_enc::{
+    DEFAULT_AUTHENTICATED_PBKDF2_ITERATIONS, DEFAULT_PBKDF2_ITERATIONS,
+    MIN_AUTHENTICATED_PBKDF2_ITERATIONS,
+};
 
 use p384::ecdsa::{
     Signature, SigningKey, VerifyingKey, signature::Signer as _, signature::Verifier as _,
@@ -228,6 +233,30 @@ impl EcdsaP384Signer {
         pkcs8_enc::encrypt_pkcs8_der_to_pem(der.as_bytes(), passphrase, iterations)
     }
 
+    /// Serialize the private key as an authenticated Encrypt-then-MAC `SIGIL AUTHENTICATED PRIVATE KEY` PEM.
+    pub fn to_authenticated_pkcs8_pem(
+        &self,
+        passphrase: &str,
+    ) -> Result<zeroize::Zeroizing<String>, InvalidSigningKey> {
+        self.to_authenticated_pkcs8_pem_with_iterations(
+            passphrase,
+            DEFAULT_AUTHENTICATED_PBKDF2_ITERATIONS,
+        )
+    }
+
+    /// Serialize as authenticated EtM custody PEM with explicit PBKDF2 iteration count (`>= 210_000`).
+    pub fn to_authenticated_pkcs8_pem_with_iterations(
+        &self,
+        passphrase: &str,
+        iterations: u32,
+    ) -> Result<zeroize::Zeroizing<String>, InvalidSigningKey> {
+        let der = self
+            .signing_key
+            .to_pkcs8_der()
+            .map_err(|_| InvalidSigningKey)?;
+        pkcs8_enc::encrypt_authenticated_pkcs8_der_to_pem(der.as_bytes(), passphrase, iterations)
+    }
+
     /// Serialize the verification key as SPKI PEM (public material).
     pub fn public_key_pem(&self) -> Result<String, InvalidSigningKey> {
         self.signing_key
@@ -287,6 +316,9 @@ pub fn verify_receipt_signature_inline_returning_key_id(
         }
         ml_dsa::ML_DSA_65_ALGORITHM => {
             ml_dsa::verify_ml_dsa_65_returning_key_id(message, signature, verification_key)
+        }
+        ml_dsa::ML_DSA_87_ALGORITHM => {
+            ml_dsa::verify_ml_dsa_87_returning_key_id(message, signature, verification_key)
         }
         other => Err(SignatureVerifyError::UnsupportedAlgorithm(
             other.to_string(),
@@ -348,14 +380,34 @@ pub fn verifying_key_id(verification_key: &str) -> Result<String, SignatureVerif
     verifying_key_id_inline(verification_key)
 }
 
-/// Parse an inline verification key (SPKI PEM, P-384 SEC1 hex, or ML-DSA-65 hex)
-/// and return its deterministic 16-hex `key_id`.
+/// Parse an inline verification key (SPKI PEM, P-384 SEC1 hex, or ML-DSA hex)
+/// and return its deterministic `key_id`.
 pub fn verifying_key_id_inline(verification_key: &str) -> Result<String, SignatureVerifyError> {
     if let Ok(vk) = parse_verifying_key_inline(verification_key) {
         return Ok(key_id_for(&vk));
     }
-    ml_dsa::parse_ml_dsa_65_verifying_key(verification_key)
-        .map(|vk| ml_dsa::ml_dsa_65_key_id_for(&vk))
+    if let Ok(vk) = ml_dsa::parse_ml_dsa_65_verifying_key(verification_key) {
+        return Ok(ml_dsa::ml_dsa_65_key_id_for(&vk));
+    }
+    ml_dsa::parse_ml_dsa_87_verifying_key(verification_key)
+        .map(|vk| ml_dsa::ml_dsa_87_key_id_for(&vk))
+}
+
+/// Detect the canonical algorithm name (`"ecdsa-p384-sha384"`, `"ml-dsa-65"`, or
+/// `"ml-dsa-87"`) for an inline public verification key.
+pub fn verifying_key_algorithm_inline(
+    verification_key: &str,
+) -> Result<&'static str, SignatureVerifyError> {
+    if parse_verifying_key_inline(verification_key).is_ok() {
+        return Ok("ecdsa-p384-sha384");
+    }
+    if ml_dsa::parse_ml_dsa_65_verifying_key(verification_key).is_ok() {
+        return Ok(ml_dsa::ML_DSA_65_ALGORITHM);
+    }
+    if ml_dsa::parse_ml_dsa_87_verifying_key(verification_key).is_ok() {
+        return Ok(ml_dsa::ML_DSA_87_ALGORITHM);
+    }
+    Err(SignatureVerifyError::InvalidKey)
 }
 
 /// Parse an inline verification key (SPKI PEM or uncompressed SEC1 hex) and

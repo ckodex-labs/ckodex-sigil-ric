@@ -4,6 +4,9 @@ pub use crate::sink_async::{
     DEFAULT_EVIDENCE_QUEUE_CAPACITY, EvidenceBackpressure, MAX_EVIDENCE_MAX_BATCH_SIZE,
     MAX_EVIDENCE_QUEUE_CAPACITY,
 };
+pub use crate::sink_chain::{
+    ChainVerificationSummary, ChainedEvidenceRecord, ChainedEvidenceSink, verify_evidence_chain,
+};
 use serde::Serialize;
 use std::io::Write;
 

@@ -1,15 +1,15 @@
 use crate::cli::helpers::{
-    MAX_INPUT_BYTES, MAX_POLICY_BYTES, load_p384_signer, load_policy, read_bounded_to_string,
+    LoadedSigner, MAX_INPUT_BYTES, MAX_POLICY_BYTES, load_policy, load_receipt_signer,
+    read_bounded_to_string,
 };
 use crate::cli::trust::{freshness_str, looks_like_signed_snapshot, unix_now_secs};
 use anyhow::{Result, anyhow};
 use serde::Serialize;
+use sigil_core::Vocab;
 use sigil_core::policy::Policy;
 use sigil_core::signing::ReceiptSigner;
-use sigil_core::{EcdsaP384Signer, Vocab};
 use sigil_session::{
     Freshness, KeyValidity, RevocationStatus, SignedTrustSnapshot, TrustRootPolicy, TrustSnapshot,
-    spki_key_id_for_signer,
 };
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -104,7 +104,7 @@ fn check_policy(policy_path: Option<&PathBuf>) -> DoctorCheck {
 fn check_signing_key(
     signing_key_path: Option<&PathBuf>,
     passphrase_file: Option<&PathBuf>,
-) -> (DoctorCheck, Option<EcdsaP384Signer>) {
+) -> (DoctorCheck, Option<LoadedSigner>) {
     let Some(path) = signing_key_path else {
         return (
             skip("signing_key", "no --signing-key provided".to_string()),
@@ -120,13 +120,14 @@ fn check_signing_key(
 fn load_and_check_signing_key(
     path: &Path,
     passphrase_file: Option<&PathBuf>,
-) -> Result<(EcdsaP384Signer, String)> {
-    let signer = load_p384_signer(path, passphrase_file)?;
+) -> Result<(LoadedSigner, String)> {
+    let signer = load_receipt_signer(path, passphrase_file)?;
     check_unix_0600(path)?;
-    let spki_id = spki_key_id_for_signer(&signer)?;
+    let spki_id = signer.spki_key_id()?;
+    let alg = signer.algorithm();
     Ok((
         signer,
-        format!("parsed ECDSA P-384 key (spki_key_id {spki_id}, mode 0600)"),
+        format!("parsed {alg} key (spki_key_id {spki_id}, mode 0600)"),
     ))
 }
 
@@ -151,11 +152,7 @@ fn check_unix_0600(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn check_trust(
-    cmd: &DoctorCommand,
-    signer: Option<&EcdsaP384Signer>,
-    now_unix: u64,
-) -> DoctorCheck {
+fn check_trust(cmd: &DoctorCommand, signer: Option<&LoadedSigner>, now_unix: u64) -> DoctorCheck {
     match (&cmd.trust_snapshot, &cmd.trust_root) {
         (None, None) => skip("trust_snapshot", "no --trust-snapshot provided".to_string()),
         (None, Some(root_path)) => match load_trust_root(root_path) {
@@ -186,7 +183,7 @@ fn load_trust_root(path: &Path) -> Result<TrustRootPolicy> {
 fn verify_snapshot_health(
     snap_path: &Path,
     trust_root: Option<&Path>,
-    signer: Option<&EcdsaP384Signer>,
+    signer: Option<&LoadedSigner>,
     now_unix: u64,
 ) -> Result<String> {
     let snap_raw = read_bounded_to_string(snap_path, MAX_INPUT_BYTES, "trust snapshot")?;
@@ -208,7 +205,7 @@ fn verify_snapshot_health(
 
 fn validate_snapshot_state(
     snapshot: &TrustSnapshot,
-    signer: Option<&EcdsaP384Signer>,
+    signer: Option<&LoadedSigner>,
     now_unix: u64,
 ) -> Result<String> {
     let freshness = snapshot.freshness(now_unix);
@@ -246,14 +243,14 @@ fn validate_snapshot_state(
 
 fn check_signer_membership(
     snapshot: &TrustSnapshot,
-    signer: Option<&EcdsaP384Signer>,
+    signer: Option<&LoadedSigner>,
     now_unix: u64,
 ) -> Result<()> {
     let Some(signer) = signer else {
         return Ok(());
     };
     let key_id = signer.key_id();
-    let spki_id = spki_key_id_for_signer(signer)?;
+    let spki_id = signer.spki_key_id()?;
     let trusted = snapshot.key(&key_id).ok_or_else(|| {
         anyhow!(
             "signing key `{key_id}` is not a member of snapshot `{}`",

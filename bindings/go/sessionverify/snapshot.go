@@ -34,18 +34,19 @@ func VerifySignedTrustSnapshot(envelopeJSON []byte, policy TrustRootPolicy) (Tru
 			continue
 		}
 		rootKey := findRootKey(&policy, entry.KeyID)
-		if rootKey == nil || rootKey.Algorithm != AlgorithmECDSAP384SHA384 {
+		if rootKey == nil || !isSupportedAlgorithm(rootKey.Algorithm) {
 			continue
 		}
 		sigBytes, err := decodeBase64Strict(entry.Sig)
-		if err != nil || len(sigBytes) != rawP384SignatureLen {
+		sigLen, ok := expectedSignatureLen(rootKey.Algorithm)
+		if err != nil || !ok || len(sigBytes) != sigLen {
 			continue
 		}
 		parsed, err := ParsePublicKey(rootKey.PublicKey)
 		if err != nil || parsed.KeyID != rootKey.KeyID {
 			continue
 		}
-		if VerifyP384Signature(parsed.Key, pae, sigBytes) {
+		if verifyParsedSignature(parsed, rootKey.Algorithm, pae, sigBytes) {
 			verifiedSigners[entry.KeyID] = struct{}{}
 		}
 	}

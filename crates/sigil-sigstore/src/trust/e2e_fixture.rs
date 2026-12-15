@@ -1,10 +1,9 @@
 use crate::trust::types::TrustRoot;
 use der::asn1::{BitString, Ia5String, OctetString, UtcTime};
 use der::{Decode as _, Encode as _};
-use p256::ecdsa::{
-    Signature as P256Signature, SigningKey as P256SigningKey, signature::Signer as _,
+use p384::ecdsa::{
+    Signature as P384Signature, SigningKey as P384SigningKey, signature::Signer as _,
 };
-use p384::ecdsa::SigningKey as P384SigningKey;
 use sha2::{Digest as _, Sha256};
 use std::str::FromStr as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -27,7 +26,7 @@ pub(crate) struct Fixture {
     pub(crate) trust: TrustRoot,
     pub(crate) leaf_der: Vec<u8>,
     pub(crate) leaf_key: P384SigningKey,
-    pub(crate) rekor_key: P256SigningKey,
+    pub(crate) rekor_key: P384SigningKey,
     pub(crate) integrated_time: i64,
 }
 
@@ -44,9 +43,9 @@ pub(crate) fn utc_time(secs: i64) -> Time {
     )
 }
 
-pub(crate) fn ecdsa_sha256_alg() -> AlgorithmIdentifierOwned {
+pub(crate) fn ecdsa_sha384_alg() -> AlgorithmIdentifierOwned {
     AlgorithmIdentifierOwned {
-        oid: const_oid::db::rfc5912::ECDSA_WITH_SHA_256,
+        oid: const_oid::db::rfc5912::ECDSA_WITH_SHA_384,
         parameters: None,
     }
 }
@@ -90,30 +89,30 @@ pub(crate) fn encode_signed_cert(
 /// Sign a TBS with a P-256 issuer key. The signature is stored
 /// DER-encoded — the X.509 ECDSA-Sig-Value encoding — which also
 /// exercises `verify_cert_signature`'s DER parse path.
-fn sign_tbs(tbs: RawTbs, issuer_key: &P256SigningKey) -> Certificate {
+fn sign_tbs(tbs: RawTbs, issuer_key: &P384SigningKey) -> Certificate {
     let tbs_der = tbs.to_der().expect("tbs der");
-    let signature: P256Signature = issuer_key.sign(&tbs_der);
+    let signature: P384Signature = issuer_key.sign(&tbs_der);
     encode_signed_cert(
         tbs,
-        ecdsa_sha256_alg(),
+        ecdsa_sha384_alg(),
         signature.to_der().as_bytes().to_vec(),
     )
 }
 
-/// Build a TBS cert and sign it with a P-256 issuer key.
+/// Build a TBS cert and sign it with a P-384 issuer key.
 fn signed_cert(
     serial: u8,
     subject: &str,
     issuer: &str,
     spki: SubjectPublicKeyInfoOwned,
     extensions: Vec<Extension>,
-    issuer_key: &P256SigningKey,
+    issuer_key: &P384SigningKey,
 ) -> Certificate {
     let t = now_secs();
     let tbs = RawTbs {
         version: Version::V3,
         serial_number: SerialNumber::new(&[serial]).expect("serial"),
-        signature: ecdsa_sha256_alg(),
+        signature: ecdsa_sha384_alg(),
         issuer: Name::from_str(issuer).expect("dn"),
         validity: Validity::new(utc_time(t - 3600), utc_time(t + 3600)),
         subject: Name::from_str(subject).expect("dn"),
@@ -145,7 +144,7 @@ fn leaf_tbs(spki: SubjectPublicKeyInfoOwned, extensions: Vec<Extension>) -> RawT
     RawTbs {
         version: Version::V3,
         serial_number: SerialNumber::new(&[2]).expect("serial"),
-        signature: ecdsa_sha256_alg(),
+        signature: ecdsa_sha384_alg(),
         issuer: Name::from_str("CN=sigil-test-root").expect("dn"),
         validity: Validity::new(utc_time(t - 3600), utc_time(t + 3600)),
         subject: Name::from_str("CN=sigil-test-leaf").expect("dn"),
@@ -159,7 +158,7 @@ fn leaf_tbs(spki: SubjectPublicKeyInfoOwned, extensions: Vec<Extension>) -> RawT
 /// forge either half — an untrusted `log_id` or a `sct_signer` whose key
 /// is not the one the log_id belongs to.
 pub(crate) fn sct_extension(
-    sct_signer: &P256SigningKey,
+    sct_signer: &P384SigningKey,
     log_id: [u8; 32],
     issuer_spki_der: &[u8],
     precert_tbs_der: &[u8],
@@ -174,7 +173,7 @@ pub(crate) fn sct_extension(
     input.extend_from_slice(&tbs_len[1..4]);
     input.extend_from_slice(precert_tbs_der);
     input.extend_from_slice(&0u16.to_be_bytes()); // empty extensions
-    let sig: P256Signature = sct_signer.sign(&input);
+    let sig: P384Signature = sct_signer.sign(&input);
     let sig_der = sig.to_der().as_bytes().to_vec();
     // SCT body: version || log_id || timestamp || ext_len || exts ||
     //           DigitallySigned{hash_alg, sig_alg, sig_len, sig}
@@ -182,7 +181,7 @@ pub(crate) fn sct_extension(
     sct.extend_from_slice(&log_id);
     sct.extend_from_slice(&ts_ms.to_be_bytes());
     sct.extend_from_slice(&0u16.to_be_bytes());
-    sct.push(4u8); // HashAlgorithm::sha256
+    sct.push(5u8); // HashAlgorithm::sha384
     sct.push(3u8); // SignatureAlgorithm::ecdsa
     sct.extend_from_slice(&(sig_der.len() as u16).to_be_bytes());
     sct.extend_from_slice(&sig_der);
@@ -263,7 +262,7 @@ pub(crate) fn leaf_key_usage_extension(critical: bool) -> Extension {
 /// precertificate TBS DER (final TBS minus the SCT extension) and returns
 /// the SCT extension to embed — mirroring Fulcio's precertificate flow.
 pub(crate) fn build_leaf(
-    ca_key: &P256SigningKey,
+    ca_key: &P384SigningKey,
     leaf_spki: SubjectPublicKeyInfoOwned,
     sct_for_precert: Option<impl FnOnce(&[u8]) -> Extension>,
 ) -> Certificate {
@@ -284,7 +283,7 @@ pub(crate) fn build_leaf(
     sign_tbs(tbs, ca_key)
 }
 
-pub(crate) fn ct_log_id(ct_key: &P256SigningKey) -> ([u8; 32], Vec<u8>) {
+pub(crate) fn ct_log_id(ct_key: &P384SigningKey) -> ([u8; 32], Vec<u8>) {
     let spki_der = SubjectPublicKeyInfoOwned::from_key(ct_key.verifying_key())
         .expect("ct spki")
         .to_der()
@@ -301,10 +300,10 @@ pub(crate) fn root_spki_der(trust: &TrustRoot) -> Vec<u8> {
 }
 
 pub(crate) fn fixture() -> Fixture {
-    let ca_key = P256SigningKey::from_slice(&[3u8; 32]).expect("ca key");
-    let ct_key = P256SigningKey::from_slice(&[7u8; 32]).expect("ct key");
+    let ca_key = P384SigningKey::from_slice(&[3u8; 48]).expect("ca key");
+    let ct_key = P384SigningKey::from_slice(&[7u8; 48]).expect("ct key");
     let leaf_key = P384SigningKey::from_slice(&[5u8; 48]).expect("leaf key");
-    let rekor_key = P256SigningKey::from_slice(&[9u8; 32]).expect("rekor key");
+    let rekor_key = P384SigningKey::from_slice(&[9u8; 48]).expect("rekor key");
 
     let ca_spki = SubjectPublicKeyInfoOwned::from_key(ca_key.verifying_key()).expect("ca spki");
     let ca_spki_der = ca_spki.to_der().expect("ca spki der");
