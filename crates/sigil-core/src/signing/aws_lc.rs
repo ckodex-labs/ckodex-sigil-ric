@@ -15,7 +15,6 @@ use aws_lc_rs::signature::{
     ParsedPublicKey,
 };
 use der::Decode as _;
-use p384::elliptic_curve::sec1::ToEncodedPoint as _;
 use p384::pkcs8::DecodePublicKey as _;
 use sha2::{Digest, Sha256};
 use x509_cert::spki::SubjectPublicKeyInfoRef;
@@ -93,11 +92,11 @@ impl AwsLcP384Signer {
     /// Build a signer from a 48-byte big-endian P-384 private scalar.
     pub fn from_private_key_bytes(bytes: &[u8; 48]) -> Result<Self, InvalidSigningKey> {
         let secret = p384::SecretKey::from_slice(bytes).map_err(|_| InvalidSigningKey)?;
-        let point = secret.public_key().to_encoded_point(false);
+        let point = secret.public_key().to_sec1_bytes();
         let key_pair = EcdsaKeyPair::from_private_key_and_public_key(
             &ECDSA_P384_SHA384_FIXED_SIGNING,
             bytes,
-            point.as_bytes(),
+            &point,
         )
         .map_err(|_| InvalidSigningKey)?;
         Self::from_key_pair(key_pair)
@@ -247,9 +246,7 @@ fn key_id_from_spki_der(spki_der: &[u8]) -> Result<String, SignatureVerifyError>
     }
     let vk = p384::ecdsa::VerifyingKey::from_public_key_der(spki_der)
         .map_err(|_| SignatureVerifyError::InvalidKey)?;
-    Ok(key_id_from_sec1_point(
-        vk.to_encoded_point(false).as_bytes(),
-    ))
+    Ok(key_id_from_sec1_point(vk.to_sec1_point(false).as_bytes()))
 }
 
 fn key_id_from_sec1_point(point: &[u8]) -> String {

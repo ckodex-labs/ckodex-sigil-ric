@@ -5,7 +5,7 @@ use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use x509_cert::attr::Attributes;
-use x509_cert::name::RdnSequence;
+use x509_cert::name::Name;
 use x509_cert::request::{CertReq, CertReqInfo};
 use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
 
@@ -42,7 +42,7 @@ pub(crate) fn build_csr(signing_key: &EcdsaKeyPair) -> Result<Vec<u8>, SigstoreE
         .map_err(|_| SigstoreError::CsrFailed)?;
     let info = CertReqInfo {
         version: x509_cert::request::Version::V1,
-        subject: RdnSequence::default(),
+        subject: Name::default(),
         public_key: spki,
         attributes: Attributes::default(),
     };

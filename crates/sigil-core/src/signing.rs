@@ -28,7 +28,6 @@ pub use pkcs8_enc::DEFAULT_PBKDF2_ITERATIONS;
 use p384::ecdsa::{
     Signature, SigningKey, VerifyingKey, signature::Signer as _, signature::Verifier as _,
 };
-use p384::elliptic_curve::generic_array::GenericArray;
 use p384::pkcs8::{
     DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey, LineEnding,
 };
@@ -135,8 +134,7 @@ impl ReceiptSigner for EcdsaP384Signer {
 impl EcdsaP384Signer {
     /// Build a signer from a 48-byte P-384 private scalar.
     pub fn from_private_key_bytes(bytes: &[u8; 48]) -> Result<Self, InvalidSigningKey> {
-        let signing_key = SigningKey::from_bytes(GenericArray::from_slice(bytes))
-            .map_err(|_| InvalidSigningKey)?;
+        let signing_key = SigningKey::from_slice(bytes).map_err(|_| InvalidSigningKey)?;
         let key_id = key_id_for(signing_key.verifying_key());
         Ok(Self {
             signing_key,
@@ -149,7 +147,7 @@ impl EcdsaP384Signer {
     pub fn generate() -> Result<Self, InvalidSigningKey> {
         loop {
             let mut bytes = [0u8; 48];
-            getrandom::getrandom(&mut bytes).map_err(|_| InvalidSigningKey)?;
+            getrandom::fill(&mut bytes).map_err(|_| InvalidSigningKey)?;
             if let Ok(signer) = Self::from_private_key_bytes(&bytes) {
                 return Ok(signer);
             }
@@ -236,7 +234,7 @@ impl EcdsaP384Signer {
     /// Hex-encoded verification key (uncompressed SEC1 point, 97 bytes)
     /// to pin in verifiers.
     pub fn verification_key_hex(&self) -> String {
-        let point = self.signing_key.verifying_key().to_encoded_point(false);
+        let point = self.signing_key.verifying_key().to_sec1_point(false);
         hex_digest(point.as_bytes())
     }
 }
@@ -356,7 +354,7 @@ pub fn verifying_key_uncompressed_sec1_inline(
     verification_key: &str,
 ) -> Result<[u8; 97], SignatureVerifyError> {
     let vk = parse_verifying_key_inline(verification_key)?;
-    let point = vk.to_encoded_point(false);
+    let point = vk.to_sec1_point(false);
     point
         .as_bytes()
         .try_into()
@@ -364,7 +362,7 @@ pub fn verifying_key_uncompressed_sec1_inline(
 }
 
 fn key_id_for(verifying_key: &VerifyingKey) -> String {
-    let point = verifying_key.to_encoded_point(false);
+    let point = verifying_key.to_sec1_point(false);
     let mut hasher = Sha256::new();
     hasher.update(point.as_bytes());
     let digest = hasher.finalize();

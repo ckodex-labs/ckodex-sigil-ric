@@ -238,7 +238,7 @@ fn encrypt_pkcs8_rejects_empty_der_and_sec1_helper_normalizes_compressed_pem() {
         expected_sec1
     );
 
-    let compressed = s.signing_key.verifying_key().to_encoded_point(true);
+    let compressed = s.signing_key.verifying_key().to_sec1_point(true);
     let mut spki_der = Vec::with_capacity(23 + 49);
     // RFC 5480 SPKI SEQUENCE header for secp384r1 with 49-byte compressed point (BIT STRING len 50 = 0x32)
     spki_der.extend_from_slice(&[

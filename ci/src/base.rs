@@ -108,14 +108,14 @@ curl -fsSL "https://go.dev/dl/go1.22.12.linux-${goarch}.tar.gz" \
   | tar -xzC /usr/local && \
 ln -sf /usr/local/go/bin/go /usr/local/bin/go && go version"#;
 
-/// cargo-llvm-cov (taiki-e v0.6.16) and cargo-nextest (0.9.86) pinned binaries.
+/// cargo-llvm-cov (taiki-e v0.9.4) and cargo-nextest (0.9.154) pinned binaries.
 /// Release-grade builds should verify downloaded archives against pinned
 /// SHA-256 digests before extracting into `/usr/local/cargo/bin`.
 pub const LLVM_COV_INSTALL: &str = r#"set -eu
 arch=$(uname -m)
-curl -fsSL "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.6.16/cargo-llvm-cov-${arch}-unknown-linux-gnu.tar.gz" \
+curl -fsSL "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-${arch}-unknown-linux-gnu.tar.gz" \
   | tar -xz -C /usr/local/cargo/bin
-curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.86/cargo-nextest-0.9.86-${arch}-unknown-linux-gnu.tar.gz" \
+curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-${arch}-unknown-linux-gnu.tar.gz" \
   | tar -xz -C /usr/local/cargo/bin
 cargo llvm-cov --version
 cargo nextest --version"#;

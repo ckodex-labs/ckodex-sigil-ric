@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tonic::Code;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
-use x509_cert::certificate::{Certificate as X509Certificate, TbsCertificate, Version};
+use x509_cert::certificate::Version;
 use x509_cert::ext::Extension;
 use x509_cert::ext::pkix::name::GeneralName;
 use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage, KeyUsages};
@@ -159,6 +159,27 @@ fn ext(id: &str, critical: bool, der_bytes: Vec<u8>) -> Extension {
     }
 }
 
+#[derive(der::Sequence)]
+struct RawTbs {
+    #[asn1(context_specific = "0", default = "Default::default")]
+    version: Version,
+    serial_number: SerialNumber,
+    signature: AlgorithmIdentifierOwned,
+    issuer: Name,
+    validity: Validity,
+    subject: Name,
+    subject_public_key_info: SubjectPublicKeyInfoOwned,
+    #[asn1(context_specific = "3", tag_mode = "EXPLICIT", optional = "true")]
+    extensions: Option<Vec<Extension>>,
+}
+
+#[derive(der::Sequence)]
+struct RawCert {
+    tbs_certificate: RawTbs,
+    signature_algorithm: AlgorithmIdentifierOwned,
+    signature: BitString,
+}
+
 fn make_cert_der_pem(
     serial: u8,
     subject: &str,
@@ -174,38 +195,34 @@ fn make_cert_der_pem(
         oid: oid("1.2.840.10045.4.3.2"),
         parameters: None,
     };
-    let tbs = TbsCertificate {
+    let tbs = RawTbs {
         version: Version::V3,
         serial_number: SerialNumber::new(&[serial]).expect("serial"),
         signature: alg.clone(),
         issuer: Name::from_str("CN=sigil-test-ca").expect("issuer"),
-        validity: Validity {
-            not_before: Time::UtcTime(
+        validity: Validity::new(
+            Time::UtcTime(
                 UtcTime::from_unix_duration(Duration::from_secs(now - 3600)).expect("t0"),
             ),
-            not_after: Time::UtcTime(
+            Time::UtcTime(
                 UtcTime::from_unix_duration(Duration::from_secs(now + 3600)).expect("t1"),
             ),
-        },
+        ),
         subject: Name::from_str(subject).expect("subject"),
         subject_public_key_info: spki,
-        issuer_unique_id: None,
-        subject_unique_id: None,
-        extensions: Some(extensions),
+        extensions: (!extensions.is_empty()).then_some(extensions),
     };
     let sig: P256Signature = ca_key.sign(&tbs.to_der().expect("tbs der"));
-    let cert = X509Certificate {
+    let der = RawCert {
         tbs_certificate: tbs,
         signature_algorithm: alg,
         signature: BitString::new(0, sig.to_der().as_bytes().to_vec()).expect("bit"),
-    };
-    pem::encode_string(
-        "CERTIFICATE",
-        p384::pkcs8::LineEnding::LF,
-        &cert.to_der().expect("der"),
-    )
-    .expect("pem")
-    .into_bytes()
+    }
+    .to_der()
+    .expect("der");
+    pem::encode_string("CERTIFICATE", p384::pkcs8::LineEnding::LF, &der)
+        .expect("pem")
+        .into_bytes()
 }
 
 fn leaf_cert_pem(

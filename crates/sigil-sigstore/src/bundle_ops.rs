@@ -131,8 +131,8 @@ pub fn verify_bundle(bundle: &SigstoreBundle, message: &[u8]) -> Result<(), Sign
     let certificate = x509_cert::certificate::Certificate::from_der(&leaf_der)
         .map_err(|_| SignatureVerifyError::InvalidKey)?;
     let spki_der = certificate
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .to_der()
         .map_err(|_| SignatureVerifyError::InvalidKey)?;
 

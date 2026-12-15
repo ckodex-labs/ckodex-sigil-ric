@@ -118,16 +118,47 @@ fn parse_sct(bytes: &[u8]) -> Result<Sct, TrustError> {
 /// DER-encode the leaf's TBS with the SCT extension removed — the
 /// precertificate the CT log actually signed (RFC 6962 §3.5).
 fn precert_tbs_der(leaf: &Certificate) -> Result<Vec<u8>, TrustError> {
-    let mut tbs = leaf.tbs_certificate.clone();
-    if let Some(exts) = tbs.extensions.take() {
-        let kept: Vec<_> = exts
-            .into_iter()
-            .filter(|e| e.extn_id != SCT_LIST_OID)
-            .collect();
-        tbs.extensions = if kept.is_empty() { None } else { Some(kept) };
+    #[derive(der::Sequence)]
+    struct RawTbs {
+        #[asn1(context_specific = "0", default = "Default::default")]
+        version: x509_cert::certificate::Version,
+        serial_number: x509_cert::serial_number::SerialNumber,
+        signature: x509_cert::spki::AlgorithmIdentifierOwned,
+        issuer: x509_cert::name::Name,
+        validity: x509_cert::time::Validity,
+        subject: x509_cert::name::Name,
+        subject_public_key_info: x509_cert::spki::SubjectPublicKeyInfoOwned,
+        #[asn1(context_specific = "1", tag_mode = "IMPLICIT", optional = "true")]
+        issuer_unique_id: Option<der::asn1::BitString>,
+        #[asn1(context_specific = "2", tag_mode = "IMPLICIT", optional = "true")]
+        subject_unique_id: Option<der::asn1::BitString>,
+        #[asn1(context_specific = "3", tag_mode = "EXPLICIT", optional = "true")]
+        extensions: Option<Vec<x509_cert::ext::Extension>>,
     }
-    tbs.to_der()
-        .map_err(|e| sct_err(format!("precert TBS encode: {e}")))
+
+    let tbs = leaf.tbs_certificate();
+    let extensions = tbs.extensions().and_then(|exts| {
+        let kept: Vec<_> = exts
+            .iter()
+            .filter(|e| e.extn_id != SCT_LIST_OID)
+            .cloned()
+            .collect();
+        (!kept.is_empty()).then_some(kept)
+    });
+    RawTbs {
+        version: tbs.version(),
+        serial_number: tbs.serial_number().clone(),
+        signature: tbs.signature().clone(),
+        issuer: tbs.issuer().clone(),
+        validity: *tbs.validity(),
+        subject: tbs.subject().clone(),
+        subject_public_key_info: tbs.subject_public_key_info().clone(),
+        issuer_unique_id: tbs.issuer_unique_id().clone(),
+        subject_unique_id: tbs.subject_unique_id().clone(),
+        extensions,
+    }
+    .to_der()
+    .map_err(|e| sct_err(format!("precert TBS encode: {e}")))
 }
 
 /// RFC 6962 §3.2 / §3.5 digitally-signed input for a precertificate entry:
@@ -168,8 +199,8 @@ pub(crate) fn verify_embedded_scts(
     }
     let scts = embedded_scts(leaf)?;
     let issuer_spki_der = issuer
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .to_der()
         .map_err(|e| sct_err(format!("issuer SPKI encode: {e}")))?;
     let precert = precert_tbs_der(leaf)?;
@@ -193,9 +224,8 @@ pub(crate) fn verify_embedded_scts(
 /// [`TrustError::MissingSct`].
 fn embedded_scts(leaf: &Certificate) -> Result<Vec<Sct>, TrustError> {
     let exts = leaf
-        .tbs_certificate
-        .extensions
-        .as_ref()
+        .tbs_certificate()
+        .extensions()
         .ok_or(TrustError::MissingSct)?;
     let sct_ext = exts
         .iter()
@@ -211,10 +241,9 @@ fn embedded_scts(leaf: &Certificate) -> Result<Vec<Sct>, TrustError> {
 /// Sanity: the SCT timestamp should sit inside the certificate's
 /// validity window, allowing for precert logging before issuance.
 fn check_sct_timestamps(leaf: &Certificate, scts: &[Sct]) -> Result<(), TrustError> {
-    let not_before =
-        crate::trust::chain::extract_unix_time(&leaf.tbs_certificate.validity.not_before)?;
-    let not_after =
-        crate::trust::chain::extract_unix_time(&leaf.tbs_certificate.validity.not_after)?;
+    let validity = leaf.tbs_certificate().validity();
+    let not_before = crate::trust::chain::extract_unix_time(&validity.not_before)?;
+    let not_after = crate::trust::chain::extract_unix_time(&validity.not_after)?;
     for sct in scts {
         let ts_secs = (sct.timestamp_ms / 1000) as i64;
         if ts_secs < not_before - 3600 || ts_secs > not_after {

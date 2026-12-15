@@ -11,10 +11,7 @@ feature-depth = 1
 # In cargo-deny 0.19, known vulnerabilities and unsoundness advisories are
 # denied by default unless explicitly ignored below; yanked crates are denied.
 yanked = "deny"
-ignore = [
-    { id = "RUSTSEC-2026-0387", reason = "2026-12-13: crypto-bigint 0.5.5 via elliptic-curve/p384/p256 has no offline-compatible patch (0.7.x is semver-breaking); tracked by P.8 ADR migration to aws-lc-rs" },
-    { id = "RUSTSEC-2026-0187", reason = "2026-12-13: lopdf 0.36.0 recursion stack-overflow mitigated by pre-parse MAX_PDF_NESTING_DEPTH = 64 guard (check_pdf_nesting_bounds) in crates/sigil-perception/src/document.rs; offline lockfile cannot upgrade to >=0.42.0" },
-]
+ignore = []
 
 [bans]
 multiple-versions = "warn"

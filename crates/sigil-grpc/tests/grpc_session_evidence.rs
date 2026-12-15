@@ -39,7 +39,7 @@ use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 use tonic_health::pb::HealthCheckRequest;
 use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
-use x509_cert::certificate::{Certificate as X509Certificate, TbsCertificate, Version};
+use x509_cert::certificate::{Certificate as X509Certificate, Version};
 use x509_cert::ext::Extension;
 use x509_cert::ext::pkix::name::{GeneralName, GeneralNames};
 use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage, KeyUsages};
@@ -528,6 +528,27 @@ fn p384_spki(key: &P384SigningKey) -> SubjectPublicKeyInfoOwned {
     SubjectPublicKeyInfoOwned::from_der(der.as_bytes()).expect("spki")
 }
 
+#[derive(der::Sequence)]
+struct RawTbs {
+    #[asn1(context_specific = "0", default = "Default::default")]
+    version: Version,
+    serial_number: SerialNumber,
+    signature: AlgorithmIdentifierOwned,
+    issuer: Name,
+    validity: Validity,
+    subject: Name,
+    subject_public_key_info: SubjectPublicKeyInfoOwned,
+    #[asn1(context_specific = "3", tag_mode = "EXPLICIT", optional = "true")]
+    extensions: Option<Vec<Extension>>,
+}
+
+#[derive(der::Sequence)]
+struct RawCert {
+    tbs_certificate: RawTbs,
+    signature_algorithm: AlgorithmIdentifierOwned,
+    signature: BitString,
+}
+
 fn sign_cert_with_p256(
     serial: u8,
     subject: &str,
@@ -544,31 +565,32 @@ fn sign_cert_with_p256(
         oid: oid("1.2.840.10045.4.3.2"), // ecdsa-with-SHA256
         parameters: None,
     };
-    let tbs = TbsCertificate {
+    let tbs = RawTbs {
         version: Version::V3,
         serial_number: SerialNumber::new(&[serial]).expect("serial"),
         signature: alg.clone(),
         issuer: Name::from_str(issuer).expect("issuer"),
-        validity: Validity {
-            not_before: Time::UtcTime(
+        validity: Validity::new(
+            Time::UtcTime(
                 UtcTime::from_unix_duration(Duration::from_secs(now - 3600)).expect("t0"),
             ),
-            not_after: Time::UtcTime(
+            Time::UtcTime(
                 UtcTime::from_unix_duration(Duration::from_secs(now + 3600)).expect("t1"),
             ),
-        },
+        ),
         subject: Name::from_str(subject).expect("subject"),
         subject_public_key_info: spki,
-        issuer_unique_id: None,
-        subject_unique_id: None,
-        extensions: Some(extensions),
+        extensions: (!extensions.is_empty()).then_some(extensions),
     };
     let sig: P256Signature = issuer_key.sign(&tbs.to_der().expect("tbs der"));
-    X509Certificate {
+    let der = RawCert {
         tbs_certificate: tbs,
         signature_algorithm: alg,
         signature: BitString::new(0, sig.to_der().as_bytes().to_vec()).expect("bitstring"),
     }
+    .to_der()
+    .expect("cert der");
+    X509Certificate::from_der(&der).expect("parse cert")
 }
 
 fn ca_extensions() -> Vec<Extension> {

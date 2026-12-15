@@ -157,7 +157,7 @@ fn build_pdf_channel(
             content: text,
             extractor: crate::in_process_identity(
                 format!("{adapter_id}/pdf-text"),
-                "lopdf/0.36",
+                "lopdf/0.48",
                 &[],
             ),
             confidence: Some(if truncated { 0.6 } else { 0.85 }),
@@ -174,7 +174,7 @@ fn build_pdf_channel(
         content,
         extractor: crate::in_process_identity(
             format!("{adapter_id}/pdf-header"),
-            "lopdf/0.36",
+            "lopdf/0.48",
             &[],
         ),
         confidence: None,

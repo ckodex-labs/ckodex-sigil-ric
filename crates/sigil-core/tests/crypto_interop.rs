@@ -53,7 +53,7 @@ struct AlgId<'a> {
 
 #[derive(Sequence)]
 struct Pbkdf2Params<'a> {
-    salt: OctetStringRef<'a>,
+    salt: &'a OctetStringRef,
     iteration_count: u32,
     key_length: Option<u32>,
     prf: Option<AlgId<'a>>,
@@ -68,7 +68,7 @@ struct Pbes2Params<'a> {
 #[derive(Sequence)]
 struct EncryptedPrivateKeyInfo<'a> {
     algorithm: AlgId<'a>,
-    encrypted_data: OctetStringRef<'a>,
+    encrypted_data: &'a OctetStringRef,
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn rebuild_pbes2_pem(
     label: &str,
     pbkdf2: &Pbkdf2Params<'_>,
     pbes2: &Pbes2Params<'_>,
-    encrypted_data: OctetStringRef<'_>,
+    encrypted_data: &OctetStringRef,
 ) -> String {
     let pbkdf2_der = pbkdf2.to_der().expect("pbkdf2 der");
     let mutated_pbes2 = Pbes2Params {

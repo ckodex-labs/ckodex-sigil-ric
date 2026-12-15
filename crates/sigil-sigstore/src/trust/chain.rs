@@ -98,7 +98,7 @@ fn find_matching_root(
     roots
         .iter()
         .find(|root| {
-            current.tbs_certificate.issuer == root.tbs_certificate.subject
+            current.tbs_certificate().issuer() == root.tbs_certificate().subject()
                 && verify_cert_signature(root, root).is_ok()
                 && verify_cert_signature(current, root).is_ok()
                 && check_validity_at(root, at_time).is_ok()
@@ -122,7 +122,7 @@ fn build_validated_path(
         }
         let next = candidates.iter().enumerate().find(|(idx, cand)| {
             !used[*idx]
-                && cand.tbs_certificate.subject == current.tbs_certificate.issuer
+                && cand.tbs_certificate().subject() == current.tbs_certificate().issuer()
                 && verify_cert_signature(current, cand).is_ok()
         });
         let Some((idx, issuer)) = next else {
@@ -150,7 +150,10 @@ fn validate_path_constraints(path: &[Certificate], at_time: i64) -> Result<(), T
 }
 
 fn check_critical_extensions(cert: &Certificate, is_ca: bool) -> Result<(), TrustError> {
-    let exts = cert.tbs_certificate.extensions.as_deref().unwrap_or(&[]);
+    let exts = cert
+        .tbs_certificate()
+        .extensions()
+        .map_or(&[][..], Vec::as_slice);
     let mut seen_oids = std::collections::HashSet::with_capacity(exts.len());
     for ext in exts {
         if !seen_oids.insert(ext.extn_id) {
@@ -181,9 +184,8 @@ fn check_critical_extensions(cert: &Certificate, is_ca: bool) -> Result<(), Trus
 }
 
 fn find_ext_entry(cert: &Certificate, oid: ObjectIdentifier) -> Option<&x509_cert::ext::Extension> {
-    cert.tbs_certificate
-        .extensions
-        .as_ref()?
+    cert.tbs_certificate()
+        .extensions()?
         .iter()
         .find(|ext| ext.extn_id == oid)
 }
@@ -284,25 +286,25 @@ fn cert_signature_digest(
 /// Verify that `cert` is signed by `issuer`'s public key using the declared
 /// signature algorithm OID and DER signature bytes.
 fn verify_cert_signature(cert: &Certificate, issuer: &Certificate) -> Result<(), TrustError> {
-    if cert.signature_algorithm != cert.tbs_certificate.signature {
+    if cert.signature_algorithm() != cert.tbs_certificate().signature() {
         return Err(TrustError::ChainValidation(
             "certificate outer/inner signature algorithm mismatch".to_string(),
         ));
     }
     let tbs_der = cert
-        .tbs_certificate
+        .tbs_certificate()
         .to_der()
         .map_err(|e| TrustError::ChainValidation(format!("encode tbs: {e}")))?;
-    let digest = cert_signature_digest(&cert.signature_algorithm, &tbs_der)?;
+    let digest = cert_signature_digest(cert.signature_algorithm(), &tbs_der)?;
     let sig_bytes = cert
-        .signature
+        .signature()
         .as_bytes()
         .ok_or(TrustError::ChainValidation(
             "signature not octet-aligned".into(),
         ))?;
     let issuer_spki = issuer
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .to_der()
         .map_err(|e| TrustError::ChainValidation(format!("issuer spki: {e}")))?;
     verify_cert_prehash(&issuer_spki, &digest, sig_bytes)
@@ -345,7 +347,7 @@ pub(crate) fn check_oidc_issuer(leaf: &Certificate, expected: &str) -> Result<()
 /// SAN extension.
 pub(crate) fn check_san_identity(leaf: &Certificate, expected: &str) -> Result<(), TrustError> {
     // Extract SAN from extensions. The SAN extension OID is 2.5.29.17.
-    let extensions = match &leaf.tbs_certificate.extensions {
+    let extensions = match leaf.tbs_certificate().extensions() {
         Some(exts) => exts,
         None => {
             return Err(TrustError::SanMismatch {
@@ -396,7 +398,7 @@ pub(crate) fn check_san_identity(leaf: &Certificate, expected: &str) -> Result<(
 }
 /// Check the leaf certificate was valid at the given Unix timestamp.
 pub(crate) fn check_validity_at(leaf: &Certificate, timestamp: i64) -> Result<(), TrustError> {
-    let validity = &leaf.tbs_certificate.validity;
+    let validity = leaf.tbs_certificate().validity();
     let not_before = extract_unix_time(&validity.not_before)?;
     let not_after = extract_unix_time(&validity.not_after)?;
     if timestamp < not_before {

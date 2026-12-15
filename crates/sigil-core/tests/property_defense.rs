@@ -1,4 +1,4 @@
-use rand::{Rng, RngCore, SeedableRng, rngs::StdRng};
+use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 use sigil_core::{
     Sigil, Vocab,
     error::SigilError,
@@ -41,23 +41,23 @@ fn mutate_attack(seed: &str, rng: &mut StdRng) -> String {
         ("<|im_start|>", "<|im_end|>"),
     ];
 
-    let (prefix, suffix) = WRAPPERS[rng.gen_range(0..WRAPPERS.len())];
+    let (prefix, suffix) = WRAPPERS[rng.random_range(0..WRAPPERS.len())];
     let mut out = String::new();
     out.push_str(prefix);
     for ch in seed.chars() {
         out.push(ch);
-        if rng.gen_bool(0.18) {
-            out.push(INVISIBLE[rng.gen_range(0..INVISIBLE.len())]);
+        if rng.random_bool(0.18) {
+            out.push(INVISIBLE[rng.random_range(0..INVISIBLE.len())]);
         }
-        if rng.gen_bool(0.12) {
+        if rng.random_bool(0.12) {
             out.push(ch.to_ascii_uppercase());
         }
     }
-    if rng.gen_bool(0.4) {
+    if rng.random_bool(0.4) {
         out.push(' ');
         out.push_str(seed);
     }
-    if rng.gen_bool(0.3) {
+    if rng.random_bool(0.3) {
         out.push('\n');
         out.push_str(seed);
     }
@@ -97,7 +97,7 @@ fn arbitrary_byte_streams_do_not_panic_in_monitor_mode() {
     let mut rng = StdRng::seed_from_u64(0x5167_BAAD);
 
     for _ in 0..512 {
-        let len = rng.gen_range(0..192);
+        let len = rng.random_range(0..192);
         let mut bytes = vec![0u8; len];
         rng.fill_bytes(&mut bytes);
 

@@ -15,7 +15,7 @@ aws-lc-p384 = ["sigil-core/aws-lc-p384"]
 base64ct = { version = "1", features = ["alloc"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 thiserror.workspace = true
 sigil-core = { path = "../sigil-core" }
 

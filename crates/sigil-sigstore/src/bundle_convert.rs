@@ -46,9 +46,9 @@ fn convert_bundle(
     // Normalize the v0.3 alias ("+json;version=0.3") to the canonical
     // media type; anything else passes through and is rejected by the
     // verifier's media-type check.
-    let media_type = match upstream.version() {
-        Ok(MediaType::Bundle0_3) => BUNDLE_MEDIA_TYPE.to_string(),
-        _ => upstream.media_type.clone(),
+    let media_type = match upstream.media_type {
+        MediaType::Bundle0_3 => BUNDLE_MEDIA_TYPE.to_string(),
+        other => other.as_str().to_string(),
     };
 
     let certificates = convert_certificates(&upstream.verification_material.content)?;
@@ -89,6 +89,7 @@ fn convert_certificates(
         VerificationMaterialContent::PublicKey { .. } => {
             Err(unsupported("public-key verification material"))
         }
+        _ => Err(unsupported("unknown verification material content")),
     }
 }
 
@@ -111,43 +112,37 @@ fn convert_message_signature(
             })
         }
         SignatureContent::DsseEnvelope(_) => Err(unsupported("DSSE envelope content")),
+        _ => Err(unsupported("unknown signature content")),
     }
 }
 
 fn convert_tlog_entry(
     entry: &sigstore_types::bundle::TransparencyLogEntry,
 ) -> Result<RekorEntry, SigstoreError> {
-    // Upstream carries the log ID as base64; the local model is hex.
-    let log_id_bytes = base64::engine::general_purpose::STANDARD
-        .decode(entry.log_id.key_id.as_ref() as &str)
-        .map_err(|e| SigstoreError::Bundle(format!("tlog log_id base64: {e}")))?;
     let inclusion_proof = entry
         .inclusion_proof
         .as_ref()
         .map(|p| {
             Ok(InclusionProof {
-                log_index: p
-                    .log_index
-                    .as_u64()
-                    .ok_or_else(|| SigstoreError::Bundle("negative log index".into()))?,
+                log_index: p.log_index.get(),
                 root_hash: hex::encode(p.root_hash.as_bytes()),
-                tree_size: p
-                    .tree_size
-                    .try_into()
-                    .map_err(|_| SigstoreError::Bundle("negative tree size".into()))?,
+                tree_size: p.tree_size,
                 // Local proofs carry base64 sibling hashes; upstream
                 // Sha256Hash is raw bytes.
                 hashes: p.hashes.iter().map(|h| h.to_base64()).collect(),
-                checkpoint: (!p.checkpoint.envelope.is_empty())
-                    .then(|| p.checkpoint.envelope.clone()),
+                checkpoint: (!p.checkpoint.is_empty()).then(|| p.checkpoint.envelope().to_string()),
             })
         })
         .transpose()?;
+    let integrated_time = entry
+        .integrated_time
+        .map(|t| t.as_second())
+        .ok_or_else(|| unsupported("tlog entry missing integratedTime"))?;
     Ok(RekorEntry {
         body: entry.canonicalized_body.to_base64(),
-        integrated_time: entry.integrated_time,
-        log_id: hex::encode(log_id_bytes),
-        log_index: entry.log_index.value(),
+        integrated_time,
+        log_id: hex::encode(entry.log_id.key_id.as_bytes()),
+        log_index: entry.log_index.get() as i64,
         signed_entry_timestamp: entry
             .inclusion_promise
             .as_ref()

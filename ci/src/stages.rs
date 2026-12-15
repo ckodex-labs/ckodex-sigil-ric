@@ -8,9 +8,11 @@ use eyre::Result;
 /// cargo deny check advisories bans licenses sources
 pub async fn deny(client: &Query) -> Result<()> {
     rust(client, MSRV)
-        .with_exec(sh("command -v cargo-deny >/dev/null 2>&1 || \
-             CARGO_HOME=/tmp/cargo-deny-home cargo install --locked \
-             --root /usr/local/cargo cargo-deny --version 0.19.0"))
+        .with_exec(sh("command -v cargo-deny >/dev/null 2>&1 || { \
+             arch=$(uname -m); \
+             curl -fsSL \"https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-${arch}-unknown-linux-musl.tar.gz\" \
+               | tar -xz --strip-components=1 -C /usr/local/cargo/bin --wildcards '*/cargo-deny'; \
+             }"))
         .with_exec(sh(
             "CARGO_HOME=/tmp/cargo-deny-home cargo deny check advisories bans licenses sources",
         ))

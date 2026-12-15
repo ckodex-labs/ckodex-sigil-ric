@@ -187,7 +187,7 @@ fn leaf_variant_fixture(
 ) -> (SigstoreBundle, RekorEntry) {
     let ca_key = P256SigningKey::from_slice(&[3u8; 32]).expect("ca key");
     let leaf_spki =
-        SubjectPublicKeyInfoOwned::from_key(*f.leaf_key.verifying_key()).expect("leaf spki");
+        SubjectPublicKeyInfoOwned::from_key(f.leaf_key.verifying_key()).expect("leaf spki");
     let leaf = build_leaf(&ca_key, leaf_spki, sct.map(|ext| move |_: &[u8]| ext));
     let leaf_der = leaf.to_der().expect("leaf der");
     let signature: p384::ecdsa::Signature = f.leaf_key.sign(message);
@@ -219,7 +219,7 @@ fn orchestrator_rejects_sct_signed_by_rogue_key() {
     // Rebuild with the forged SCT.
     let ca_key = P256SigningKey::from_slice(&[3u8; 32]).expect("ca key");
     let leaf_spki =
-        SubjectPublicKeyInfoOwned::from_key(*f.leaf_key.verifying_key()).expect("leaf spki");
+        SubjectPublicKeyInfoOwned::from_key(f.leaf_key.verifying_key()).expect("leaf spki");
     let leaf = build_leaf(
         &ca_key,
         leaf_spki,
@@ -244,7 +244,7 @@ fn orchestrator_rejects_sct_from_untrusted_ct_log() {
     let ca_key = P256SigningKey::from_slice(&[3u8; 32]).expect("ca key");
     let ca_spki_der = root_spki_der(&f.trust);
     let leaf_spki =
-        SubjectPublicKeyInfoOwned::from_key(*f.leaf_key.verifying_key()).expect("leaf spki");
+        SubjectPublicKeyInfoOwned::from_key(f.leaf_key.verifying_key()).expect("leaf spki");
     let leaf = build_leaf(
         &ca_key,
         leaf_spki,

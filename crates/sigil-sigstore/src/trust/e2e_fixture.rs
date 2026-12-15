@@ -8,7 +8,7 @@ use p384::ecdsa::SigningKey as P384SigningKey;
 use sha2::{Digest as _, Sha256};
 use std::str::FromStr as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use x509_cert::certificate::{Certificate, TbsCertificate, Version};
+use x509_cert::certificate::{Certificate, Version};
 use x509_cert::ext::Extension;
 use x509_cert::ext::pkix::name::{GeneralName, GeneralNames};
 use x509_cert::name::Name;
@@ -51,17 +51,53 @@ pub(crate) fn ecdsa_sha256_alg() -> AlgorithmIdentifierOwned {
     }
 }
 
+#[derive(der::Sequence)]
+pub(crate) struct RawTbs {
+    #[asn1(context_specific = "0", default = "Default::default")]
+    pub(crate) version: Version,
+    pub(crate) serial_number: SerialNumber,
+    pub(crate) signature: AlgorithmIdentifierOwned,
+    pub(crate) issuer: Name,
+    pub(crate) validity: Validity,
+    pub(crate) subject: Name,
+    pub(crate) subject_public_key_info: SubjectPublicKeyInfoOwned,
+    #[asn1(context_specific = "3", tag_mode = "EXPLICIT", optional = "true")]
+    pub(crate) extensions: Option<Vec<Extension>>,
+}
+
+#[derive(der::Sequence)]
+pub(crate) struct RawCert {
+    pub(crate) tbs_certificate: RawTbs,
+    pub(crate) signature_algorithm: AlgorithmIdentifierOwned,
+    pub(crate) signature: BitString,
+}
+
+pub(crate) fn encode_signed_cert(
+    tbs: RawTbs,
+    alg: AlgorithmIdentifierOwned,
+    sig_der: Vec<u8>,
+) -> Certificate {
+    let der = RawCert {
+        tbs_certificate: tbs,
+        signature_algorithm: alg,
+        signature: BitString::new(0, sig_der).expect("bitstring"),
+    }
+    .to_der()
+    .expect("cert der");
+    Certificate::from_der(&der).expect("parse cert")
+}
+
 /// Sign a TBS with a P-256 issuer key. The signature is stored
 /// DER-encoded — the X.509 ECDSA-Sig-Value encoding — which also
 /// exercises `verify_cert_signature`'s DER parse path.
-fn sign_tbs(tbs: TbsCertificate, issuer_key: &P256SigningKey) -> Certificate {
+fn sign_tbs(tbs: RawTbs, issuer_key: &P256SigningKey) -> Certificate {
     let tbs_der = tbs.to_der().expect("tbs der");
     let signature: P256Signature = issuer_key.sign(&tbs_der);
-    Certificate {
-        tbs_certificate: tbs,
-        signature_algorithm: ecdsa_sha256_alg(),
-        signature: BitString::new(0, signature.to_der().as_bytes().to_vec()).expect("bitstring"),
-    }
+    encode_signed_cert(
+        tbs,
+        ecdsa_sha256_alg(),
+        signature.to_der().as_bytes().to_vec(),
+    )
 }
 
 /// Build a TBS cert and sign it with a P-256 issuer key.
@@ -74,24 +110,15 @@ fn signed_cert(
     issuer_key: &P256SigningKey,
 ) -> Certificate {
     let t = now_secs();
-    let tbs = TbsCertificate {
+    let tbs = RawTbs {
         version: Version::V3,
         serial_number: SerialNumber::new(&[serial]).expect("serial"),
         signature: ecdsa_sha256_alg(),
         issuer: Name::from_str(issuer).expect("dn"),
-        validity: Validity {
-            not_before: utc_time(t - 3600),
-            not_after: utc_time(t + 3600),
-        },
+        validity: Validity::new(utc_time(t - 3600), utc_time(t + 3600)),
         subject: Name::from_str(subject).expect("dn"),
         subject_public_key_info: spki,
-        issuer_unique_id: None,
-        subject_unique_id: None,
-        extensions: if extensions.is_empty() {
-            None
-        } else {
-            Some(extensions)
-        },
+        extensions: (!extensions.is_empty()).then_some(extensions),
     };
     sign_tbs(tbs, issuer_key)
 }
@@ -113,26 +140,17 @@ const SCT_EXT_OID: const_oid::ObjectIdentifier =
 
 /// The test leaf's TBS (serial 2, SAN identity only — the SCT extension
 /// is layered on by `build_leaf`).
-fn leaf_tbs(spki: SubjectPublicKeyInfoOwned, extensions: Vec<Extension>) -> TbsCertificate {
+fn leaf_tbs(spki: SubjectPublicKeyInfoOwned, extensions: Vec<Extension>) -> RawTbs {
     let t = now_secs();
-    TbsCertificate {
+    RawTbs {
         version: Version::V3,
         serial_number: SerialNumber::new(&[2]).expect("serial"),
         signature: ecdsa_sha256_alg(),
         issuer: Name::from_str("CN=sigil-test-root").expect("dn"),
-        validity: Validity {
-            not_before: utc_time(t - 3600),
-            not_after: utc_time(t + 3600),
-        },
+        validity: Validity::new(utc_time(t - 3600), utc_time(t + 3600)),
         subject: Name::from_str("CN=sigil-test-leaf").expect("dn"),
         subject_public_key_info: spki,
-        issuer_unique_id: None,
-        subject_unique_id: None,
-        extensions: if extensions.is_empty() {
-            None
-        } else {
-            Some(extensions)
-        },
+        extensions: (!extensions.is_empty()).then_some(extensions),
     }
 }
 
@@ -255,10 +273,9 @@ pub(crate) fn build_leaf(
         eku_code_signing_extension(),
         oidc_issuer_v2_extension("https://accounts.google.com"),
     ];
-    let base = leaf_tbs(leaf_spki, base_exts.clone());
-    let mut tbs = base.clone();
+    let mut tbs = leaf_tbs(leaf_spki.clone(), base_exts.clone());
     if let Some(make_sct) = sct_for_precert {
-        let precert_der = base.to_der().expect("precert der");
+        let precert_der = tbs.to_der().expect("precert der");
         let sct = make_sct(&precert_der);
         let mut exts = base_exts;
         exts.push(sct);
@@ -268,7 +285,7 @@ pub(crate) fn build_leaf(
 }
 
 pub(crate) fn ct_log_id(ct_key: &P256SigningKey) -> ([u8; 32], Vec<u8>) {
-    let spki_der = SubjectPublicKeyInfoOwned::from_key(*ct_key.verifying_key())
+    let spki_der = SubjectPublicKeyInfoOwned::from_key(ct_key.verifying_key())
         .expect("ct spki")
         .to_der()
         .expect("ct spki der");
@@ -277,8 +294,8 @@ pub(crate) fn ct_log_id(ct_key: &P256SigningKey) -> ([u8; 32], Vec<u8>) {
 
 pub(crate) fn root_spki_der(trust: &TrustRoot) -> Vec<u8> {
     let root = Certificate::from_der(&trust.fulcio_root_der).expect("root");
-    root.tbs_certificate
-        .subject_public_key_info
+    root.tbs_certificate()
+        .subject_public_key_info()
         .to_der()
         .expect("spki der")
 }
@@ -289,7 +306,7 @@ pub(crate) fn fixture() -> Fixture {
     let leaf_key = P384SigningKey::from_slice(&[5u8; 48]).expect("leaf key");
     let rekor_key = P256SigningKey::from_slice(&[9u8; 32]).expect("rekor key");
 
-    let ca_spki = SubjectPublicKeyInfoOwned::from_key(*ca_key.verifying_key()).expect("ca spki");
+    let ca_spki = SubjectPublicKeyInfoOwned::from_key(ca_key.verifying_key()).expect("ca spki");
     let ca_spki_der = ca_spki.to_der().expect("ca spki der");
     let root = signed_cert(
         1,
@@ -301,14 +318,14 @@ pub(crate) fn fixture() -> Fixture {
     );
     let (log_id, ct_spki_der) = ct_log_id(&ct_key);
     let leaf_spki =
-        SubjectPublicKeyInfoOwned::from_key(*leaf_key.verifying_key()).expect("leaf spki");
+        SubjectPublicKeyInfoOwned::from_key(leaf_key.verifying_key()).expect("leaf spki");
     let leaf = build_leaf(
         &ca_key,
         leaf_spki,
         Some(|precert_der: &[u8]| sct_extension(&ct_key, log_id, &ca_spki_der, precert_der)),
     );
 
-    let rekor_spki_der = SubjectPublicKeyInfoOwned::from_key(*rekor_key.verifying_key())
+    let rekor_spki_der = SubjectPublicKeyInfoOwned::from_key(rekor_key.verifying_key())
         .expect("rekor spki")
         .to_der()
         .expect("rekor spki der");
@@ -316,7 +333,7 @@ pub(crate) fn fixture() -> Fixture {
 
     let rekor_pub = rekor_key
         .verifying_key()
-        .to_encoded_point(false)
+        .to_sec1_point(false)
         .as_bytes()
         .to_vec();
     let root_der = root.to_der().expect("root der");

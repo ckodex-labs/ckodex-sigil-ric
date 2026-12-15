@@ -5,10 +5,10 @@
 //! decrypted PKCS#8 DER bytes. Rejects `hmacWithSHA1` (explicit or omitted)
 //! fail-closed.
 
-use cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+use cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use der::asn1::{ObjectIdentifier, OctetStringRef};
 use der::{AnyRef, Decode, Encode, Sequence};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Sha256, Sha384, Sha512};
 use zeroize::Zeroizing;
 
@@ -44,7 +44,7 @@ struct AlgorithmIdentifier<'a> {
 
 #[derive(Sequence)]
 struct Pbkdf2Params<'a> {
-    salt: OctetStringRef<'a>,
+    salt: &'a OctetStringRef,
     iteration_count: u32,
     key_length: Option<u32>,
     prf: Option<AlgorithmIdentifier<'a>>,
@@ -59,7 +59,7 @@ struct Pbes2Params<'a> {
 #[derive(Sequence)]
 struct EncryptedPrivateKeyInfo<'a> {
     algorithm: AlgorithmIdentifier<'a>,
-    encrypted_data: OctetStringRef<'a>,
+    encrypted_data: &'a OctetStringRef,
 }
 
 #[derive(Clone, Copy)]
@@ -107,8 +107,8 @@ pub(crate) fn encrypt_pkcs8_der_to_pem(
     }
     let mut salt = [0u8; SALT_LEN];
     let mut iv = [0u8; AES_BLOCK_LEN];
-    getrandom::getrandom(&mut salt).map_err(|_| InvalidSigningKey)?;
-    getrandom::getrandom(&mut iv).map_err(|_| InvalidSigningKey)?;
+    getrandom::fill(&mut salt).map_err(|_| InvalidSigningKey)?;
+    getrandom::fill(&mut iv).map_err(|_| InvalidSigningKey)?;
 
     let key = derive_pbkdf2_key(
         Pbkdf2Prf::Sha384,
@@ -228,7 +228,7 @@ fn parse_aes_cbc_scheme(
     let iv_octet = scheme
         .parameters
         .ok_or(InvalidSigningKey)?
-        .decode_as::<OctetStringRef<'_>>()
+        .decode_as::<&OctetStringRef>()
         .map_err(|_| InvalidSigningKey)?;
     let iv: [u8; AES_BLOCK_LEN] = iv_octet
         .as_bytes()
@@ -296,7 +296,7 @@ fn encrypt_aes256_cbc(
     let mut buf = Zeroizing::new(vec![0u8; plaintext.len() + pad_len]);
     buf[..plaintext.len()].copy_from_slice(plaintext);
     let ct = cbc::Encryptor::<aes::Aes256>::new(key_arr.into(), iv.into())
-        .encrypt_padded_mut::<Pkcs7>(&mut buf, plaintext.len())
+        .encrypt_padded::<Pkcs7>(&mut buf, plaintext.len())
         .map_err(|_| InvalidSigningKey)?;
     Ok(ct.to_vec())
 }
@@ -315,21 +315,21 @@ fn decrypt_aes_cbc(
         AesCbcScheme::Aes128 => {
             let k: &[u8; 16] = key.try_into().map_err(|_| InvalidSigningKey)?;
             cbc::Decryptor::<aes::Aes128>::new(k.into(), iv.into())
-                .decrypt_padded_mut::<Pkcs7>(&mut buf)
+                .decrypt_padded::<Pkcs7>(&mut buf)
                 .map_err(|_| InvalidSigningKey)?
                 .len()
         }
         AesCbcScheme::Aes192 => {
             let k: &[u8; 24] = key.try_into().map_err(|_| InvalidSigningKey)?;
             cbc::Decryptor::<aes::Aes192>::new(k.into(), iv.into())
-                .decrypt_padded_mut::<Pkcs7>(&mut buf)
+                .decrypt_padded::<Pkcs7>(&mut buf)
                 .map_err(|_| InvalidSigningKey)?
                 .len()
         }
         AesCbcScheme::Aes256 => {
             let k: &[u8; 32] = key.try_into().map_err(|_| InvalidSigningKey)?;
             cbc::Decryptor::<aes::Aes256>::new(k.into(), iv.into())
-                .decrypt_padded_mut::<Pkcs7>(&mut buf)
+                .decrypt_padded::<Pkcs7>(&mut buf)
                 .map_err(|_| InvalidSigningKey)?
                 .len()
         }

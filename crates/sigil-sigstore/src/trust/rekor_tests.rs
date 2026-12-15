@@ -156,7 +156,7 @@ fn spki_der_rekor_set_and_signed_checkpoint_verify() {
     use x509_cert::spki::SubjectPublicKeyInfoOwned;
 
     let rk = P256SigningKey::from_slice(&[17u8; 32]).expect("rekor key");
-    let spki_der = SubjectPublicKeyInfoOwned::from_key(*rk.verifying_key())
+    let spki_der = SubjectPublicKeyInfoOwned::from_key(rk.verifying_key())
         .expect("spki")
         .to_der()
         .expect("spki der");
@@ -198,7 +198,7 @@ fn unbalanced_sharded_rekor_inclusion_proof_and_surplus_rejection() {
     use x509_cert::spki::SubjectPublicKeyInfoOwned;
 
     let rk = P256SigningKey::from_slice(&[17u8; 32]).expect("rekor key");
-    let spki_der = SubjectPublicKeyInfoOwned::from_key(*rk.verifying_key())
+    let spki_der = SubjectPublicKeyInfoOwned::from_key(rk.verifying_key())
         .expect("spki")
         .to_der()
         .expect("spki der");

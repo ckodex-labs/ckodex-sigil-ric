@@ -45,8 +45,8 @@ impl PeerIdentity {
         let cert = Certificate::from_der(cert_der)
             .map_err(|e| AuthzError::InvalidClientCert(e.to_string()))?;
         let spki_der = cert
-            .tbs_certificate
-            .subject_public_key_info
+            .tbs_certificate()
+            .subject_public_key_info()
             .to_der()
             .map_err(|e| AuthzError::InvalidClientCert(e.to_string()))?;
         let spki_sha256 = hex_digest(&Sha256::digest(&spki_der));
@@ -266,13 +266,11 @@ fn is_valid_caller_identity(value: &str) -> bool {
 }
 
 fn extract_subject_cn(cert: &Certificate) -> Option<String> {
-    for rdn in &cert.tbs_certificate.subject.0 {
-        for atv in rdn.0.iter() {
-            if atv.oid == OID_COMMON_NAME
-                && let Some(text) = decode_attr_string(atv)
-            {
-                return Some(text);
-            }
+    for atv in cert.tbs_certificate().subject().iter() {
+        if atv.oid == OID_COMMON_NAME
+            && let Some(text) = decode_attr_string(atv)
+        {
+            return Some(text);
         }
     }
     None
@@ -292,7 +290,7 @@ fn decode_attr_string(atv: &AttributeTypeAndValue) -> Option<String> {
 
 fn extract_uri_sans(cert: &Certificate) -> Result<Vec<String>, AuthzError> {
     let mut uris = Vec::new();
-    let Some(extensions) = &cert.tbs_certificate.extensions else {
+    let Some(extensions) = cert.tbs_certificate().extensions() else {
         return Ok(uris);
     };
     for ext in extensions {

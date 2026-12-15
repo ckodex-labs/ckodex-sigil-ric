@@ -92,7 +92,7 @@ fn read_pattern_files(
     contents: &str,
 ) -> Result<std::collections::BTreeMap<String, String>> {
     let mut files = std::collections::BTreeMap::new();
-    let Ok(val) = contents.parse::<toml::Value>() else {
+    let Ok(val) = toml::from_str::<toml::Table>(contents) else {
         return Ok(files);
     };
     let Some(items) = val

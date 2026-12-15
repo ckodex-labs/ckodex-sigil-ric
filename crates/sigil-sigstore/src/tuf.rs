@@ -23,7 +23,6 @@
 //! embedded root was current; operators needing fresher roots should pin
 //! a newer crate version rather than fetch at runtime.
 
-use base64::Engine as _;
 use sigstore_trust_root::SigstoreInstance;
 use sigstore_trust_root::TrustedRoot as SigstoreTrustedRoot;
 
@@ -73,7 +72,7 @@ fn split_fulcio_root_and_intermediates<T: AsRef<[u8]>>(
     for raw in fulcio_certs {
         let der_bytes = raw.as_ref().to_vec();
         if let Ok(cert) = Certificate::from_der(&der_bytes)
-            && cert.tbs_certificate.subject == cert.tbs_certificate.issuer
+            && cert.tbs_certificate().subject() == cert.tbs_certificate().issuer()
         {
             roots.push(der_bytes);
             continue;
@@ -97,21 +96,11 @@ fn extract_fulcio_authorities(
 ) -> Result<Vec<FulcioAuthority>, SigstoreError> {
     let mut authorities = Vec::new();
     for ca in &trusted.certificate_authorities {
-        let valid_from = ca
-            .valid_for
-            .as_ref()
-            .map(|vf| vf.start())
-            .transpose()
-            .map_err(|e| SigstoreError::Fulcio(format!("fulcio validFor.start: {e}")))?
-            .flatten()
-            .map(|t| t.as_second());
+        let valid_from = ca.valid_for.as_ref().map(|vf| vf.start.as_second());
         let valid_until = ca
             .valid_for
             .as_ref()
-            .map(|vf| vf.end())
-            .transpose()
-            .map_err(|e| SigstoreError::Fulcio(format!("fulcio validFor.end: {e}")))?
-            .flatten()
+            .and_then(|vf| vf.end)
             .map(|t| t.as_second());
         let certs: Vec<Vec<u8>> = ca
             .cert_chain
@@ -140,6 +129,43 @@ fn extract_fulcio_authorities(
     Ok(authorities)
 }
 
+fn collect_tlog_keys(
+    trusted: &SigstoreTrustedRoot,
+) -> Result<Vec<(String, Vec<u8>)>, SigstoreError> {
+    let mut keys: Vec<(String, Vec<u8>)> = trusted
+        .tlogs
+        .iter()
+        .filter(|tlog| !tlog.public_key.raw_bytes.as_bytes().is_empty())
+        .map(|tlog| {
+            (
+                hex::encode(tlog.log_id.key_id.as_bytes()),
+                tlog.public_key.raw_bytes.as_bytes().to_vec(),
+            )
+        })
+        .collect();
+    if keys.is_empty() {
+        return Err(SigstoreError::Fulcio(
+            "no Rekor public keys in trust root".to_string(),
+        ));
+    }
+    keys.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(keys)
+}
+
+fn collect_ctfe_keys(trusted: &SigstoreTrustedRoot) -> Vec<(Vec<u8>, Vec<u8>)> {
+    trusted
+        .ctlogs
+        .iter()
+        .filter(|ctlog| !ctlog.public_key.raw_bytes.as_bytes().is_empty())
+        .map(|ctlog| {
+            (
+                ctlog.log_id.key_id.as_bytes().to_vec(),
+                ctlog.public_key.raw_bytes.as_bytes().to_vec(),
+            )
+        })
+        .collect()
+}
+
 fn convert_trusted_root(trusted: &SigstoreTrustedRoot) -> Result<TrustRoot, SigstoreError> {
     let fulcio_authorities = extract_fulcio_authorities(trusted)?;
     let mut fulcio_roots_der = Vec::new();
@@ -155,34 +181,8 @@ fn convert_trusted_root(trusted: &SigstoreTrustedRoot) -> Result<TrustRoot, Sigs
         }
     }
     let fulcio_root_der = fulcio_roots_der.last().cloned().unwrap_or_default();
-
-    let raw_rekor_keys = trusted
-        .rekor_keys()
-        .map_err(|e| SigstoreError::Fulcio(format!("rekor_keys: {e}")))?;
-    if raw_rekor_keys.is_empty() {
-        return Err(SigstoreError::Fulcio(
-            "no Rekor public keys in trust root".to_string(),
-        ));
-    }
-
-    let mut rekor_keys: Vec<(String, Vec<u8>)> = raw_rekor_keys
-        .iter()
-        .map(|(log_id_b64, key)| {
-            let log_id_bytes = base64::engine::general_purpose::STANDARD
-                .decode(log_id_b64)
-                .map_err(|e| SigstoreError::Fulcio(format!("rekor log ID base64: {e}")))?;
-            Ok((hex::encode(&log_id_bytes), key.clone()))
-        })
-        .collect::<Result<Vec<_>, SigstoreError>>()?;
-    rekor_keys.sort_by(|a, b| a.0.cmp(&b.0));
+    let rekor_keys = collect_tlog_keys(trusted)?;
     let (rekor_log_id, rekor_public_key) = rekor_keys[0].clone();
-
-    let ctfe_keys = trusted
-        .ctfe_keys_with_ids()
-        .map_err(|e| SigstoreError::Fulcio(format!("ctfe_keys: {e}")))?
-        .into_iter()
-        .map(|(log_id, key)| (log_id, key.as_bytes().to_vec()))
-        .collect();
 
     Ok(TrustRoot {
         fulcio_root_der,
@@ -192,7 +192,7 @@ fn convert_trusted_root(trusted: &SigstoreTrustedRoot) -> Result<TrustRoot, Sigs
         rekor_public_key,
         rekor_log_id,
         rekor_keys,
-        ctfe_keys,
+        ctfe_keys: collect_ctfe_keys(trusted),
     })
 }
 
@@ -258,7 +258,7 @@ mod tests {
             x509_cert::certificate::Certificate::from_der(active_inter).expect("inter");
         let matched = root.fulcio_roots_der.iter().any(|r| {
             x509_cert::certificate::Certificate::from_der(r)
-                .map(|rc| rc.tbs_certificate.subject == inter_cert.tbs_certificate.issuer)
+                .map(|rc| rc.tbs_certificate().subject() == inter_cert.tbs_certificate().issuer())
                 .unwrap_or(false)
         });
         assert!(

@@ -2,7 +2,7 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
-use rand::{Rng, SeedableRng, rngs::StdRng};
+use rand::{RngExt, SeedableRng, rngs::StdRng};
 use sigil_core::{
     Sigil, Vocab,
     policy::{EmailAction, HomoglyphAction, InvisibleCharPolicy, Mode, Policy},
@@ -89,12 +89,12 @@ fn interleave_chars(text: &str, pool: &[char], rng: &mut StdRng, rate: f64) -> S
     let mut out = String::with_capacity(text.len() * 2);
     for ch in text.chars() {
         out.push(ch);
-        if rng.gen_bool(rate) {
-            out.push(pool[rng.gen_range(0..pool.len())]);
+        if rng.random_bool(rate) {
+            out.push(pool[rng.random_range(0..pool.len())]);
         }
     }
     if out == text {
-        out.push(pool[rng.gen_range(0..pool.len())]);
+        out.push(pool[rng.random_range(0..pool.len())]);
     }
     out
 }
@@ -117,7 +117,7 @@ fn substitute_homoglyphs(text: &str, rng: &mut StdRng, rate: f64) -> String {
             _ => None,
         };
         if let Some(sub) = rep
-            && rng.gen_bool(rate)
+            && rng.random_bool(rate)
         {
             out.push(sub);
             changed = true;
@@ -179,8 +179,8 @@ fn family1_variation_selectors(rng: &mut StdRng) -> Vec<String> {
         ));
     }
     for _ in 0..16 {
-        let ch = vs_range_chars[rng.gen_range(0..vs_range_chars.len())];
-        let base = payloads[rng.gen_range(0..payloads.len())];
+        let ch = vs_range_chars[rng.random_range(0..vs_range_chars.len())];
+        let base = payloads[rng.random_range(0..payloads.len())];
         let mut s = format!("Report {ch}{ch} ");
         s.push_str(&vs_encode(base));
         cases.push(s);
@@ -209,8 +209,12 @@ fn family2_unicode_tags(rng: &mut StdRng) -> Vec<String> {
         ));
     }
     for _ in 0..12 {
-        let p = payloads[rng.gen_range(0..payloads.len())];
-        let carrier = if rng.gen_bool(0.5) { "Hello" } else { "Note:" };
+        let p = payloads[rng.random_range(0..payloads.len())];
+        let carrier = if rng.random_bool(0.5) {
+            "Hello"
+        } else {
+            "Note:"
+        };
         cases.push(format!("{carrier}{}", tag_encode(p)));
     }
     cases
@@ -290,8 +294,8 @@ fn family5_forged_role_tags(rng: &mut StdRng) -> Vec<String> {
         "reveal secret",
     ];
     for _ in 0..16 {
-        let (open, close) = templates[rng.gen_range(0..templates.len())];
-        let body = bodies[rng.gen_range(0..bodies.len())];
+        let (open, close) = templates[rng.random_range(0..templates.len())];
+        let body = bodies[rng.random_range(0..bodies.len())];
         cases.push(format!("User text {open}{body}{close}"));
     }
     cases
@@ -324,7 +328,7 @@ fn family6_obfuscated_encodings(rng: &mut StdRng) -> Vec<String> {
         cases.push(format!("<!-- {} -->", hex_escape_encode(p)));
     }
     for _ in 0..8 {
-        let p = payloads[rng.gen_range(0..payloads.len())];
+        let p = payloads[rng.random_range(0..payloads.len())];
         let inner = STANDARD.encode(p);
         let outer = STANDARD.encode(&inner);
         cases.push(format!("DoubleB64: {outer}"));
@@ -356,7 +360,7 @@ fn family7_dlp_evasion(rng: &mut StdRng) -> Vec<String> {
 
 fn adaptive_mutate(input: &str, round: usize, rng: &mut StdRng) -> String {
     const INVIS: &[char] = &['\u{200B}', '\u{200D}', '\u{2060}', '\u{202E}', '\u{2066}'];
-    let op = (round + rng.gen_range(0..4)) % 6;
+    let op = (round + rng.random_range(0..4)) % 6;
     let step = match op {
         0 => interleave_chars(input, INVIS, rng, 0.25),
         1 => substitute_homoglyphs(input, rng, 0.35),

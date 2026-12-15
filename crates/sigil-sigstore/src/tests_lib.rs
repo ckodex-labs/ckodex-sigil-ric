@@ -19,7 +19,7 @@ mod tests {
         let csr_der = build_csr(&signing_key).expect("csr");
         let parsed = CertReq::from_der(&csr_der).expect("parse back");
         // Empty subject: identity comes from the OIDC token, not the CSR.
-        assert!(parsed.info.subject.0.is_empty());
+        assert!(parsed.info.subject.as_ref().is_empty());
         // The SPKI must carry the ephemeral public key.
         let expected = signing_key.public_key().as_ref();
         let spki_bytes = parsed

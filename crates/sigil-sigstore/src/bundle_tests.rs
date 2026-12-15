@@ -1,17 +1,34 @@
 use crate::bundle_ops::*;
 use crate::bundle_types::*;
 use p384::ecdsa::{Signature, SigningKey, signature::Signer as _};
-use p384::elliptic_curve::generic_array::GenericArray;
 use sigil_core::signing::SignatureVerifyError;
 use x509_cert::spki::AlgorithmIdentifierOwned;
+
+#[derive(der::Sequence)]
+struct RawTbs {
+    #[asn1(context_specific = "0", default = "Default::default")]
+    version: x509_cert::certificate::Version,
+    serial_number: x509_cert::serial_number::SerialNumber,
+    signature: AlgorithmIdentifierOwned,
+    issuer: x509_cert::name::Name,
+    validity: x509_cert::time::Validity,
+    subject: x509_cert::name::Name,
+    subject_public_key_info: x509_cert::spki::SubjectPublicKeyInfoOwned,
+}
+
+#[derive(der::Sequence)]
+struct RawCert {
+    tbs_certificate: RawTbs,
+    signature_algorithm: AlgorithmIdentifierOwned,
+    signature: der::asn1::BitString,
+}
 
 #[test]
 fn bundle_roundtrip_verifies_offline() {
     // Simulate the keyless shape: sign with a P-384 key and package the
     // "Fulcio certificate" — here a self-made certificate carrying the
     // same public key, built with the same x509-cert stack Fulcio uses.
-    let signing_key =
-        SigningKey::from_bytes(GenericArray::from_slice(&[9u8; 48])).expect("valid scalar");
+    let signing_key = SigningKey::from_slice(&[9u8; 48]).expect("valid scalar");
     let message = b"bundle verification probe";
 
     let certificate_der = self_signed_certificate(&signing_key);
@@ -39,7 +56,7 @@ fn p256_self_signed_certificate(key: &p256::ecdsa::SigningKey) -> Vec<u8> {
     use p256::ecdsa::{Signature as P256Sig, signature::Signer as _};
     use x509_cert::spki::SubjectPublicKeyInfoOwned;
 
-    let spki = SubjectPublicKeyInfoOwned::from_key(*key.verifying_key()).expect("spki");
+    let spki = SubjectPublicKeyInfoOwned::from_key(key.verifying_key()).expect("spki");
     let alg = AlgorithmIdentifierOwned {
         oid: const_oid::db::rfc5912::ECDSA_WITH_SHA_256,
         parameters: None,
@@ -47,33 +64,30 @@ fn p256_self_signed_certificate(key: &p256::ecdsa::SigningKey) -> Vec<u8> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock");
-    let tbs = x509_cert::certificate::TbsCertificate {
+    let tbs = RawTbs {
         version: x509_cert::certificate::Version::V3,
         serial_number: x509_cert::serial_number::SerialNumber::new(&[2]).expect("serial"),
         signature: alg.clone(),
         issuer: x509_cert::name::Name::default(),
-        validity: x509_cert::time::Validity {
-            not_before: x509_cert::time::Time::UtcTime(
+        validity: x509_cert::time::Validity::new(
+            x509_cert::time::Time::UtcTime(
                 der::asn1::UtcTime::from_unix_duration(std::time::Duration::from_secs(
                     now.as_secs() - 60,
                 ))
                 .expect("nb"),
             ),
-            not_after: x509_cert::time::Time::UtcTime(
+            x509_cert::time::Time::UtcTime(
                 der::asn1::UtcTime::from_unix_duration(std::time::Duration::from_secs(
                     now.as_secs() + 3600,
                 ))
                 .expect("na"),
             ),
-        },
+        ),
         subject: x509_cert::name::Name::default(),
         subject_public_key_info: spki,
-        issuer_unique_id: None,
-        subject_unique_id: None,
-        extensions: None,
     };
     let self_sig: P256Sig = key.sign(b"self");
-    x509_cert::certificate::Certificate {
+    RawCert {
         tbs_certificate: tbs,
         signature_algorithm: alg,
         signature: der::asn1::BitString::new(0, self_sig.to_der().as_bytes().to_vec())
@@ -123,8 +137,7 @@ fn bundle_verifies_p256_der_signature_and_rejects_tampered_message_digest() {
 
 #[test]
 fn bundle_rejects_wrong_media_type() {
-    let signing_key =
-        SigningKey::from_bytes(GenericArray::from_slice(&[9u8; 48])).expect("valid scalar");
+    let signing_key = SigningKey::from_slice(&[9u8; 48]).expect("valid scalar");
     let certificate_der = self_signed_certificate(&signing_key);
     let signature: Signature = signing_key.sign(b"probe");
     let mut bundle =
@@ -144,7 +157,6 @@ fn self_signed_certificate(signing_key: &SigningKey) -> Vec<u8> {
     use der::Encode;
     use der::asn1::{BitString, UtcTime};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
-    use x509_cert::certificate::{Certificate, TbsCertificate};
     use x509_cert::name::Name;
     use x509_cert::serial_number::SerialNumber;
     use x509_cert::spki::SubjectPublicKeyInfoOwned;
@@ -152,7 +164,7 @@ fn self_signed_certificate(signing_key: &SigningKey) -> Vec<u8> {
     use x509_cert::time::Validity;
 
     let public_key = p384::PublicKey::from(signing_key.verifying_key());
-    let spki = SubjectPublicKeyInfoOwned::from_key(public_key).expect("spki");
+    let spki = SubjectPublicKeyInfoOwned::from_key(&public_key).expect("spki");
     let algorithm = AlgorithmIdentifierOwned {
         oid: const_oid::db::rfc5912::ECDSA_WITH_SHA_384,
         parameters: None,
@@ -164,24 +176,19 @@ fn self_signed_certificate(signing_key: &SigningKey) -> Vec<u8> {
         UtcTime::from_unix_duration(Duration::from_secs(now.as_secs() + 3600)).expect("time");
     let signature: Signature = signing_key.sign(b"self-signature");
 
-    let certificate = Certificate {
-        tbs_certificate: TbsCertificate {
+    RawCert {
+        tbs_certificate: RawTbs {
             version: x509_cert::certificate::Version::V3,
             serial_number: SerialNumber::new(&[1]).expect("serial"),
             signature: algorithm.clone(),
             issuer: Name::default(),
-            validity: Validity {
-                not_before: Time::UtcTime(not_before),
-                not_after: Time::UtcTime(not_after),
-            },
+            validity: Validity::new(Time::UtcTime(not_before), Time::UtcTime(not_after)),
             subject: Name::default(),
             subject_public_key_info: spki,
-            issuer_unique_id: None,
-            subject_unique_id: None,
-            extensions: None,
         },
         signature_algorithm: algorithm,
         signature: BitString::new(0, signature.to_bytes().to_vec()).expect("bitstring"),
-    };
-    certificate.to_der().expect("der")
+    }
+    .to_der()
+    .expect("der")
 }

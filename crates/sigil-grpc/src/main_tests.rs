@@ -249,6 +249,27 @@ fn disk_reload_updates_snapshot_and_keeps_active_on_error() {
     );
 }
 
+#[derive(der::Sequence)]
+struct TestRawTbs {
+    #[asn1(context_specific = "0", default = "Default::default")]
+    version: x509_cert::certificate::Version,
+    serial_number: x509_cert::serial_number::SerialNumber,
+    signature: x509_cert::spki::AlgorithmIdentifierOwned,
+    issuer: x509_cert::name::Name,
+    validity: x509_cert::time::Validity,
+    subject: x509_cert::name::Name,
+    subject_public_key_info: x509_cert::spki::SubjectPublicKeyInfoOwned,
+    #[asn1(context_specific = "3", tag_mode = "EXPLICIT", optional = "true")]
+    extensions: Option<Vec<x509_cert::ext::Extension>>,
+}
+
+#[derive(der::Sequence)]
+struct TestRawCert {
+    tbs_certificate: TestRawTbs,
+    signature_algorithm: x509_cert::spki::AlgorithmIdentifierOwned,
+    signature: der::asn1::BitString,
+}
+
 fn build_test_cert_der(cn: Option<&str>, san_bytes: Option<Vec<u8>>) -> Vec<u8> {
     use der::asn1::{BitString, ObjectIdentifier, OctetString, UtcTime};
     use der::{Decode as _, Encode as _};
@@ -256,12 +277,12 @@ fn build_test_cert_der(cn: Option<&str>, san_bytes: Option<Vec<u8>>) -> Vec<u8> 
     use p256::pkcs8::EncodePublicKey as _;
     use std::str::FromStr as _;
     use std::time::Duration;
-    use x509_cert::certificate::{Certificate as X509Cert, TbsCertificate, Version};
+    use x509_cert::certificate::Version;
     use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
     use x509_cert::time::{Time, Validity};
     use x509_cert::{ext::Extension, name::Name, serial_number::SerialNumber};
 
-    let key = P256Key::from_bytes(&[7u8; 32].into()).expect("p256 key");
+    let key = P256Key::from_slice(&[7u8; 32]).expect("p256 key");
     let spki_der = key.verifying_key().to_public_key_der().expect("spki");
     let alg = AlgorithmIdentifierOwned {
         oid: ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2"),
@@ -275,25 +296,20 @@ fn build_test_cert_der(cn: Option<&str>, san_bytes: Option<Vec<u8>>) -> Vec<u8> 
             extn_value: OctetString::new(raw).expect("octet"),
         }]
     });
-    let tbs = TbsCertificate {
+    let tbs = TestRawTbs {
         version: Version::V3,
         serial_number: SerialNumber::new(&[1]).expect("serial"),
         signature: alg.clone(),
         issuer: Name::from_str("CN=sigil-ca").expect("issuer"),
-        validity: Validity {
-            not_before: utc(1_700_000_000),
-            not_after: utc(1_700_086_400),
-        },
+        validity: Validity::new(utc(1_700_000_000), utc(1_700_086_400)),
         subject: Name::from_str(&cn.map_or_else(|| "O=sigil".into(), |c| format!("CN={c}")))
             .expect("sub"),
         subject_public_key_info: SubjectPublicKeyInfoOwned::from_der(spki_der.as_bytes())
             .expect("spki"),
-        issuer_unique_id: None,
-        subject_unique_id: None,
         extensions,
     };
     let sig: P256Sig = key.sign(&tbs.to_der().expect("tbs"));
-    X509Cert {
+    TestRawCert {
         tbs_certificate: tbs,
         signature_algorithm: alg,
         signature: BitString::new(0, sig.to_der().as_bytes().to_vec()).expect("sig"),

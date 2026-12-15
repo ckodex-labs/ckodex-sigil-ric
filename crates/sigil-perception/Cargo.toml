@@ -7,17 +7,17 @@ license-file.workspace = true
 publish = false
 
 [dependencies]
-fancy-regex = "0.13"
+fancy-regex = "0.21"
 hound = "3.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 kamadak-exif = "0.6"
-lopdf = { version = "0.36", default-features = false }
+lopdf = { version = "0.48", default-features = false }
 mp4parse = "0.17"
 realfft = "3.5"
 rustfft = "6.4"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
-sha2 = "0.10.9"
+sha2 = "0.11"
 sigil-core = { path = "../sigil-core" }
 sigil-multimodal = { path = "../sigil-multimodal" }
 tempfile = "3"
@@ -25,7 +25,7 @@ thiserror.workspace = true
 unicode-normalization.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.4", default-features = false, features = ["fs", "process", "std"] }
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "process", "std"] }
 
 [lints]
 workspace = true
