@@ -20,7 +20,7 @@ x509-cert = { version = "0.3", features = ["pem"] }
 const-oid = { version = "0.10", features = ["db"] }
 hex = "0.4"
 sigstore-trust-root = { version = "0.16", default-features = false }
-sigstore-types = { version = "0.16", default-features = false }
+sigstore-types = { version = "0.18", default-features = false }
 
 [dev-dependencies]
 p256 = "0.14"
