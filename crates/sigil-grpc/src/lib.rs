@@ -15,7 +15,9 @@ pub mod server;
 pub mod service;
 mod service_rpc;
 pub mod telemetry;
+pub mod telemetry_async;
 mod telemetry_prom;
+mod telemetry_sink;
 
 /// Generated protobuf and tonic code for `sigil.session.v1`.
 pub mod proto {
@@ -39,3 +41,8 @@ pub use telemetry::{
     StderrJsonSink, TelemetryConfig, TelemetryEvent, TelemetryMetrics, TelemetryRecorder,
     status_code_name,
 };
+pub use telemetry_async::{
+    AsyncTelemetryConfig, AsyncTelemetryHandle, DEFAULT_TELEMETRY_QUEUE_CAPACITY,
+    MAX_TELEMETRY_QUEUE_CAPACITY, SidecarTarget, spawn_telemetry_sidecar,
+};
+pub use telemetry_sink::AsyncEventSink;

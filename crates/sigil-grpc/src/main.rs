@@ -6,75 +6,30 @@
 //! verified against `--trust-root` with a rollback high-water mark persisted
 //! in `--state-dir`.
 
-use anyhow::{Context as _, bail};
-use clap::{Parser, ValueEnum};
-use sigil_core::signing::{EcdsaP384Signer, ReceiptSigner};
+mod cli_config;
+
+use anyhow::Context as _;
+use clap::Parser as _;
+use cli_config::{
+    Args, CryptoBackend, load_security_config, load_telemetry_config, read_bounded_secret,
+    read_passphrase_file,
+};
+use sigil_core::signing::{EcdsaP384Signer, MlDsa65Signer, ReceiptSigner};
 use sigil_grpc::{
-    ListenPolicy, MtlsConfig, PeerAuthzPolicy, ServerConfig, SessionEvidence, TelemetryConfig,
-    TelemetryRecorder, serve_with_config, validate_listen_policy, validate_startup_trust_signer,
+    AsyncTelemetryHandle, ListenPolicy, ServerConfig, SessionEvidence, TelemetryRecorder,
+    serve_with_config, validate_listen_policy, validate_startup_trust_signer,
     write_prometheus_snapshot,
 };
 use sigil_session::{
     FileHighWaterMarkStore, HighWaterMarkStore as _, SignedTrustSnapshot, TrustRootPolicy,
-    TrustSnapshot, spki_key_id_for_signer,
+    TrustSnapshot, spki_key_id_for_ml_dsa65_signer, spki_key_id_for_signer,
 };
-use std::fs::{self, File};
-use std::io::Read as _;
-use std::net::SocketAddr;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use zeroize::Zeroizing;
-
-const MAX_KEY_PEM_BYTES: u64 = 256 * 1024;
-const MAX_PASSPHRASE_BYTES: u64 = 4096;
-
-#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-enum CryptoBackend {
-    PureRust,
-    AwsLc,
-}
-
-#[derive(Parser)]
-#[command(
-    about = "Issue and verify SIGIL session receipts over gRPC (loopback plaintext or non-loopback mTLS + peer authz)"
-)]
-struct Args {
-    #[arg(long, default_value = "127.0.0.1:50061")]
-    listen: SocketAddr,
-    #[arg(long)]
-    signing_key: PathBuf,
-    /// Optional passphrase file for an encrypted PKCS#8 PEM `--signing-key`.
-    #[arg(long)]
-    signing_key_passphrase_file: Option<PathBuf>,
-    /// P-384 cryptographic backend (`pure-rust` default, or `aws-lc` when built with `aws-lc-p384`).
-    #[arg(long, value_enum, default_value_t = CryptoBackend::PureRust)]
-    crypto_backend: CryptoBackend,
-    #[arg(long)]
-    trust_snapshot: PathBuf,
-    #[arg(long)]
-    trust_root: PathBuf,
-    #[arg(long)]
-    state_dir: PathBuf,
-    #[arg(long)]
-    tls_cert: Option<PathBuf>,
-    #[arg(long)]
-    tls_key: Option<PathBuf>,
-    #[arg(long)]
-    tls_client_ca: Option<PathBuf>,
-    #[arg(long)]
-    authz_policy: Option<PathBuf>,
-    #[arg(long)]
-    log_json: bool,
-    #[arg(long)]
-    metrics: bool,
-    #[arg(long)]
-    metrics_snapshot_path: Option<PathBuf>,
-    #[arg(long, default_value_t = 0)]
-    trust_reload_interval_secs: u64,
-}
 
 struct StartupState {
     service: SessionEvidence,
@@ -87,7 +42,7 @@ struct StartupState {
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let (listen_policy, authz_policy) = load_security_config(&args)?;
-    let (telemetry_cfg, metrics_path) = load_telemetry_config(&args)?;
+    let (telemetry_cfg, metrics_path, async_cfg) = load_telemetry_config(&args)?;
     validate_listen_policy(args.listen, &listen_policy)?;
     let now_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -104,13 +59,26 @@ async fn main() -> anyhow::Result<()> {
     if let Some(policy) = authz_policy {
         startup.service = startup.service.with_authz_policy(policy);
     }
-    startup.service = startup
-        .service
-        .with_telemetry(Arc::new(TelemetryRecorder::with_stderr(telemetry_cfg)));
+    let (recorder, telemetry_handle) = match async_cfg {
+        Some(acfg) => {
+            let (rec, handle) = TelemetryRecorder::with_async_sidecar(telemetry_cfg, acfg)
+                .context("spawning telemetry sidecar worker")?;
+            (rec, Some(handle))
+        }
+        None => (TelemetryRecorder::with_stderr(telemetry_cfg), None),
+    };
+    startup.service = startup.service.with_telemetry(Arc::new(recorder));
     if let Some(p) = metrics_path.as_deref() {
         write_prometheus_snapshot(p, &startup.service).context("writing metrics snapshot")?;
     }
-    run_server(&args, listen_policy, metrics_path, startup).await
+    run_server(
+        &args,
+        listen_policy,
+        metrics_path,
+        telemetry_handle,
+        startup,
+    )
+    .await
 }
 
 #[derive(Clone)]
@@ -127,6 +95,7 @@ async fn run_server(
     args: &Args,
     listen_policy: ListenPolicy,
     metrics_path: Option<PathBuf>,
+    telemetry_handle: Option<AsyncTelemetryHandle>,
     startup: StartupState,
 ) -> anyhow::Result<()> {
     let listener = TcpListener::bind(args.listen)
@@ -167,89 +136,13 @@ async fn run_server(
     .await;
     let _ = stop_tx.send(true);
     let _ = reload_handle.await;
+    if let Some(mut handle) = telemetry_handle {
+        handle.shutdown();
+    }
     if let Some(p) = metrics_path.as_deref() {
         write_prometheus_snapshot(p, &startup.service).context("writing metrics snapshot")?;
     }
-    result?;
-    Ok(())
-}
-
-fn load_telemetry_config(args: &Args) -> anyhow::Result<(TelemetryConfig, Option<PathBuf>)> {
-    if args.metrics_snapshot_path.is_some() && !args.metrics {
-        bail!("--metrics-snapshot-path requires --metrics");
-    }
-    Ok((
-        TelemetryConfig {
-            json_logs: args.log_json,
-            metrics_enabled: args.metrics,
-        },
-        args.metrics_snapshot_path.clone(),
-    ))
-}
-
-fn load_security_config(args: &Args) -> anyhow::Result<(ListenPolicy, Option<PeerAuthzPolicy>)> {
-    match (&args.tls_cert, &args.tls_key, &args.tls_client_ca) {
-        (None, None, None) => {
-            if args.authz_policy.is_some() {
-                bail!("--authz-policy requires --tls-cert, --tls-key, and --tls-client-ca");
-            }
-            Ok((ListenPolicy::LoopbackPlaintext, None))
-        }
-        (Some(cert), Some(key), Some(ca)) => {
-            let authz_path = args.authz_policy.as_ref().context(
-                "--authz-policy is required when mTLS (--tls-cert/--tls-key/--tls-client-ca) is enabled",
-            )?;
-            let mtls = MtlsConfig {
-                server_cert_pem: fs::read(cert).context("reading --tls-cert")?,
-                server_key_pem: fs::read(key).context("reading --tls-key")?,
-                client_ca_pem: fs::read(ca).context("reading --tls-client-ca")?,
-            };
-            let authz_bytes = fs::read(authz_path).context("reading --authz-policy")?;
-            let authz =
-                PeerAuthzPolicy::from_json(&authz_bytes).context("parsing --authz-policy")?;
-            Ok((ListenPolicy::MutualTls(mtls), Some(authz)))
-        }
-        _ => bail!("--tls-cert, --tls-key, and --tls-client-ca must all be provided together"),
-    }
-}
-
-fn read_bounded_secret(
-    path: &Path,
-    max_bytes: u64,
-    label: &str,
-) -> anyhow::Result<Zeroizing<String>> {
-    let file = File::open(path).with_context(|| format!("opening {label} {}", path.display()))?;
-    let meta = file.metadata().with_context(|| format!("stat {label}"))?;
-    if !meta.is_file() || meta.len() > max_bytes {
-        bail!(
-            "{label} {} must be a regular file <= {max_bytes} bytes",
-            path.display()
-        );
-    }
-    let mut buf = Zeroizing::new(Vec::new());
-    file.take(max_bytes + 1)
-        .read_to_end(&mut buf)
-        .with_context(|| format!("reading {label}"))?;
-    if buf.len() > usize::try_from(max_bytes).unwrap_or(usize::MAX) {
-        bail!("{label} {} exceeds {max_bytes} bytes", path.display());
-    }
-    String::from_utf8(std::mem::take(&mut *buf))
-        .map(Zeroizing::new)
-        .with_context(|| format!("{label} {} is not valid UTF-8", path.display()))
-}
-
-fn read_passphrase_file(path: Option<&Path>) -> anyhow::Result<Option<Zeroizing<String>>> {
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    let mut raw = read_bounded_secret(path, MAX_PASSPHRASE_BYTES, "passphrase file")?;
-    while raw.ends_with(['\r', '\n']) {
-        raw.pop();
-    }
-    if raw.is_empty() {
-        bail!("passphrase file {} is empty", path.display());
-    }
-    Ok(Some(raw))
+    Ok(result?)
 }
 
 fn load_signer(
@@ -257,7 +150,11 @@ fn load_signer(
     passphrase_file: Option<&Path>,
     backend: CryptoBackend,
 ) -> anyhow::Result<(Arc<dyn ReceiptSigner>, String)> {
-    let pem = read_bounded_secret(signing_key_path, MAX_KEY_PEM_BYTES, "signing key")?;
+    let pem = read_bounded_secret(
+        signing_key_path,
+        cli_config::MAX_KEY_PEM_BYTES,
+        "signing key",
+    )?;
     let pass = read_passphrase_file(passphrase_file)?;
     let pass_ref = pass.as_deref().map(String::as_str);
     match backend {
@@ -268,6 +165,13 @@ fn load_signer(
             Ok((Arc::new(signer), spki))
         }
         CryptoBackend::AwsLc => load_aws_lc_signer(&pem, pass_ref),
+        CryptoBackend::MlDsa65 => {
+            let signer = MlDsa65Signer::from_pkcs8_pem_with_passphrase(&pem, pass_ref)
+                .context("signing key failed PKCS#8 ML-DSA-65 loading (check key format or --signing-key-passphrase-file)")?;
+            let spki = spki_key_id_for_ml_dsa65_signer(&signer)
+                .context("deriving ML-DSA-65 signing key SPKI id")?;
+            Ok((Arc::new(signer), spki))
+        }
     }
 }
 
@@ -288,7 +192,9 @@ fn load_aws_lc_signer(
     _pem: &str,
     _pass: Option<&str>,
 ) -> anyhow::Result<(Arc<dyn ReceiptSigner>, String)> {
-    bail!("--crypto-backend aws-lc requires building sigil-grpc with `--features aws-lc-p384`")
+    anyhow::bail!(
+        "--crypto-backend aws-lc requires building sigil-grpc with `--features aws-lc-p384`"
+    )
 }
 
 fn load_startup_state(

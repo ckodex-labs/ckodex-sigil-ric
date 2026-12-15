@@ -227,11 +227,13 @@ pub fn verify_attestation(
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(&signature.sig)
         .map_err(|_| SignatureVerifyError::InvalidSignature)?;
-    if sig_bytes.len() != 96 {
-        return Err(SignatureVerifyError::InvalidSignature);
-    }
+    let algorithm = match sig_bytes.len() {
+        96 => "ecdsa-p384-sha384",
+        crate::signing::ML_DSA_65_SIGNATURE_BYTES => crate::signing::ML_DSA_65_ALGORITHM,
+        _ => return Err(SignatureVerifyError::InvalidSignature),
+    };
     let receipt_signature = crate::signing::ReceiptSignature {
-        algorithm: "ecdsa-p384-sha384".to_string(),
+        algorithm: algorithm.to_string(),
         key_id: signature.keyid.clone(),
         signature: hex_digest(&sig_bytes),
     };

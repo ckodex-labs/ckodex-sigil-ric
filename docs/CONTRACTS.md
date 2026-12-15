@@ -30,7 +30,7 @@ The primary public contracts are versioned Rust types and their serialized forms
 - `EvidenceBundle`
 - `RepresentationReceipt`
 - `ReceiptSignature`
-- `ReceiptSigner` / `EcdsaP384Signer` (plus PBES2 encrypted PKCS#8 PEM custody via `from_encrypted_pkcs8_pem` / `to_encrypted_pkcs8_pem`) / opt-in `AwsLcP384Signer` (`aws-lc-p384` feature, ADR-003 Option C)
+- `ReceiptSigner` / `EcdsaP384Signer` / `MlDsa65Signer` (FIPS 204 `ml-dsa-65` + PBES2 encrypted PKCS#8 PEM custody via `from_encrypted_pkcs8_pem` / `to_encrypted_pkcs8_pem`) / opt-in `AwsLcP384Signer` (`aws-lc-p384` feature, ADR-003 Option C)
 - `ReceiptVerificationOutcome` / `AttestationVerificationOutcome` / `VerificationCheck` / `VerificationReason` / `CheckStatus` (`checks[]` + `reasons[]` additive verifier diagnostics)
 - `KeygenOutcome`
 - `DsseEnvelope` (in-toto Statement v1 / DSSE)
@@ -50,7 +50,7 @@ The primary public contracts are versioned Rust types and their serialized forms
 - `McpInspection`
 - `McpToolCallInspection` / `ToolDefinition` / `ToolPinStore` / `ToolRegistrationOutcome` / `TaintLabel` (`sigil-mcp`)
 - `McpEvidenceRecord`
-- `EvidenceSink` / `JsonlEvidenceSink` (sigil-core::sink, re-exported by sigil-mcp)
+- `EvidenceSink` / `JsonlEvidenceSink` / `AsyncEvidenceSink` (sigil-core::sink, re-exported by sigil-mcp and sigil-server)
 - `ProbeConfig`
 - `HealthReport`
 - `HealthAction`

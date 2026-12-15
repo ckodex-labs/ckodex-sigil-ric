@@ -12,7 +12,10 @@ mod types;
 mod xml_schema;
 
 pub use session::{McpGate, McpSession};
-pub use sink::{EvidenceSink, JsonlEvidenceSink};
+pub use sink::{
+    AsyncEvidenceConfig, AsyncEvidenceSink, AsyncEvidenceStats, EvidenceBackpressure, EvidenceSink,
+    JsonlEvidenceSink,
+};
 pub use tools::{
     MAX_TOOL_ARG_DEPTH, McpToolCallInspection, ToolDefinition, ToolPinCheck, ToolPinRecord,
     ToolPinStore, ToolRegistrationOutcome, canonical_json,

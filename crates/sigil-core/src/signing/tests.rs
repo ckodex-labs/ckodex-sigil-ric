@@ -256,3 +256,48 @@ fn encrypt_pkcs8_rejects_empty_der_and_sec1_helper_normalizes_compressed_pem() {
         expected_sec1
     );
 }
+
+#[test]
+fn ml_dsa_65_signs_verifies_encrypts_and_attests_fail_closed() {
+    let signer = MlDsa65Signer::from_seed(&[33u8; 32]);
+    let msg = b"ml-dsa-65 receipt payload";
+    let sig_bytes = signer.sign(msg);
+    assert_eq!(sig_bytes.len(), ML_DSA_65_SIGNATURE_BYTES);
+    let sig = ReceiptSignature {
+        algorithm: ML_DSA_65_ALGORITHM.to_string(),
+        key_id: signer.key_id(),
+        signature: hex_digest(&sig_bytes),
+    };
+    let pem = signer.public_key_pem().expect("spki pem");
+    let hex_key = signer.verification_key_hex();
+    assert_eq!(verifying_key_id_inline(&pem), Ok(signer.key_id()));
+    assert_eq!(verifying_key_id_inline(&hex_key), Ok(signer.key_id()));
+    assert_eq!(
+        verify_receipt_signature_inline_returning_key_id(msg, &sig, &pem),
+        Ok(signer.key_id())
+    );
+    assert!(verify_receipt_signature(msg, &sig, &hex_key).is_ok());
+
+    let mut wrong_alg = sig.clone();
+    wrong_alg.algorithm = "ecdsa-p384-sha384".to_string();
+    assert!(verify_receipt_signature(msg, &wrong_alg, &pem).is_err());
+    assert!(verify_receipt_signature(b"tampered", &sig, &pem).is_err());
+
+    let enc = signer
+        .to_encrypted_pkcs8_pem("secret-pass")
+        .expect("encrypt");
+    assert!(MlDsa65Signer::from_pkcs8_pem_with_passphrase(&enc, Some("wrong")).is_err());
+    let restored =
+        MlDsa65Signer::from_pkcs8_pem_with_passphrase(&enc, Some("secret-pass")).expect("decrypt");
+    assert_eq!(restored.key_id(), signer.key_id());
+
+    let engine = crate::Sigil::new(
+        crate::Vocab::tiktoken("cl100k_base"),
+        crate::Policy::default(),
+    )
+    .expect("engine")
+    .with_receipt_signer(std::sync::Arc::new(signer.clone()));
+    let output = engine.scan_text("ml-dsa-65 engine receipt").expect("scan");
+    let dsse = crate::attest_representation(&output.receipt, &signer).expect("attest");
+    assert!(crate::verify_attestation(&dsse, &pem).is_ok());
+}

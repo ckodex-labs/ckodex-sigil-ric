@@ -28,7 +28,7 @@ pub async fn buf(client: &Query) -> Result<()> {
         .from(BUF_IMAGE)
         .with_mounted_directory("/src", source(client))
         .with_workdir("/src/crates/sigil-grpc/proto")
-        .with_exec(vec!["lint".to_string()])
+        .with_exec(vec!["buf".to_string(), "lint".to_string()])
         .sync()
         .await?;
     Ok(())
@@ -43,6 +43,7 @@ pub async fn buf_breaking(client: &Query, against: &str) -> Result<()> {
         .with_mounted_directory("/src", source(client))
         .with_workdir("/src/crates/sigil-grpc/proto")
         .with_exec(vec![
+            "buf".to_string(),
             "breaking".to_string(),
             "--against".to_string(),
             against.to_string(),

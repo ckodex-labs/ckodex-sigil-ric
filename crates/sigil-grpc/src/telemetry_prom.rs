@@ -17,8 +17,9 @@ const IDX_VERIFY_ERR: usize = 5;
 const IDX_AUTHZ_DENIED: usize = 6;
 const IDX_RELOAD_OK: usize = 7;
 const IDX_RELOAD_ERR: usize = 8;
+const IDX_TELEMETRY_DROPPED: usize = 9;
 
-const METRIC_LABELS: [&str; 9] = [
+const METRIC_LABELS: [&str; 10] = [
     "sigil_grpc_issue_requests_total{outcome=\"ok\"}",
     "sigil_grpc_issue_idempotent_hits_total",
     "sigil_grpc_issue_requests_total{outcome=\"error\"}",
@@ -28,6 +29,7 @@ const METRIC_LABELS: [&str; 9] = [
     "sigil_grpc_authz_denied_total",
     "sigil_grpc_trust_reload_total{outcome=\"ok\"}",
     "sigil_grpc_trust_reload_total{outcome=\"error\"}",
+    "sigil_grpc_telemetry_dropped_total",
 ];
 
 /// Point-in-time snapshot of [`TelemetryMetrics`].
@@ -42,6 +44,7 @@ pub struct MetricsSnapshot {
     pub authz_denied_total: u64,
     pub trust_reload_ok_total: u64,
     pub trust_reload_error_total: u64,
+    pub telemetry_dropped_total: u64,
     /// Cumulative histogram bucket counts aligned with `[500us, 2ms, 10ms, 50ms, 250ms, +Inf]`.
     pub latency_buckets: [u64; 6],
     pub latency_us_sum: u64,
@@ -63,6 +66,7 @@ impl MetricsSnapshot {
             self.authz_denied_total,
             self.trust_reload_ok_total,
             self.trust_reload_error_total,
+            self.telemetry_dropped_total,
         ];
         for (name, val) in METRIC_LABELS.iter().zip(vals) {
             let _ = writeln!(out, "{name} {val}");
@@ -88,7 +92,7 @@ impl MetricsSnapshot {
 /// Lock-free counters and latency histogram for `sigil-grpc`.
 #[derive(Debug, Default)]
 pub struct TelemetryMetrics {
-    counters: [AtomicU64; 9],
+    counters: [AtomicU64; 10],
     latency_bucket_slots: [AtomicU64; 6],
     latency_us_sum: AtomicU64,
     latency_count: AtomicU64,
@@ -141,6 +145,16 @@ impl TelemetryMetrics {
         self.record_metric(idx, None);
     }
 
+    pub(crate) fn record_telemetry_dropped(&self) {
+        self.record_telemetry_dropped_n(1);
+    }
+
+    pub(crate) fn record_telemetry_dropped_n(&self, n: u64) {
+        if n > 0 {
+            self.counters[IDX_TELEMETRY_DROPPED].fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
     /// Snapshot all counters and cumulative histogram buckets.
     #[must_use]
     pub fn snapshot(&self) -> MetricsSnapshot {
@@ -161,6 +175,7 @@ impl TelemetryMetrics {
             authz_denied_total: c(IDX_AUTHZ_DENIED),
             trust_reload_ok_total: c(IDX_RELOAD_OK),
             trust_reload_error_total: c(IDX_RELOAD_ERR),
+            telemetry_dropped_total: c(IDX_TELEMETRY_DROPPED),
             latency_buckets,
             latency_us_sum: self.latency_us_sum.load(Ordering::Relaxed),
             latency_count: self.latency_count.load(Ordering::Relaxed),

@@ -5,6 +5,9 @@
 //! tenant, session, turn, attempt, caller identity, artifact bytes, receipt
 //! JSON, and key/certificate material are never emitted.
 
+use crate::telemetry_async::{
+    AsyncEventQueue, AsyncTelemetryConfig, AsyncTelemetryHandle, spawn_telemetry_sidecar,
+};
 pub use crate::telemetry_prom::{LATENCY_BUCKET_BOUNDS_US, MetricsSnapshot, TelemetryMetrics};
 use serde::Serialize;
 use sigil_session::{Disposition, TrustSnapshot, VerificationReport};
@@ -105,11 +108,19 @@ pub struct RpcErrorMetrics {
     pub mtls_enabled: bool,
 }
 
+#[derive(Clone, Default)]
+enum EventTransport {
+    #[default]
+    Disabled,
+    Sync(Arc<dyn EventSink>),
+    Async(AsyncEventQueue),
+}
+
 /// Coordinator for allowlisted JSONL logging and Prometheus metrics.
 #[derive(Clone, Default)]
 pub struct TelemetryRecorder {
     config: TelemetryConfig,
-    sink: Option<Arc<dyn EventSink>>,
+    transport: EventTransport,
     metrics: Arc<TelemetryMetrics>,
 }
 
@@ -133,7 +144,7 @@ impl TelemetryRecorder {
     pub fn new(config: TelemetryConfig, sink: Arc<dyn EventSink>) -> Self {
         Self {
             config,
-            sink: Some(sink),
+            transport: EventTransport::Sync(sink),
             metrics: Arc::new(TelemetryMetrics::default()),
         }
     }
@@ -144,6 +155,30 @@ impl TelemetryRecorder {
         Self::new(config, Arc::new(StderrJsonSink))
     }
 
+    /// Create a non-blocking recorder backed by a bounded off-path sidecar worker.
+    ///
+    /// # Errors
+    /// Returns [`std::io::Error`] if `async_cfg.queue_capacity` is invalid or the
+    /// worker thread/runtime fails to start.
+    pub fn with_async_sidecar(
+        config: TelemetryConfig,
+        async_cfg: AsyncTelemetryConfig,
+    ) -> std::io::Result<(Self, AsyncTelemetryHandle)> {
+        spawn_telemetry_sidecar(config, async_cfg)
+    }
+
+    pub(crate) fn from_async_queue(
+        config: TelemetryConfig,
+        queue: AsyncEventQueue,
+        metrics: Arc<TelemetryMetrics>,
+    ) -> Self {
+        Self {
+            config,
+            transport: EventTransport::Async(queue),
+            metrics,
+        }
+    }
+
     /// Active telemetry configuration.
     #[must_use]
     pub const fn config(&self) -> TelemetryConfig {
@@ -152,11 +187,27 @@ impl TelemetryRecorder {
 
     /// Emit one allowlisted event when `json_logs` is enabled.
     pub fn record_event(&self, event: &TelemetryEvent) {
-        if self.config.json_logs
-            && let Some(sink) = &self.sink
-            && let Ok(line) = serde_json::to_string(event)
-        {
-            sink.emit(&line);
+        if self.config.json_logs {
+            self.emit_event(event.clone());
+        }
+    }
+
+    fn emit_event(&self, event: TelemetryEvent) {
+        if !self.config.json_logs {
+            return;
+        }
+        match &self.transport {
+            EventTransport::Disabled => {}
+            EventTransport::Async(queue) => {
+                if !queue.try_enqueue(event) {
+                    self.metrics.record_telemetry_dropped();
+                }
+            }
+            EventTransport::Sync(sink) => {
+                if let Ok(line) = serde_json::to_string(&event) {
+                    sink.emit(&line);
+                }
+            }
         }
     }
 
@@ -184,7 +235,7 @@ impl TelemetryRecorder {
         if self.config.metrics_enabled {
             self.metrics.record_issue(latency_us, idempotency_hit);
         }
-        self.record_event(&TelemetryEvent {
+        self.emit_event(TelemetryEvent {
             ts_unix,
             event: "rpc_completed",
             rpc: Some("issue_session_receipt"),
@@ -203,7 +254,7 @@ impl TelemetryRecorder {
             self.metrics
                 .record_error(rec.is_issue, rec.latency_us, rec.authz_denied);
         }
-        self.record_event(&TelemetryEvent {
+        self.emit_event(TelemetryEvent {
             ts_unix: rec.ts_unix,
             event: if rec.authz_denied {
                 "authz_denied"
@@ -240,7 +291,7 @@ impl TelemetryRecorder {
                 .collect::<Vec<_>>()
                 .join(",")
         });
-        self.record_event(&TelemetryEvent {
+        self.emit_event(TelemetryEvent {
             ts_unix,
             event: "rpc_completed",
             rpc: Some("verify_session_receipt"),
@@ -270,7 +321,7 @@ impl TelemetryRecorder {
             Ok(version) => ("OK", Some(version), None),
             Err(kind) => ("ERROR", None, Some(kind)),
         };
-        self.record_event(&TelemetryEvent {
+        self.emit_event(TelemetryEvent {
             ts_unix,
             event: "trust_reload",
             status_code: Some(status_code),
@@ -284,7 +335,7 @@ impl TelemetryRecorder {
 
     /// Record a `tonic-health` serving state transition.
     pub fn record_health_change(&self, ts_unix: u64, serving: bool, mtls_enabled: bool) {
-        self.record_event(&TelemetryEvent {
+        self.emit_event(TelemetryEvent {
             ts_unix,
             event: "health_status_changed",
             status_code: Some(if serving { "SERVING" } else { "NOT_SERVING" }),

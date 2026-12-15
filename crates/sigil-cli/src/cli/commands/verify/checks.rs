@@ -107,12 +107,13 @@ fn evaluate_receipt_metadata(
     checks: &mut Vec<VerificationCheck>,
     reasons: &mut Vec<VerificationReason>,
 ) -> (bool, Option<String>) {
+    let supported = sig.algorithm == "ecdsa-p384-sha384" || sig.algorithm == "ml-dsa-65";
     let alg_ok = push_bool_check(
         checks,
         reasons,
         "algorithm_supported",
-        sig.algorithm == "ecdsa-p384-sha384",
-        "algorithm ecdsa-p384-sha384 is supported",
+        supported,
+        format!("algorithm {} is supported", sig.algorithm),
         format!("unsupported signature algorithm: {}", sig.algorithm),
         "unsupported_algorithm",
     );
@@ -234,7 +235,7 @@ fn dsse_signature_outcome(
     match verify_res {
         Ok(()) => (
             CheckStatus::Pass,
-            "DSSE PAE signature verified under ecdsa-p384-sha384".to_string(),
+            "DSSE PAE signature verified".to_string(),
             None,
         ),
         Err(SignatureVerifyError::UnsupportedAlgorithm(alg)) => (

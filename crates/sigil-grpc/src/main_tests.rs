@@ -1,6 +1,12 @@
 use super::*;
-use sigil_grpc::MemoryEventSink;
-use sigil_session::{RevocationStatus, TrustSnapshot, TrustedKey, spki_key_id_for_signer};
+use sigil_grpc::{
+    DEFAULT_TELEMETRY_QUEUE_CAPACITY, MAX_TELEMETRY_QUEUE_CAPACITY, MemoryEventSink,
+    TelemetryConfig,
+};
+use sigil_session::{
+    RevocationStatus, RootTrustKey, TrustSnapshot, TrustedKey, spki_key_id_for_signer,
+};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 struct TestDir(PathBuf);
@@ -128,34 +134,41 @@ fn startup_supports_encrypted_pkcs8_and_crypto_backend() {
     assert_eq!(aws_res.is_ok(), cfg!(feature = "aws-lc-p384"));
 }
 
-#[test]
-fn security_and_telemetry_config_validation() {
-    let dir = temp_dir();
-    let mut args = Args {
+fn default_test_args(dir: &Path) -> Args {
+    Args {
         listen: "127.0.0.1:50061".parse().expect("addr"),
-        signing_key: dir.0.join("k.pem"),
+        signing_key: dir.join("k.pem"),
         signing_key_passphrase_file: None,
         crypto_backend: CryptoBackend::PureRust,
-        trust_snapshot: dir.0.join("s.json"),
-        trust_root: dir.0.join("r.json"),
-        state_dir: dir.0.join("st"),
+        trust_snapshot: dir.join("s.json"),
+        trust_root: dir.join("r.json"),
+        state_dir: dir.join("st"),
         tls_cert: None,
         tls_key: None,
         tls_client_ca: None,
         authz_policy: None,
         log_json: false,
+        telemetry_queue_capacity: DEFAULT_TELEMETRY_QUEUE_CAPACITY,
+        telemetry_socket: None,
+        telemetry_socket_peer_uid: None,
         metrics: false,
         metrics_snapshot_path: None,
+        metrics_snapshot_interval_secs: 0,
         trust_reload_interval_secs: 0,
-    };
+    }
+}
+
+#[test]
+fn security_and_telemetry_config_validation() {
+    let dir = temp_dir();
+    let mut args = default_test_args(&dir.0);
     assert!(matches!(
         load_security_config(&args).expect("loopback"),
         (ListenPolicy::LoopbackPlaintext, None)
     ));
-    assert_eq!(
-        load_telemetry_config(&args).expect("off"),
-        (TelemetryConfig::default(), None)
-    );
+    let (cfg_off, path_off, async_off) = load_telemetry_config(&args).expect("off");
+    assert_eq!((cfg_off, path_off), (TelemetryConfig::default(), None));
+    assert!(async_off.is_none());
     args.metrics_snapshot_path = Some(dir.0.join("m.prom"));
     assert!(load_telemetry_config(&args).is_err());
     (args.metrics, args.log_json) = (true, true);
@@ -182,17 +195,48 @@ fn security_and_telemetry_config_validation() {
 }
 
 #[test]
+fn telemetry_sidecar_config_validation() {
+    let dir = temp_dir();
+    let mut args = default_test_args(&dir.0);
+    (args.metrics, args.log_json) = (true, true);
+    args.metrics_snapshot_path = Some(dir.0.join("m.prom"));
+    args.metrics_snapshot_interval_secs = 5;
+    assert!(load_telemetry_config(&args).expect("ok").2.is_some());
+    args.metrics_snapshot_path = None;
+    assert!(load_telemetry_config(&args).is_err());
+    args.metrics_snapshot_interval_secs = 0;
+    args.telemetry_socket_peer_uid = Some(1000);
+    assert!(load_telemetry_config(&args).is_err());
+    args.telemetry_socket = Some(dir.0.join("telemetry.sock"));
+    assert!(load_telemetry_config(&args).is_ok());
+    args.log_json = false;
+    assert!(load_telemetry_config(&args).is_err());
+    args.log_json = true;
+    args.telemetry_queue_capacity = 0;
+    assert!(load_telemetry_config(&args).is_err());
+    args.telemetry_queue_capacity = MAX_TELEMETRY_QUEUE_CAPACITY + 1;
+    assert!(load_telemetry_config(&args).is_err());
+}
+
+#[test]
 fn cli_flags_parse() {
-    let argv = "sigil-session-server --signing-key k.pem --signing-key-passphrase-file p.txt --crypto-backend aws-lc --trust-snapshot s.json --trust-root r.json --state-dir st --log-json --metrics --metrics-snapshot-path m.prom --trust-reload-interval-secs 30";
+    let argv = "sigil-session-server --signing-key k.pem --signing-key-passphrase-file p.txt --crypto-backend aws-lc --trust-snapshot s.json --trust-root r.json --state-dir st --log-json --telemetry-queue-capacity 2048 --telemetry-socket /tmp/sigil.sock --telemetry-socket-peer-uid 501 --metrics --metrics-snapshot-path m.prom --metrics-snapshot-interval-secs 15 --trust-reload-interval-secs 30";
     let parsed = Args::try_parse_from(argv.split_whitespace()).expect("cli parse");
     assert_eq!(
         (
             parsed.trust_reload_interval_secs,
             parsed.log_json,
             parsed.metrics,
-            parsed.crypto_backend
+            parsed.crypto_backend,
+            parsed.telemetry_queue_capacity,
+            parsed.metrics_snapshot_interval_secs,
+            parsed.telemetry_socket_peer_uid,
         ),
-        (30, true, true, CryptoBackend::AwsLc)
+        (30, true, true, CryptoBackend::AwsLc, 2048, 15, Some(501),)
+    );
+    assert_eq!(
+        parsed.telemetry_socket,
+        Some(PathBuf::from("/tmp/sigil.sock"))
     );
     assert_eq!(
         parsed.signing_key_passphrase_file,
@@ -438,4 +482,70 @@ fn rejected_startup_snapshot_does_not_advance_hwm() {
     assert!(
         load_startup_state(&k, None, CryptoBackend::PureRust, &s2_good, &r, &st, 1_500).is_ok()
     );
+}
+
+fn write_ml_dsa_fixture(
+    dir: &Path,
+    key: &MlDsa65Signer,
+    root: &MlDsa65Signer,
+) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+    let (key_path, pass_path) = (dir.join("mldsa.enc.pem"), dir.join("mldsa.pass"));
+    fs::write(
+        &key_path,
+        key.to_encrypted_pkcs8_pem("pqc-passphrase-2026")
+            .expect("enc pem")
+            .as_str(),
+    )
+    .expect("write key");
+    fs::write(&pass_path, "pqc-passphrase-2026\n").expect("write pass");
+    let snap = TrustSnapshot {
+        snapshot_id: "snap-pqc".into(),
+        version: 1,
+        issued_at_unix: 1_000,
+        expires_unix: 2_000,
+        max_age_secs: 1_000,
+        keys: vec![TrustedKey {
+            key_id: key.key_id(),
+            spki_key_id: spki_key_id_for_ml_dsa65_signer(key).expect("spki"),
+            algorithm: key.algorithm(),
+            public_key: key.public_key_pem().expect("pub"),
+            revocation: RevocationStatus::Good,
+            valid_from_unix: 900,
+            valid_until_unix: Some(3_000),
+            revoked_at_unix: None,
+        }],
+    };
+    let root_policy = TrustRootPolicy {
+        threshold: 1,
+        root_keys: vec![RootTrustKey {
+            key_id: root.key_id(),
+            algorithm: root.algorithm(),
+            public_key: root.public_key_pem().expect("root pub"),
+        }],
+    };
+    let (snap_path, root_path, state_dir) = (
+        dir.join("snap.json"),
+        dir.join("root.json"),
+        dir.join("state"),
+    );
+    let snap_bytes = SignedTrustSnapshot::sign(&snap, &[root])
+        .expect("sign snap")
+        .to_json()
+        .expect("json");
+    fs::write(&snap_path, snap_bytes).expect("write snap");
+    fs::write(&root_path, serde_json::to_vec(&root_policy).expect("json")).expect("write root");
+    (key_path, pass_path, snap_path, root_path, state_dir)
+}
+
+#[test]
+fn startup_supports_ml_dsa_65_encrypted_key_and_trust_snapshot() {
+    let dir = temp_dir();
+    let (key, root) = (
+        MlDsa65Signer::from_seed(&[11u8; 32]),
+        MlDsa65Signer::from_seed(&[99u8; 32]),
+    );
+    let (k, p, s, r, st) = write_ml_dsa_fixture(&dir.0, &key, &root);
+    let startup = load_startup_state(&k, Some(&p), CryptoBackend::MlDsa65, &s, &r, &st, 1_500)
+        .expect("ml-dsa-65 startup");
+    assert_eq!(startup.signer_key_id, key.key_id());
 }

@@ -18,6 +18,7 @@ pub mod retrieval;
 pub mod scan;
 pub mod signing;
 pub mod sink;
+mod sink_async;
 pub mod taint;
 pub mod terminal;
 pub use sigil_tokenizer as tokenizer_ffi;
@@ -41,8 +42,15 @@ pub use signing::{
     AwsLcP384Signer, verify_receipt_signature_aws_lc,
     verify_receipt_signature_aws_lc_returning_key_id,
 };
-pub use signing::{EcdsaP384Signer, ReceiptSignature, ReceiptSigner, SignatureVerifyError};
-pub use sink::{EvidenceSink, JsonlEvidenceSink};
+pub use signing::{
+    EcdsaP384Signer, ML_DSA_65_ALGORITHM, MlDsa65Signer, ReceiptSignature, ReceiptSigner,
+    SignatureVerifyError,
+};
+pub use sink::{
+    AsyncEvidenceConfig, AsyncEvidenceSink, AsyncEvidenceStats, DEFAULT_EVIDENCE_MAX_BATCH_SIZE,
+    DEFAULT_EVIDENCE_QUEUE_CAPACITY, EvidenceBackpressure, EvidenceSink, JsonlEvidenceSink,
+    MAX_EVIDENCE_MAX_BATCH_SIZE, MAX_EVIDENCE_QUEUE_CAPACITY,
+};
 pub use types::{
     BoundaryContext, ByteRange, ByteSegment, DlpAction, DlpFinding, DlpKind, EntropyProfile,
     EvidenceBundle, EvidenceFormat, FlagReason, Grapheme, InputAssessment, Provenance,

@@ -313,6 +313,10 @@ pub fn write_prometheus_snapshot(target: &Path, service: &SessionEvidence) -> st
     let Some(text) = service.render_prometheus() else {
         return Ok(());
     };
+    write_prometheus_text(target, &text)
+}
+
+pub(crate) fn write_prometheus_text(target: &Path, text: &str) -> std::io::Result<()> {
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

@@ -14,6 +14,7 @@
 
 #[cfg(feature = "aws-lc-p384")]
 mod aws_lc;
+mod ml_dsa;
 mod pkcs8_enc;
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,10 @@ mod tests;
 pub use aws_lc::{
     AwsLcP384Signer, verify_receipt_signature_aws_lc,
     verify_receipt_signature_aws_lc_returning_key_id,
+};
+pub use ml_dsa::{
+    ML_DSA_65_ALGORITHM, ML_DSA_65_CONTEXT, ML_DSA_65_SIGNATURE_BYTES,
+    ML_DSA_65_VERIFICATION_KEY_BYTES, MlDsa65Signer, verifying_key_ml_dsa65_spki_der_inline,
 };
 pub use pkcs8_enc::DEFAULT_PBKDF2_ITERATIONS;
 
@@ -244,54 +249,60 @@ impl EcdsaP384Signer {
 ///   - an SPKI PEM string ("-----BEGIN PUBLIC KEY-----...")
 ///
 /// Never probes the filesystem.
+/// Verify a receipt signature against an inline verification key (SPKI PEM or
+/// raw hex encoding). Supports `ecdsa-p384-sha384` and `ml-dsa-65`.
 pub fn verify_receipt_signature(
     message: &[u8],
     signature: &ReceiptSignature,
     verification_key: &str,
 ) -> Result<(), SignatureVerifyError> {
-    verify_signature_with_key(message, signature, parse_verifying_key(verification_key)?)
+    verify_receipt_signature_inline(message, signature, verification_key)
 }
 
 /// Verify a receipt signature against an inline verification key and return the
-/// verified `key_id` (`SHA-256(point)[..8]`) computed from the exact key
-/// instance that verified the signature. Never probes the filesystem.
+/// verified `key_id` computed from the exact key instance that verified the
+/// signature. Never probes the filesystem.
 pub fn verify_receipt_signature_returning_key_id(
     message: &[u8],
     signature: &ReceiptSignature,
     verification_key: &str,
 ) -> Result<String, SignatureVerifyError> {
-    let key = parse_verifying_key(verification_key)?;
-    let key_id = key_id_for(&key);
-    verify_signature_with_key(message, signature, key)?;
-    Ok(key_id)
+    verify_receipt_signature_inline_returning_key_id(message, signature, verification_key)
 }
 
-/// Verify a receipt signature using only an inline verification key (SPKI PEM
-/// string or 194-hex SEC1 point) and return the deterministic `key_id` of
-/// the exact parsed key, without probing the filesystem.
+/// Verify a receipt signature using only an inline verification key and return
+/// the deterministic `key_id` of the exact parsed key, without probing the
+/// filesystem. Supports `ecdsa-p384-sha384` and `ml-dsa-65`.
 pub fn verify_receipt_signature_inline_returning_key_id(
     message: &[u8],
     signature: &ReceiptSignature,
     verification_key: &str,
 ) -> Result<String, SignatureVerifyError> {
-    let key = parse_verifying_key_inline(verification_key)?;
-    let key_id = key_id_for(&key);
-    verify_signature_with_key(message, signature, key)?;
-    Ok(key_id)
+    match signature.algorithm.as_str() {
+        "ecdsa-p384-sha384" => {
+            let key = parse_verifying_key_inline(verification_key)?;
+            let key_id = key_id_for(&key);
+            verify_signature_with_key(message, signature, key)?;
+            Ok(key_id)
+        }
+        ml_dsa::ML_DSA_65_ALGORITHM => {
+            ml_dsa::verify_ml_dsa_65_returning_key_id(message, signature, verification_key)
+        }
+        other => Err(SignatureVerifyError::UnsupportedAlgorithm(
+            other.to_string(),
+        )),
+    }
 }
 
-/// Verify a receipt signature using only an inline verification key (SPKI PEM
-/// string or 194-hex SEC1 point), without probing the filesystem.
+/// Verify a receipt signature using only an inline verification key, without
+/// probing the filesystem.
 pub fn verify_receipt_signature_inline(
     message: &[u8],
     signature: &ReceiptSignature,
     verification_key: &str,
 ) -> Result<(), SignatureVerifyError> {
-    verify_signature_with_key(
-        message,
-        signature,
-        parse_verifying_key_inline(verification_key)?,
-    )
+    verify_receipt_signature_inline_returning_key_id(message, signature, verification_key)
+        .map(|_| ())
 }
 
 fn verify_signature_with_key(
@@ -331,21 +342,20 @@ fn parse_verifying_key_inline(key_input: &str) -> Result<VerifyingKey, Signature
     Err(SignatureVerifyError::InvalidKey)
 }
 
-fn parse_verifying_key(key_input: &str) -> Result<VerifyingKey, SignatureVerifyError> {
-    parse_verifying_key_inline(key_input)
-}
-
-/// Parse an inline `verification_key` (SPKI PEM or uncompressed SEC1 hex) and
-/// return its deterministic 16-hex `key_id` (`SHA-256(point)[..8]`). Never
-/// probes the filesystem.
+/// Parse an inline `verification_key` (SPKI PEM, P-384 SEC1 hex, or ML-DSA-65 hex)
+/// and return its deterministic 16-hex `key_id`. Never probes the filesystem.
 pub fn verifying_key_id(verification_key: &str) -> Result<String, SignatureVerifyError> {
-    parse_verifying_key(verification_key).map(|vk| key_id_for(&vk))
+    verifying_key_id_inline(verification_key)
 }
 
-/// Parse an inline verification key (SPKI PEM or uncompressed SEC1 hex) and
-/// return its deterministic 16-hex `key_id` (`SHA-256(point)[..8]`).
+/// Parse an inline verification key (SPKI PEM, P-384 SEC1 hex, or ML-DSA-65 hex)
+/// and return its deterministic 16-hex `key_id`.
 pub fn verifying_key_id_inline(verification_key: &str) -> Result<String, SignatureVerifyError> {
-    parse_verifying_key_inline(verification_key).map(|vk| key_id_for(&vk))
+    if let Ok(vk) = parse_verifying_key_inline(verification_key) {
+        return Ok(key_id_for(&vk));
+    }
+    ml_dsa::parse_ml_dsa_65_verifying_key(verification_key)
+        .map(|vk| ml_dsa::ml_dsa_65_key_id_for(&vk))
 }
 
 /// Parse an inline verification key (SPKI PEM or uncompressed SEC1 hex) and

@@ -26,7 +26,7 @@ sha2 = "0.11"
 sigil-core = { path = "../sigil-core" }
 sigil-session = { path = "../sigil-session" }
 thiserror.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic = { version = "0.14.10", features = ["tls-aws-lc"] }
 tonic-health = "0.14.10"
@@ -38,6 +38,9 @@ zeroize = { version = "1.9", features = ["alloc"] }
 [dev-dependencies]
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "pem"] }
 p384 = { version = "0.14", features = ["ecdsa", "pkcs8", "pem"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["process", "std"] }
 
 [build-dependencies]
 protox = "0.10.0"

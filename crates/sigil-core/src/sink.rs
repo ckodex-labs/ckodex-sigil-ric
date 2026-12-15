@@ -1,4 +1,9 @@
 use crate::error::Result;
+pub use crate::sink_async::{
+    AsyncEvidenceConfig, AsyncEvidenceSink, AsyncEvidenceStats, DEFAULT_EVIDENCE_MAX_BATCH_SIZE,
+    DEFAULT_EVIDENCE_QUEUE_CAPACITY, EvidenceBackpressure, MAX_EVIDENCE_MAX_BATCH_SIZE,
+    MAX_EVIDENCE_QUEUE_CAPACITY,
+};
 use serde::Serialize;
 use std::io::Write;
 

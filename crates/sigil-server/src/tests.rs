@@ -1,4 +1,4 @@
-use crate::{SidecarConfig, SigilSidecar};
+use crate::{AsyncEvidenceSink, EvidenceSink, SidecarConfig, SigilSidecar};
 use serde_json::json;
 use sigil_core::receipt::verify_receipt;
 use sigil_core::signing::EcdsaP384Signer;
@@ -225,6 +225,24 @@ fn sidecar_signs_receipts_and_persists_evidence_bundle() {
         .expect("mm");
     let mm_receipt = mm_out.text.expect("mm text").receipt;
     assert!(verify_receipt(&mm_receipt, &pub_hex).is_ok());
+}
+
+#[test]
+fn sidecar_persists_evidence_through_async_evidence_sink() {
+    let buffer = Arc::new(Mutex::new(Cursor::new(Vec::new())));
+    let async_sink = AsyncEvidenceSink::new(SharedWriter(buffer.clone())).expect("async sink");
+    let sink: Arc<Mutex<dyn EvidenceSink<EvidenceBundle> + Send>> =
+        Arc::new(Mutex::new(async_sink.clone()));
+    let sidecar =
+        SigilSidecar::new(SidecarConfig::default().with_evidence_sink(sink)).expect("sidecar");
+    let out = sidecar.inspect_text(THREAT).expect("inspect");
+    let bundle = out.evidence.expect("evidence bundle");
+    assert!(bundle.persisted);
+    async_sink.shutdown().expect("shutdown");
+
+    let logged = String::from_utf8(buffer.lock().expect("buf").get_ref().clone()).expect("utf8");
+    assert_eq!(logged.lines().count(), 1);
+    assert_eq!(async_sink.stats().records_persisted, 1);
 }
 
 #[test]

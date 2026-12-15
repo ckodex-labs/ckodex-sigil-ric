@@ -8,7 +8,10 @@ pub use sigil_core::{
     engine::Sigil,
     policy::Policy,
     signing::{ReceiptSigner, sha384_hex},
-    sink::EvidenceSink,
+    sink::{
+        AsyncEvidenceConfig, AsyncEvidenceSink, AsyncEvidenceStats, EvidenceBackpressure,
+        EvidenceSink,
+    },
     types::{EvidenceBundle, InputAssessment, Provenance, SigilOutput, TextSegment, Verdict},
 };
 pub use sigil_mcp::{
