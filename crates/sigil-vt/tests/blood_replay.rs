@@ -30,11 +30,17 @@ fn verify_sha384(suite: &str) -> String {
     let want_rows = entry["rows"].as_u64().expect("rows") as usize;
 
     let body = fs::read(dir.join(format!("blood-{file}"))).expect("read fixture");
-    let got_sha: String = Sha384::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
+    let got_sha: String = Sha384::digest(&body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     assert_eq!(got_sha, want_sha, "{suite} SHA-384 mismatch");
 
     let text = String::from_utf8(body).expect("utf8");
-    assert_eq!(text.lines().filter(|l| !l.trim().is_empty()).count(), want_rows);
+    assert_eq!(
+        text.lines().filter(|l| !l.trim().is_empty()).count(),
+        want_rows
+    );
     text
 }
 
@@ -84,9 +90,9 @@ fn replay_row(scanner: &VtScanner, row: &Value) {
     let mut csi = b"\x1b[".to_vec();
     csi.extend_from_slice(sgr_params(sgr));
     csi.push(b'm');
-    let got_conceal = scanner.scan(&csi).expect("scan csi").iter().any(|s| {
-        matches!(&s.kind, TerminalSequenceKind::Csi { command } if command == "sgr_conceal")
-    });
+    let got_conceal = scanner.scan(&csi).expect("scan csi").iter().any(
+        |s| matches!(&s.kind, TerminalSequenceKind::Csi { command } if command == "sgr_conceal"),
+    );
     assert_eq!(got_conceal, want_conceal, "sgr conceal mismatch on {row}");
 
     let (_osc_payload, osc) = build_osc8(
@@ -102,14 +108,25 @@ fn replay_row(scanner: &VtScanner, row: &Value) {
     let TerminalSequenceKind::Osc { command } = &osc_seq.kind else {
         unreachable!();
     };
-    assert_eq!(command == "hyperlink_start", want_opens, "osc8 open mismatch on {row}");
-    assert_eq!(osc_seq.byte_range.end <= osc.len(), want_clamped, "terminator bound mismatch on {row}");
+    assert_eq!(
+        command == "hyperlink_start",
+        want_opens,
+        "osc8 open mismatch on {row}"
+    );
+    assert_eq!(
+        osc_seq.byte_range.end <= osc.len(),
+        want_clamped,
+        "terminator bound mismatch on {row}"
+    );
 
     #[cfg(feature = "blood-backend")]
     {
         use sigil_vt::blood_backend::{classify_osc, find_terminator, sgr_conceals};
         assert_eq!(sgr_conceals(sgr_params(sgr)), want_conceal);
-        assert_eq!(classify_osc(&_osc_payload).expect("blood classify_osc") == "hyperlink_start", want_opens);
+        assert_eq!(
+            classify_osc(&_osc_payload).expect("blood classify_osc") == "hyperlink_start",
+            want_opens
+        );
         let span = find_terminator(&osc, 2, true).expect("blood find_terminator");
         assert_eq!(span.seq_end <= osc.len() as u64, want_clamped);
     }

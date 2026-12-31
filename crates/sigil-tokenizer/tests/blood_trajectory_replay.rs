@@ -30,11 +30,17 @@ fn verify_sha384(suite: &str) -> String {
     let want_rows = entry["rows"].as_u64().expect("rows") as usize;
 
     let body = fs::read(dir.join(format!("blood-{file}"))).expect("read fixture");
-    let got_sha: String = Sha384::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
+    let got_sha: String = Sha384::digest(&body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     assert_eq!(got_sha, want_sha, "{suite} SHA-384 mismatch");
 
     let text = String::from_utf8(body).expect("utf8");
-    assert_eq!(text.lines().filter(|l| !l.trim().is_empty()).count(), want_rows);
+    assert_eq!(
+        text.lines().filter(|l| !l.trim().is_empty()).count(),
+        want_rows
+    );
     text
 }
 
@@ -85,10 +91,16 @@ fn blood_replay_token_trajectory_all_64_rows() {
             row["violation_mask"].as_u64().expect("violation_mask") as u8,
             "mask mismatch on {row}"
         );
-        assert_eq!(valid, row["valid"].as_bool().expect("valid"), "valid mismatch on {row}");
+        assert_eq!(
+            valid,
+            row["valid"].as_bool().expect("valid"),
+            "valid mismatch on {row}"
+        );
         assert_eq!(
             ceil,
-            row["suggested_ceiling"].as_u64().expect("suggested_ceiling") as u8,
+            row["suggested_ceiling"]
+                .as_u64()
+                .expect("suggested_ceiling") as u8,
             "ceiling mismatch on {row}"
         );
         replayed += 1;

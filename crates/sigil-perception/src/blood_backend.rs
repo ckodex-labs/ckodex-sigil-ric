@@ -37,7 +37,11 @@ unsafe extern "C" {
         view_height: u64,
         out: *mut BloodGridThw,
     ) -> i32;
-    fn blood_vlm_placeholders(merge_size: u64, grid: *const BloodGridThw, out_count: *mut u64) -> i32;
+    fn blood_vlm_placeholders(
+        merge_size: u64,
+        grid: *const BloodGridThw,
+        out_count: *mut u64,
+    ) -> i32;
     fn blood_vlm_image_stream(
         cfg: *const BloodQwen2VlIds,
         grid: *const BloodGridThw,
@@ -67,7 +71,11 @@ pub fn byte_to_unicode(b: u8) -> u32 {
     unsafe { blood_vlm_byte_to_unicode(b) }
 }
 
-pub fn grid_for_view(patch_size: u64, view_width: u64, view_height: u64) -> Result<BloodGridThw, i32> {
+pub fn grid_for_view(
+    patch_size: u64,
+    view_width: u64,
+    view_height: u64,
+) -> Result<BloodGridThw, i32> {
     let mut out = BloodGridThw::default();
     // SAFETY: `out` is a live out-pointer.
     check(unsafe { blood_vlm_grid_for_view(patch_size, view_width, view_height, &mut out) })?;
@@ -83,7 +91,10 @@ pub fn placeholders(merge_size: u64, grid: BloodGridThw) -> Result<u64, i32> {
 
 pub fn image_stream(cfg: &BloodQwen2VlIds, grid: BloodGridThw) -> Result<Vec<u32>, i32> {
     let count = placeholders(cfg.merge_size, grid)?;
-    let total = usize::try_from(count).map_err(|_| 1)?.checked_add(2).ok_or(1)?;
+    let total = usize::try_from(count)
+        .map_err(|_| 1)?
+        .checked_add(2)
+        .ok_or(1)?;
     let mut dst = vec![0u32; total];
     let mut out_len = 0u64;
     // SAFETY: `cfg`, `grid`, `dst`, and `out_len` are valid for the duration of the call.

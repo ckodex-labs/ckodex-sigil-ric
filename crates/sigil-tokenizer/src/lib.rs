@@ -107,16 +107,16 @@ pub struct ZigTokenizer {
     handle: blood_backend::BloodHandle,
 }
 
+#[cfg(not(feature = "blood-backend"))]
 // SAFETY: the handle is an owned heap allocation with no thread affinity, freed
 // once by `Drop`; moving it between threads is sound.
-#[cfg(not(feature = "blood-backend"))]
 unsafe impl Send for ZigTokenizer {}
+#[cfg(not(feature = "blood-backend"))]
 // SAFETY: after `open` the Zig side only reads the handle (all map writes happen
 // in `Tokenizer.init`), and per-call output buffers come from the thread-safe
 // `tiktoken_allocator` (`std.heap.smp_allocator` on native targets using
 // per-thread locked slab freelists and thread-safe page mapping, or
 // `std.heap.page_allocator` on wasm), so concurrent `&self` calls do not race.
-#[cfg(not(feature = "blood-backend"))]
 unsafe impl Sync for ZigTokenizer {}
 
 #[cfg(not(feature = "blood-backend"))]

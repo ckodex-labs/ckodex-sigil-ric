@@ -29,11 +29,17 @@ fn verify_sha384(suite: &str) -> String {
     let want_rows = entry["rows"].as_u64().expect("rows") as usize;
 
     let body = fs::read(dir.join(format!("blood-{file}"))).expect("read fixture");
-    let got_sha: String = Sha384::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
+    let got_sha: String = Sha384::digest(&body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     assert_eq!(got_sha, want_sha, "{suite} SHA-384 mismatch");
 
     let text = String::from_utf8(body).expect("utf8");
-    assert_eq!(text.lines().filter(|l| !l.trim().is_empty()).count(), want_rows);
+    assert_eq!(
+        text.lines().filter(|l| !l.trim().is_empty()).count(),
+        want_rows
+    );
     text
 }
 
@@ -72,6 +78,35 @@ fn eval_rust_placeholders(merge_size: u64, grid: [u64; 3]) -> Option<u64> {
     (count <= MAX_IMAGE_PLACEHOLDERS).then_some(count)
 }
 
+#[cfg(feature = "blood-backend")]
+fn check_blood_vlm(merge: u64, grid: [u64; 3], want_ok: bool, row: &Value) {
+    use sigil_perception::blood_backend::{
+        BloodGridThw, BloodQwen2VlIds, image_stream, placeholders,
+    };
+    let bg = BloodGridThw {
+        t: grid[0],
+        h: grid[1],
+        w: grid[2],
+    };
+    assert_eq!(
+        placeholders(merge, bg).is_ok(),
+        want_ok,
+        "blood grid mismatch on {row}"
+    );
+    if want_ok {
+        let cfg = BloodQwen2VlIds {
+            vision_start: 151652,
+            image_pad: 151655,
+            vision_end: 151653,
+            patch_size: 14,
+            merge_size: merge,
+        };
+        let ids = image_stream(&cfg, bg).expect("stream");
+        assert_eq!(ids.len(), 6);
+        assert_eq!((ids[0], ids[5]), (151652, 151653));
+    }
+}
+
 #[test]
 fn blood_replay_vlm_all_32_rows() {
     let text = verify_sha384("sigil_vlm");
@@ -98,23 +133,7 @@ fn blood_replay_vlm_all_32_rows() {
         }
 
         #[cfg(feature = "blood-backend")]
-        {
-            use sigil_perception::blood_backend::{BloodGridThw, BloodQwen2VlIds, image_stream, placeholders};
-            let bg = BloodGridThw { t: grid[0], h: grid[1], w: grid[2] };
-            assert_eq!(placeholders(merge, bg).is_ok(), want_ok, "blood grid mismatch on {row}");
-            if want_ok {
-                let cfg = BloodQwen2VlIds {
-                    vision_start: 151652,
-                    image_pad: 151655,
-                    vision_end: 151653,
-                    patch_size: 14,
-                    merge_size: merge,
-                };
-                let ids = image_stream(&cfg, bg).expect("stream");
-                assert_eq!(ids.len(), 6);
-                assert_eq!((ids[0], ids[5]), (151652, 151653));
-            }
-        }
+        check_blood_vlm(merge, grid, want_ok, &row);
         replayed += 1;
     }
     assert_eq!(replayed, 32);

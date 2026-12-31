@@ -89,7 +89,10 @@ fn build_blood(repo_root: &Path, out_dir: &Path) {
         "tokenizer.blood",
         "ffi.blood",
     ] {
-        println!("cargo:rerun-if-changed={}", blood_dir.join(source).display());
+        println!(
+            "cargo:rerun-if-changed={}",
+            blood_dir.join(source).display()
+        );
     }
     for asset in [
         "r50k_base.tiktoken",
@@ -97,7 +100,10 @@ fn build_blood(repo_root: &Path, out_dir: &Path) {
         "cl100k_base.tiktoken",
         "o200k_base.tiktoken",
     ] {
-        println!("cargo:rerun-if-changed={}", assets_dir.join(asset).display());
+        println!(
+            "cargo:rerun-if-changed={}",
+            assets_dir.join(asset).display()
+        );
     }
 
     println!(
@@ -107,13 +113,8 @@ fn build_blood(repo_root: &Path, out_dir: &Path) {
 
     let status = Command::new(&blood)
         .current_dir(repo_root.join("blood"))
-        .arg("build")
-        .arg("tiktoken")
-        .arg("--release")
-        .arg("--emit")
-        .arg("staticlib")
-        .arg("--rt-prefix")
-        .arg("blood_tiktoken_rt")
+        .args(["build", "tiktoken", "--release", "--emit", "staticlib"])
+        .args(["--rt-prefix", "blood_tiktoken_rt"])
         .arg("-o")
         .arg(&out_lib)
         .status()

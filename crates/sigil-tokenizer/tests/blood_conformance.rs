@@ -161,7 +161,11 @@ mod raw_abi {
         res
     }
 
-    fn replay_decode(handle: u64, slice_valid: bool, input_ok: bool) -> Result<(), ZigTokenizerError> {
+    fn replay_decode(
+        handle: u64,
+        slice_valid: bool,
+        input_ok: bool,
+    ) -> Result<(), ZigTokenizerError> {
         let bad_id = [u32::MAX];
         let good_id = [15339u32]; // "hello" in cl100k_base
         let (ptr, len) = if !slice_valid {
@@ -182,7 +186,12 @@ mod raw_abi {
         res
     }
 
-    fn pick_slice(slice_valid: bool, input_ok: bool, good: &[u8], bad: &[u8]) -> (*const u8, usize) {
+    fn pick_slice(
+        slice_valid: bool,
+        input_ok: bool,
+        good: &[u8],
+        bad: &[u8],
+    ) -> (*const u8, usize) {
         if !slice_valid {
             (std::ptr::null(), 1)
         } else if input_ok {
@@ -224,8 +233,12 @@ mod raw_abi {
             }
             "DecodeBytes" => replay_decode(handle, slice_valid, input_ok),
             "SpecialTokenId" => {
-                let (ptr, len) =
-                    pick_slice(slice_valid, input_ok, b"<|endoftext|>", b"<|missing_special|>");
+                let (ptr, len) = pick_slice(
+                    slice_valid,
+                    input_ok,
+                    b"<|endoftext|>",
+                    b"<|missing_special|>",
+                );
                 let mut id = 0u32;
                 // SAFETY: live out-pointer; invalid inputs intentionally exercise ABI checks.
                 map_rc(unsafe { blood_tiktoken_special_token_id(handle, ptr, len, &mut id) })

@@ -120,9 +120,12 @@ impl BloodHandle {
         Ok(Self(Mutex::new(handle)))
     }
 
-
     fn encode_into(&self, text: &str, piece: bool) -> Result<Vec<ZigTokenSpan>, ZigTokenizerError> {
-        let blank = ZigTokenSpan { token_id: 0, start: 0, end: 0 };
+        let blank = ZigTokenSpan {
+            token_id: 0,
+            start: 0,
+            end: 0,
+        };
         let mut dst = vec![blank; text.len().max(1)];
         let mut out_len = 0u64;
         let handle = self.0.lock().expect("blood tokenizer handle mutex");
@@ -131,11 +134,21 @@ impl BloodHandle {
             let rc = unsafe {
                 if piece {
                     blood_tiktoken_encode_piece_into(
-                        *handle, text.as_ptr(), text.len(), dst.as_mut_ptr(), dst.len(), &mut out_len,
+                        *handle,
+                        text.as_ptr(),
+                        text.len(),
+                        dst.as_mut_ptr(),
+                        dst.len(),
+                        &mut out_len,
                     )
                 } else {
                     blood_tiktoken_encode_ordinary_into(
-                        *handle, text.as_ptr(), text.len(), dst.as_mut_ptr(), dst.len(), &mut out_len,
+                        *handle,
+                        text.as_ptr(),
+                        text.len(),
+                        dst.as_mut_ptr(),
+                        dst.len(),
+                        &mut out_len,
                     )
                 }
             };
@@ -152,7 +165,10 @@ impl BloodHandle {
         }
     }
 
-    pub(crate) fn encode_ordinary(&self, text: &str) -> Result<Vec<ZigTokenSpan>, ZigTokenizerError> {
+    pub(crate) fn encode_ordinary(
+        &self,
+        text: &str,
+    ) -> Result<Vec<ZigTokenSpan>, ZigTokenizerError> {
         self.encode_into(text, false)
     }
 
@@ -164,8 +180,9 @@ impl BloodHandle {
         let handle = self.0.lock().expect("blood tokenizer handle mutex");
         let mut id = 0u32;
         // SAFETY: `*handle` is live and exclusively locked; `text` and `id` are valid.
-        let rc =
-            unsafe { blood_tiktoken_encode_single_token(*handle, text.as_ptr(), text.len(), &mut id) };
+        let rc = unsafe {
+            blood_tiktoken_encode_single_token(*handle, text.as_ptr(), text.len(), &mut id)
+        };
         drop(handle);
         check_rc(rc)?;
         Ok(id)
@@ -182,7 +199,12 @@ impl BloodHandle {
             // SAFETY: `*handle` is exclusively locked; `ids`, `bytes`, and `out_len` are live.
             let rc = unsafe {
                 blood_tiktoken_decode_bytes_into(
-                    *handle, ids.as_ptr(), ids.len(), bytes.as_mut_ptr(), bytes.len(), &mut out_len,
+                    *handle,
+                    ids.as_ptr(),
+                    ids.len(),
+                    bytes.as_mut_ptr(),
+                    bytes.len(),
+                    &mut out_len,
                 )
             };
             if rc == ERR_BUF_TOO_SMALL {

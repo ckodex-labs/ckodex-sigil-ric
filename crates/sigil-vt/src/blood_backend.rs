@@ -83,7 +83,13 @@ pub fn csi_command(seq: &[u8]) -> Result<String, i32> {
     let mut out_len = 0u64;
     // SAFETY: `seq` is valid for its length; `dst` and `out_len` are live stack locals.
     let rc = unsafe {
-        blood_vt_csi_command(seq.as_ptr(), seq.len(), dst.as_mut_ptr(), dst.len(), &mut out_len)
+        blood_vt_csi_command(
+            seq.as_ptr(),
+            seq.len(),
+            dst.as_mut_ptr(),
+            dst.len(),
+            &mut out_len,
+        )
     };
     // SAFETY: reads this thread's Blood trap status immediately after the call.
     if rc != 0 || unsafe { blood_vt_rt_last_trap_code() } != 0 {
@@ -100,8 +106,9 @@ pub fn sgr_conceals(params: &[u8]) -> bool {
 pub fn find_terminator(bytes: &[u8], start: u64, stop_on_bel: bool) -> Result<BloodTermSpan, i32> {
     let mut out = BloodTermSpan::default();
     // SAFETY: `bytes` is valid for its length; `out` is a live out-pointer.
-    let rc =
-        unsafe { blood_vt_find_terminator(bytes.as_ptr(), bytes.len(), start, stop_on_bel, &mut out) };
+    let rc = unsafe {
+        blood_vt_find_terminator(bytes.as_ptr(), bytes.len(), start, stop_on_bel, &mut out)
+    };
     // SAFETY: reads this thread's Blood trap status immediately after the call.
     if rc != 0 || unsafe { blood_vt_rt_last_trap_code() } != 0 {
         return Err(rc);
