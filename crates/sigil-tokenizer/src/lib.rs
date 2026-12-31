@@ -18,12 +18,18 @@
     reason = "FFI boundary to the Zig tokenizer; each unsafe block documents its invariant"
 )]
 
+#[cfg(feature = "blood-backend")]
+mod blood_backend;
+
 use std::{
     collections::HashMap,
+    sync::{Arc, OnceLock, RwLock},
+};
+#[cfg(not(feature = "blood-backend"))]
+use std::{
     ffi::c_void,
     ptr::{NonNull, null_mut},
     slice,
-    sync::{Arc, OnceLock, RwLock},
 };
 use thiserror::Error;
 
@@ -49,6 +55,7 @@ pub struct ZigByteBuffer {
     pub len: usize,
 }
 
+#[cfg(not(feature = "blood-backend"))]
 #[link(name = "zig_tiktoken", kind = "static")]
 unsafe extern "C" {
     fn zig_tiktoken_open(name_ptr: *const u8, name_len: usize, out_handle: *mut *mut c_void)
@@ -88,21 +95,31 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+#[cfg(not(feature = "blood-backend"))]
 #[derive(Debug)]
 pub struct ZigTokenizer {
     handle: NonNull<c_void>,
 }
 
+#[cfg(feature = "blood-backend")]
+#[derive(Debug)]
+pub struct ZigTokenizer {
+    handle: blood_backend::BloodHandle,
+}
+
 // SAFETY: the handle is an owned heap allocation with no thread affinity, freed
 // once by `Drop`; moving it between threads is sound.
+#[cfg(not(feature = "blood-backend"))]
 unsafe impl Send for ZigTokenizer {}
 // SAFETY: after `open` the Zig side only reads the handle (all map writes happen
 // in `Tokenizer.init`), and per-call output buffers come from the thread-safe
 // `tiktoken_allocator` (`std.heap.smp_allocator` on native targets using
 // per-thread locked slab freelists and thread-safe page mapping, or
 // `std.heap.page_allocator` on wasm), so concurrent `&self` calls do not race.
+#[cfg(not(feature = "blood-backend"))]
 unsafe impl Sync for ZigTokenizer {}
 
+#[cfg(not(feature = "blood-backend"))]
 impl ZigTokenizer {
     pub fn open(name: &str) -> Result<Arc<Self>, ZigTokenizerError> {
         let mut handle = null_mut();
@@ -233,6 +250,36 @@ impl ZigTokenizer {
     }
 }
 
+#[cfg(feature = "blood-backend")]
+impl ZigTokenizer {
+    pub fn open(name: &str) -> Result<Arc<Self>, ZigTokenizerError> {
+        Ok(Arc::new(Self {
+            handle: blood_backend::BloodHandle::open(name)?,
+        }))
+    }
+
+    pub fn encode_ordinary(&self, text: &str) -> Result<Vec<ZigTokenSpan>, ZigTokenizerError> {
+        self.handle.encode_ordinary(text)
+    }
+
+    pub fn encode_piece(&self, text: &str) -> Result<Vec<ZigTokenSpan>, ZigTokenizerError> {
+        self.handle.encode_piece(text)
+    }
+
+    pub fn encode_single_token(&self, text: &str) -> Result<u32, ZigTokenizerError> {
+        self.handle.encode_single_token(text)
+    }
+
+    pub fn decode_bytes(&self, ids: &[u32]) -> Result<Vec<u8>, ZigTokenizerError> {
+        self.handle.decode_bytes(ids)
+    }
+
+    pub fn special_token_id(&self, name: &str) -> Result<Option<u32>, ZigTokenizerError> {
+        self.handle.special_token_id(name)
+    }
+}
+
+#[cfg(not(feature = "blood-backend"))]
 impl Drop for ZigTokenizer {
     fn drop(&mut self) {
         // SAFETY: the handle came from a successful `open` and `Drop` runs once, so

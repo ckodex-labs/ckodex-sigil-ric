@@ -1,0 +1,779 @@
+/// Pure-Blood port of `zig/tiktoken/src/lib.zig`.
+/// Exact parity for encoding families, special tokens, Unicode pre-tokenizers,
+/// BPE merge tie-breaking, UTF-8 validation, and error codes.
+namespace tiktoken
+
+pub extern service Assets {
+    fn len(id: u32) -> u64 = "blood_tiktoken_asset_len"
+    fn read(id: u32, offset: u64, mut dst: [u8]) -> u64 = "blood_tiktoken_asset_read"
+}
+
+pub const ERR_OK: i32 = 0
+pub const ERR_UNKNOWN_ENCODING: i32 = 1
+pub const ERR_INVALID_UTF8: i32 = 2
+pub const ERR_TOKEN_NOT_FOUND: i32 = 3
+pub const ERR_ALLOC_FAILED: i32 = 4
+pub const ERR_INVALID_INPUT: i32 = 5
+
+priv const ASSET_R50K: u32 = 0
+priv const ASSET_P50K: u32 = 1
+priv const ASSET_CL100K: u32 = 2
+priv const ASSET_O200K: u32 = 3
+
+priv const NONE_IDX: u64 = std.u64.MAX
+
+@derive(Copy, Eq)
+pub enum EncodingFamily {
+    Gpt2Like
+    Cl100kLike
+    O200kLike
+}
+
+@derive(Copy, Eq)
+pub enum TokenizerError {
+    UnknownEncoding
+    InvalidUtf8
+    TokenNotFound
+    AllocFailed
+    InvalidInput
+}
+
+pub fn TokenizerError.code(e: TokenizerError) -> i32 {
+    match e {
+        .UnknownEncoding => ERR_UNKNOWN_ENCODING
+        .InvalidUtf8 => ERR_INVALID_UTF8
+        .TokenNotFound => ERR_TOKEN_NOT_FOUND
+        .AllocFailed => ERR_ALLOC_FAILED
+        .InvalidInput => ERR_INVALID_INPUT
+    }
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct TokenSpan {
+    pub token_id: u32
+    pub start: u64
+    pub end: u64
+}
+
+@derive(Copy)
+priv struct EncodingSpec {
+    family: EncodingFamily
+    asset_id: u32
+}
+
+priv fn spec_for_encoding(name: str) -> Option<EncodingSpec> {
+    match name {
+        "gpt2" | "r50k_base" => .Some(EncodingSpec { family: .Gpt2Like, asset_id: ASSET_R50K })
+        "p50k_base" | "p50k_edit" => .Some(EncodingSpec { family: .Gpt2Like, asset_id: ASSET_P50K })
+        "cl100k_base" => .Some(EncodingSpec { family: .Cl100kLike, asset_id: ASSET_CL100K })
+        "o200k_base" | "o200k_harmony" => .Some(EncodingSpec { family: .O200kLike, asset_id: ASSET_O200K })
+        _ => .None
+    }
+}
+
+pub struct Tokenizer {
+    pub family: EncodingFamily
+    mergeable_ranks: Map<Vec<u8>, u32>
+    reverse_mergeable: Map<u32, Vec<u8>>
+    special_tokens: Map<str, u32>
+    reverse_special: Map<u32, Vec<u8>>
+}
+
+priv fn load_asset_bytes(asset_id: u32) -> Vec<u8> needs { Assets } fails { TokenizerError } {
+    let total = Assets.len(asset_id)
+    if (total == 0) { fail TokenizerError.InvalidInput }
+    let out: Vec<u8> = Vec.filled(total, 0u8)
+    let got = Assets.read(asset_id, 0u64, mut out.items.slice_mut(0u64, total))
+    if (got != total) { fail TokenizerError.InvalidInput }
+    out
+}
+
+priv fn parse_rank_ascii(bs: [u8]) -> u32 fails { TokenizerError } {
+    if (bs.len() == 0) { fail TokenizerError.InvalidInput }
+    let acc: u64 = 0
+    for i in 0u64..bs.len() {
+        let b = bs[i]
+        if (b < '0' || b > '9') { fail TokenizerError.InvalidInput }
+        acc = acc * 10 + (b - '0').to_u64()
+        if (acc > std.u32.MAX.to_u64()) { fail TokenizerError.InvalidInput }
+    }
+    acc.to_u32()
+}
+
+priv fn trim_ascii_ws(bs: [u8]) -> [u8] {
+    let lo: u64 = 0
+    let hi: u64 = bs.len()
+    while (lo < hi) {
+        let b = bs[lo]
+        if (b == ' ' || b == '\t' || b == '\r') { lo += 1 } else { break }
+    }
+    while (hi > lo) {
+        let b = bs[hi - 1]
+        if (b == ' ' || b == '\t' || b == '\r') { hi -= 1 } else { break }
+    }
+    bs[lo..hi]
+}
+
+priv fn load_ranks(
+    mut mergeable: Map<Vec<u8>, u32>,
+    mut reverse: Map<u32, Vec<u8>>,
+    data: [u8],
+) fails { TokenizerError } {
+    let pos: u64 = 0
+    let n = data.len()
+    while (pos < n) {
+        let line_end = pos
+        while (line_end < n && data[line_end] != '\n') { line_end += 1 }
+        let line = trim_ascii_ws(data[pos..line_end])
+        pos = if (line_end < n) { line_end + 1 } else { n }
+        if (line.len() == 0) { continue }
+
+        let sp: u64 = line.len()
+        for i in 0u64..line.len() {
+            if (line[i] == ' ') {
+                sp = i
+                break
+            }
+        }
+        if (sp == 0 || sp >= line.len()) { fail TokenizerError.InvalidInput }
+        let b64 = line[0..sp]
+        let rank_slice = line[sp + 1..line.len()]
+        for i in 0u64..rank_slice.len() {
+            if (rank_slice[i] == ' ') { fail TokenizerError.InvalidInput }
+        }
+
+        let token = std.enc.base64_decode_vec(b64, .Standard) catch {
+            std.Malformed { .. } => fail TokenizerError.InvalidInput
+        }
+        let rank = parse_rank_ascii(rank_slice)?
+        let rev_token = token.clone()
+        mergeable.insert(move token, rank)
+        reverse.insert(rank, move rev_token)
+    }
+}
+
+priv fn add_special(
+    mut specials: Map<str, u32>,
+    mut reverse: Map<u32, Vec<u8>>,
+    name: str,
+    id: u32,
+) {
+    let bytes = std.bytes.of_str(name)
+    specials.insert(name.clone(), id)
+    reverse.insert(id, move bytes)
+}
+
+priv fn load_specials(
+    mut specials: Map<str, u32>,
+    mut reverse: Map<u32, Vec<u8>>,
+    name: str,
+) fails { TokenizerError } {
+    match name {
+        "gpt2" | "r50k_base" | "p50k_base" => {
+            add_special(mut specials, mut reverse, "<|endoftext|>", 50256u32)
+        }
+        "p50k_edit" => {
+            add_special(mut specials, mut reverse, "<|endoftext|>", 50256u32)
+            add_special(mut specials, mut reverse, "<|fim_prefix|>", 50281u32)
+            add_special(mut specials, mut reverse, "<|fim_middle|>", 50282u32)
+            add_special(mut specials, mut reverse, "<|fim_suffix|>", 50283u32)
+        }
+        "cl100k_base" => {
+            add_special(mut specials, mut reverse, "<|endoftext|>", 100257u32)
+            add_special(mut specials, mut reverse, "<|fim_prefix|>", 100258u32)
+            add_special(mut specials, mut reverse, "<|fim_middle|>", 100259u32)
+            add_special(mut specials, mut reverse, "<|fim_suffix|>", 100260u32)
+            add_special(mut specials, mut reverse, "<|endofprompt|>", 100276u32)
+        }
+        "o200k_base" => {
+            add_special(mut specials, mut reverse, "<|endoftext|>", 199999u32)
+            add_special(mut specials, mut reverse, "<|endofprompt|>", 200018u32)
+        }
+        "o200k_harmony" => {
+            add_special(mut specials, mut reverse, "<|startoftext|>", 199998u32)
+            add_special(mut specials, mut reverse, "<|endoftext|>", 199999u32)
+            add_special(mut specials, mut reverse, "<|reserved_200000|>", 200000u32)
+            add_special(mut specials, mut reverse, "<|reserved_200001|>", 200001u32)
+            add_special(mut specials, mut reverse, "<|return|>", 200002u32)
+            add_special(mut specials, mut reverse, "<|constrain|>", 200003u32)
+            add_special(mut specials, mut reverse, "<|reserved_200004|>", 200004u32)
+            add_special(mut specials, mut reverse, "<|channel|>", 200005u32)
+            add_special(mut specials, mut reverse, "<|start|>", 200006u32)
+            add_special(mut specials, mut reverse, "<|end|>", 200007u32)
+            add_special(mut specials, mut reverse, "<|message|>", 200008u32)
+            add_special(mut specials, mut reverse, "<|reserved_200009|>", 200009u32)
+            add_special(mut specials, mut reverse, "<|reserved_200010|>", 200010u32)
+            add_special(mut specials, mut reverse, "<|reserved_200011|>", 200011u32)
+            add_special(mut specials, mut reverse, "<|call|>", 200012u32)
+            for id in 200013u32..201088u32 {
+                let tok = "<|reserved_$id|>"
+                add_special(mut specials, mut reverse, tok, id)
+            }
+        }
+        _ => fail TokenizerError.UnknownEncoding
+    }
+}
+
+pub fn Tokenizer.open(name: str) -> Tokenizer needs { Assets } fails { TokenizerError } {
+    let .Some(spec) = spec_for_encoding(name) else { fail TokenizerError.UnknownEncoding }
+    let raw = load_asset_bytes(spec.asset_id)?
+    let mergeable: Map<Vec<u8>, u32> = Map.new()
+    let rev_mergeable: Map<u32, Vec<u8>> = Map.new()
+    load_ranks(mut mergeable, mut rev_mergeable, raw)?
+    let specials: Map<str, u32> = Map.new()
+    let rev_specials: Map<u32, Vec<u8>> = Map.new()
+    load_specials(mut specials, mut rev_specials, name)?
+    Tokenizer {
+        family: spec.family
+        mergeable_ranks: move mergeable
+        reverse_mergeable: move rev_mergeable
+        special_tokens: move specials
+        reverse_special: move rev_specials
+    }
+}
+
+priv fn rank_for_bytes(tok: Tokenizer, bytes: [u8]) -> Option<u32> {
+    if tok.mergeable_ranks.index_of_slice_opt(bytes) is .Some(idx) {
+        .Some(tok.mergeable_ranks.values_view()[idx])
+    } else {
+        .None
+    }
+}
+
+priv fn special_id_for_bytes(tok: Tokenizer, bytes: [u8]) -> Option<u32> {
+    tok.special_tokens.lookup_bytes(bytes)
+}
+
+priv fn token_id_for_bytes(tok: Tokenizer, bytes: [u8]) -> u32 fails { TokenizerError } {
+    if special_id_for_bytes(tok, bytes) is .Some(id) { return id }
+    if rank_for_bytes(tok, bytes) is .Some(id) { return id }
+    fail TokenizerError.TokenNotFound
+}
+
+priv fn bytes_for_id(tok: Tokenizer, id: u32) -> Option<view Vec<u8>> {
+    if tok.reverse_special.get_view(id) is .Some(v) { return .Some(v) }
+    tok.reverse_mergeable.get_view(id)
+}
+
+@derive(Copy)
+priv struct DecodedCp {
+    cp: u32
+    len: u64
+}
+
+priv fn decode_cp(text: [u8], idx: u64) -> DecodedCp fails { TokenizerError } {
+    if (idx >= text.len()) { fail TokenizerError.InvalidUtf8 }
+    let b0 = text[idx].to_u32()
+    if (b0 < 0x80u32) {
+        return DecodedCp { cp: b0, len: 1 }
+    }
+    if ((b0 & 0xE0u32) == 0xC0u32) {
+        if (idx + 2 > text.len()) { fail TokenizerError.InvalidUtf8 }
+        let b1 = text[idx + 1].to_u32()
+        let cp = ((b0 & 0x1Fu32) << 6) | (b1 & 0x3Fu32)
+        return DecodedCp { cp, len: 2 }
+    }
+    if ((b0 & 0xF0u32) == 0xE0u32) {
+        if (idx + 3 > text.len()) { fail TokenizerError.InvalidUtf8 }
+        let b1 = text[idx + 1].to_u32()
+        let b2 = text[idx + 2].to_u32()
+        let cp = ((b0 & 0x0Fu32) << 12) | ((b1 & 0x3Fu32) << 6) | (b2 & 0x3Fu32)
+        return DecodedCp { cp, len: 3 }
+    }
+    if ((b0 & 0xF8u32) == 0xF0u32) {
+        if (idx + 4 > text.len()) { fail TokenizerError.InvalidUtf8 }
+        let b1 = text[idx + 1].to_u32()
+        let b2 = text[idx + 2].to_u32()
+        let b3 = text[idx + 3].to_u32()
+        let cp = ((b0 & 0x07u32) << 18) | ((b1 & 0x3Fu32) << 12) | ((b2 & 0x3Fu32) << 6) | (b3 & 0x3Fu32)
+        return DecodedCp { cp, len: 4 }
+    }
+    fail TokenizerError.InvalidUtf8
+}
+
+priv fn validate_utf8(text: [u8]) fails { TokenizerError } {
+    std.bytes.validate_utf8(text) catch {
+        std.Malformed { .. } => fail TokenizerError.InvalidUtf8
+    }
+}
+
+@derive(Copy)
+priv struct BpeNode {
+    start: u64
+    end: u64
+    prev: u64
+    next: u64
+    alive: bool
+}
+
+@derive(Copy)
+priv struct MergeCand {
+    rank: u32
+    left: u64
+    right: u64
+    left_end: u64
+    right_end: u64
+}
+
+priv fn cand_less(a: MergeCand, b: MergeCand) -> bool {
+    a.rank < b.rank || (a.rank == b.rank && a.left < b.left)
+}
+
+priv fn heap_push(mut heap: Vec<MergeCand>, cand: MergeCand) {
+    heap.push(cand)
+    let idx = heap.len() - 1
+    while (idx > 0) {
+        let parent = (idx - 1) / 2
+        if (!cand_less(heap[idx], heap[parent])) { break }
+        let tmp = heap[parent]
+        heap[parent] = heap[idx]
+        heap[idx] = tmp
+        idx = parent
+    }
+}
+
+priv fn heap_pop(mut heap: Vec<MergeCand>) -> Option<MergeCand> {
+    if (heap.is_empty()) { return .None }
+    let top = heap[0]
+    let last = heap.pop() catch { NotFound => top }
+    if (!heap.is_empty()) {
+        heap[0] = last
+        let idx: u64 = 0
+        let len = heap.len()
+        loop {
+            let l = idx * 2 + 1
+            if (l >= len) { break }
+            let r = l + 1
+            let best = if (r < len && cand_less(heap[r], heap[l])) { r } else { l }
+            if (!cand_less(heap[best], heap[idx])) { break }
+            let tmp = heap[idx]
+            heap[idx] = heap[best]
+            heap[best] = tmp
+            idx = best
+        }
+    }
+    .Some(top)
+}
+
+priv fn append_piece(
+    tok: Tokenizer,
+    mut out: Vec<TokenSpan>,
+    text: [u8],
+    base_offset: u64,
+    start: u64,
+    end: u64,
+) fails { TokenizerError } {
+    let piece = text[start..end]
+    if (piece.len() == 0) { return }
+    let piece_base = base_offset + start
+
+    if rank_for_bytes(tok, piece) is .Some(direct_id) {
+        out.push(TokenSpan { token_id: direct_id, start: piece_base, end: piece_base + piece.len() })
+        return
+    }
+    if (piece.len() == 1) {
+        let token_id = token_id_for_bytes(tok, piece)?
+        out.push(TokenSpan { token_id, start: piece_base, end: piece_base + 1 })
+        return
+    }
+
+    let n = piece.len()
+    let nodes: Vec<BpeNode> = Vec.with_capacity(n)
+    for i in 0u64..n {
+        let prev = if (i == 0) { NONE_IDX } else { i - 1 }
+        let next = if (i + 1 < n) { i + 1 } else { NONE_IDX }
+        nodes.push(BpeNode { start: i, end: i + 1, prev, next, alive: true })
+    }
+
+    let heap: Vec<MergeCand> = Vec.with_capacity(n)
+    if (n >= 2) {
+        for i in 0u64..(n - 1) {
+            if rank_for_bytes(tok, piece[nodes[i].start..nodes[i + 1].end]) is .Some(rank) {
+                heap_push(mut heap, MergeCand {
+                    rank
+                    left: i
+                    right: i + 1
+                    left_end: nodes[i].end
+                    right_end: nodes[i + 1].end
+                })
+            }
+        }
+    }
+
+    while (true) {
+        let .Some(cand) = heap_pop(mut heap) else { break }
+        if (!nodes[cand.left].alive || !nodes[cand.right].alive) { continue }
+        if (nodes[cand.left].next != cand.right) { continue }
+        if (nodes[cand.left].end != cand.left_end || nodes[cand.right].end != cand.right_end) { continue }
+
+        let after = nodes[cand.right].next
+        nodes[cand.left].end = nodes[cand.right].end
+        nodes[cand.left].next = after
+        nodes[cand.right].alive = false
+        if (after != NONE_IDX) {
+            nodes[after].prev = cand.left
+        }
+
+        let prev_idx = nodes[cand.left].prev
+        if (prev_idx != NONE_IDX) {
+            if rank_for_bytes(tok, piece[nodes[prev_idx].start..nodes[cand.left].end]) is .Some(rank) {
+                heap_push(mut heap, MergeCand {
+                    rank
+                    left: prev_idx
+                    right: cand.left
+                    left_end: nodes[prev_idx].end
+                    right_end: nodes[cand.left].end
+                })
+            }
+        }
+        if (after != NONE_IDX) {
+            if rank_for_bytes(tok, piece[nodes[cand.left].start..nodes[after].end]) is .Some(rank) {
+                heap_push(mut heap, MergeCand {
+                    rank
+                    left: cand.left
+                    right: after
+                    left_end: nodes[cand.left].end
+                    right_end: nodes[after].end
+                })
+            }
+        }
+    }
+
+    let cur: u64 = 0
+    while (cur != NONE_IDX) {
+        let node = nodes[cur]
+        let token_id = token_id_for_bytes(tok, piece[node.start..node.end])?
+        out.push(TokenSpan {
+            token_id
+            start: piece_base + node.start
+            end: piece_base + node.end
+        })
+        cur = node.next
+    }
+}
+
+@derive(Copy)
+priv struct WsScan {
+    end: u64
+    prev_end: u64
+    last_nl_end: Option<u64>
+}
+
+priv fn scan_whitespace(text: [u8], start: u64) -> WsScan fails { TokenizerError } {
+    let idx = start
+    let prev_end = start
+    let last_nl_end: Option<u64> = .None
+    while (idx < text.len()) {
+        let d = decode_cp(text, idx)?
+        if (!is_whitespace(d.cp)) { break }
+        prev_end = idx
+        idx += d.len
+        if (d.cp == 0x0Du32 || d.cp == 0x0Au32) {
+            last_nl_end = .Some(idx)
+        }
+    }
+    WsScan { end: idx, prev_end, last_nl_end }
+}
+
+@derive(Copy, Eq)
+priv enum WsNlMode {
+    None
+    AfterEof
+    BeforeEof
+}
+
+priv fn finish_ws_chunk(text: [u8], start: u64, nl_mode: WsNlMode) -> u64 fails { TokenizerError } {
+    let ws = scan_whitespace(text, start)?
+    if (nl_mode == .BeforeEof) {
+        if ws.last_nl_end is .Some(nl_end) { return nl_end }
+    }
+    if (ws.end == text.len()) { return ws.end }
+    if (nl_mode == .AfterEof) {
+        if ws.last_nl_end is .Some(nl_end) { return nl_end }
+    }
+    if (ws.prev_end > start) { return ws.prev_end }
+    ws.end
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if (b >= 'A' && b <= 'Z') { b + 32 } else { b }
+}
+
+priv fn match_suffix(text: [u8], start: u64, sfx: [u8], ignore_case: bool) -> bool {
+    if (start + sfx.len() > text.len()) { return false }
+    for i in 0u64..sfx.len() {
+        let a = text[start + i]
+        let b = sfx[i]
+        let eq = if (ignore_case) { ascii_lower_byte(a) == ascii_lower_byte(b) } else { a == b }
+        if (!eq) { return false }
+    }
+    true
+}
+
+priv fn consume_contraction_exact(text: [u8], start: u64) -> Option<u64> {
+    if (start >= text.len() || text[start] != '\'') { return .None }
+    let r = start + 1
+    if (match_suffix(text, r, ['s'], false)) { return .Some(r + 1) }
+    if (match_suffix(text, r, ['t'], false)) { return .Some(r + 1) }
+    if (match_suffix(text, r, ['m'], false)) { return .Some(r + 1) }
+    if (match_suffix(text, r, ['d'], false)) { return .Some(r + 1) }
+    if (match_suffix(text, r, ['l', 'l'], false)) { return .Some(r + 2) }
+    if (match_suffix(text, r, ['v', 'e'], false)) { return .Some(r + 2) }
+    if (match_suffix(text, r, ['r', 'e'], false)) { return .Some(r + 2) }
+    .None
+}
+
+priv fn consume_contraction_suffix(text: [u8], start: u64) -> Option<u64> {
+    if (start >= text.len() || text[start] != '\'') { return .None }
+    let r = start + 1
+    if (match_suffix(text, r, ['s'], true)) { return .Some(r + 1) }
+    if (match_suffix(text, r, ['t'], true)) { return .Some(r + 1) }
+    if (match_suffix(text, r, ['r', 'e'], true)) { return .Some(r + 2) }
+    if (match_suffix(text, r, ['v', 'e'], true)) { return .Some(r + 2) }
+    if (match_suffix(text, r, ['m'], true)) { return .Some(r + 1) }
+    if (match_suffix(text, r, ['l', 'l'], true)) { return .Some(r + 2) }
+    if (match_suffix(text, r, ['d'], true)) { return .Some(r + 1) }
+    .None
+}
+
+priv fn consume_letter_run(text: [u8], start: u64) -> u64 fails { TokenizerError } {
+    let idx = start
+    while (idx < text.len()) {
+        let d = decode_cp(text, idx)?
+        if (!is_letter(d.cp)) { break }
+        idx += d.len
+    }
+    idx
+}
+
+priv fn consume_number_run(text: [u8], start: u64) -> u64 fails { TokenizerError } {
+    let idx = start
+    while (idx < text.len()) {
+        let d = decode_cp(text, idx)?
+        if (!is_number(d.cp)) { break }
+        idx += d.len
+    }
+    idx
+}
+
+priv fn consume_digits_limited(text: [u8], start: u64, limit: u64) -> u64 fails { TokenizerError } {
+    let idx = start
+    let count: u64 = 0
+    while (idx < text.len() && count < limit) {
+        let d = decode_cp(text, idx)?
+        if (!is_number(d.cp)) { break }
+        idx += d.len
+        count += 1
+    }
+    idx
+}
+
+priv fn consume_other_run(text: [u8], start: u64) -> u64 fails { TokenizerError } {
+    let idx = start
+    while (idx < text.len()) {
+        let d = decode_cp(text, idx)?
+        if (is_whitespace(d.cp) || is_letter(d.cp) || is_number(d.cp)) { break }
+        idx += d.len
+    }
+    idx
+}
+
+priv fn consume_trailing_newlines(text: [u8], start: u64) -> u64 fails { TokenizerError } {
+    let idx = start
+    while (idx < text.len()) {
+        let d = decode_cp(text, idx)?
+        if (d.cp != 0x0Au32 && d.cp != 0x0Du32) { break }
+        idx += d.len
+    }
+    idx
+}
+
+priv fn consume_trailing_newlines_or_slash(text: [u8], start: u64) -> u64 fails { TokenizerError } {
+    let idx = start
+    while (idx < text.len()) {
+        let d = decode_cp(text, idx)?
+        if (d.cp != 0x0Au32 && d.cp != 0x0Du32 && d.cp != 0x2Fu32) { break }
+        idx += d.len
+    }
+    idx
+}
+
+priv fn is_o200k_prefix(cp: u32) -> bool {
+    cp != 0x0Du32 && cp != 0x0Au32 && !is_letter(cp) && !is_number(cp)
+}
+
+priv fn is_o200k_upper(cp: u32) -> bool {
+    is_upper(cp) || is_title(cp) || is_modifier_letter(cp) || is_other_letter(cp) || is_mark(cp)
+}
+
+priv fn is_o200k_lower(cp: u32) -> bool {
+    is_lower(cp) || is_modifier_letter(cp) || is_other_letter(cp) || is_mark(cp)
+}
+
+priv fn consume_o200k_upper_run(text: [u8], start: u64) -> u64 fails { TokenizerError } {
+    let idx = start
+    while (idx < text.len()) {
+        let d = decode_cp(text, idx)?
+        if (!is_o200k_upper(d.cp)) { break }
+        idx += d.len
+    }
+    idx
+}
+
+priv fn consume_o200k_lower_run(text: [u8], start: u64) -> u64 fails { TokenizerError } {
+    let idx = start
+    while (idx < text.len()) {
+        let d = decode_cp(text, idx)?
+        if (!is_o200k_lower(d.cp)) { break }
+        idx += d.len
+    }
+    idx
+}
+
+priv fn try_o200k_word_alt1(text: [u8], start: u64, use_prefix: bool) -> Option<u64> fails { TokenizerError } {
+    let pos = start
+    if (use_prefix) {
+        let d = decode_cp(text, pos)?
+        if (!is_o200k_prefix(d.cp)) { return .None }
+        pos += d.len
+    }
+    let u_end = pos
+    let last_lower_end: Option<u64> = .None
+    while (u_end < text.len()) {
+        let d = decode_cp(text, u_end)?
+        if (!is_o200k_upper(d.cp)) { break }
+        u_end += d.len
+        if (is_o200k_lower(d.cp)) {
+            last_lower_end = .Some(u_end)
+        }
+    }
+    let l_end = consume_o200k_lower_run(text, u_end)?
+    let body_end = if (l_end > u_end) {
+        l_end
+    } else if last_lower_end is .Some(le) {
+        le
+    } else {
+        return .None
+    }
+    .Some(consume_contraction_suffix(text, body_end) ?? body_end)
+}
+
+priv fn try_o200k_word_alt2(text: [u8], start: u64, use_prefix: bool) -> Option<u64> fails { TokenizerError } {
+    let pos = start
+    if (use_prefix) {
+        let d = decode_cp(text, pos)?
+        if (!is_o200k_prefix(d.cp)) { return .None }
+        pos += d.len
+    }
+    let u_end = consume_o200k_upper_run(text, pos)?
+    if (u_end == pos) { return .None }
+    let l_end = consume_o200k_lower_run(text, u_end)?
+    .Some(consume_contraction_suffix(text, l_end) ?? l_end)
+}
+
+priv fn gpt2_chunk(text: [u8], start: u64) -> u64 fails { TokenizerError } {
+    if consume_contraction_exact(text, start) is .Some(end) { return end }
+    let d = decode_cp(text, start)?
+    if (is_letter(d.cp)) { return consume_letter_run(text, start)? }
+    if (is_number(d.cp)) { return consume_number_run(text, start)? }
+    if (d.cp == 0x20u32 && start + d.len < text.len()) {
+        let next = decode_cp(text, start + d.len)?
+        if (is_letter(next.cp)) { return consume_letter_run(text, start + d.len)? }
+        if (is_number(next.cp)) { return consume_number_run(text, start + d.len)? }
+        if (!is_whitespace(next.cp)) { return consume_other_run(text, start + d.len)? }
+    }
+    if (!is_whitespace(d.cp)) { return consume_other_run(text, start)? }
+    finish_ws_chunk(text, start, .None)?
+}
+
+priv fn cl100k_chunk(text: [u8], start: u64) -> u64 fails { TokenizerError } {
+    if consume_contraction_suffix(text, start) is .Some(end) { return end }
+    let d = decode_cp(text, start)?
+    if (is_letter(d.cp)) { return consume_letter_run(text, start)? }
+    if (d.cp != 0x0Du32 && d.cp != 0x0Au32 && !is_number(d.cp) && start + d.len < text.len()) {
+        let next = decode_cp(text, start + d.len)?
+        if (is_letter(next.cp)) { return consume_letter_run(text, start + d.len)? }
+    }
+    if (is_number(d.cp)) { return consume_digits_limited(text, start, 3)? }
+    if (d.cp == 0x20u32 && start + d.len < text.len()) {
+        let next = decode_cp(text, start + d.len)?
+        if (!is_whitespace(next.cp) && !is_letter(next.cp) && !is_number(next.cp)) {
+            let chunk_end = consume_other_run(text, start + d.len)?
+            return consume_trailing_newlines(text, chunk_end)?
+        }
+    }
+    if (!is_whitespace(d.cp)) {
+        let chunk_end = consume_other_run(text, start)?
+        return consume_trailing_newlines(text, chunk_end)?
+    }
+    finish_ws_chunk(text, start, .AfterEof)?
+}
+
+priv fn o200k_chunk(text: [u8], start: u64) -> u64 fails { TokenizerError } {
+    if try_o200k_word_alt1(text, start, true)? is .Some(end) { return end }
+    if try_o200k_word_alt1(text, start, false)? is .Some(end) { return end }
+    if try_o200k_word_alt2(text, start, true)? is .Some(end) { return end }
+    if try_o200k_word_alt2(text, start, false)? is .Some(end) { return end }
+    let d = decode_cp(text, start)?
+    if (is_number(d.cp)) { return consume_digits_limited(text, start, 3)? }
+    if (d.cp == 0x20u32 && start + d.len < text.len()) {
+        let next = decode_cp(text, start + d.len)?
+        if (!is_whitespace(next.cp) && !is_letter(next.cp) && !is_number(next.cp)) {
+            let chunk_end = consume_other_run(text, start + d.len)?
+            return consume_trailing_newlines_or_slash(text, chunk_end)?
+        }
+    }
+    if (!is_whitespace(d.cp)) {
+        let chunk_end = consume_other_run(text, start)?
+        return consume_trailing_newlines_or_slash(text, chunk_end)?
+    }
+    finish_ws_chunk(text, start, .BeforeEof)?
+}
+
+pub fn Tokenizer.encode_ordinary(tok: Tokenizer, text: [u8]) -> Vec<TokenSpan> fails { TokenizerError } {
+    validate_utf8(text)?
+    let out: Vec<TokenSpan> = []
+    let idx: u64 = 0
+    while (idx < text.len()) {
+        let next = match tok.family {
+            .Gpt2Like => gpt2_chunk(text, idx)?
+            .Cl100kLike => cl100k_chunk(text, idx)?
+            .O200kLike => o200k_chunk(text, idx)?
+        }
+        assert next > idx
+        append_piece(tok, mut out, text, 0u64, idx, next)?
+        idx = next
+    }
+    out
+}
+
+pub fn Tokenizer.encode_piece(tok: Tokenizer, piece: [u8]) -> Vec<TokenSpan> fails { TokenizerError } {
+    validate_utf8(piece)?
+    let out: Vec<TokenSpan> = []
+    append_piece(tok, mut out, piece, 0u64, 0u64, piece.len())?
+    out
+}
+
+pub fn Tokenizer.encode_single_token(tok: Tokenizer, bytes: [u8]) -> u32 fails { TokenizerError } {
+    token_id_for_bytes(tok, bytes)?
+}
+
+pub fn Tokenizer.decode_bytes(tok: Tokenizer, ids: [u32]) -> Vec<u8> fails { TokenizerError } {
+    let total: u64 = 0
+    for i in 0u64..ids.len() {
+        let .Some(bytes) = bytes_for_id(tok, ids[i]) else { fail TokenizerError.TokenNotFound }
+        total += bytes.len()
+    }
+    let out: Vec<u8> = Vec.with_capacity(total)
+    for i in 0u64..ids.len() {
+        let .Some(bytes) = bytes_for_id(tok, ids[i]) else { fail TokenizerError.TokenNotFound }
+        for j in 0u64..bytes.len() {
+            out.push(bytes[j])
+        }
+    }
+    out
+}
+
+pub fn Tokenizer.special_token_id(tok: Tokenizer, name: [u8]) -> Option<u32> {
+    special_id_for_bytes(tok, name)
+}

@@ -1,4 +1,8 @@
-use std::{env, path::PathBuf, process::Command};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn check_zig_version(zig: &str) {
     let output = Command::new(zig)
@@ -26,18 +30,12 @@ fn check_zig_version(zig: &str) {
     }
 }
 
-fn main() {
+fn build_zig(repo_root: &Path, out_dir: &Path) {
     println!("cargo:rerun-if-env-changed=ZIG");
     println!("cargo:rerun-if-env-changed=SIGIL_STRICT_ZIG_VERSION");
 
     let zig = env::var("ZIG").unwrap_or_else(|_| "zig".to_string());
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir
-        .parent()
-        .and_then(|path| path.parent())
-        .expect("workspace root");
     let zig_dir = repo_root.join("zig/tiktoken");
-    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let out_lib = out_dir.join("libzig_tiktoken.a");
 
     for source in [
@@ -73,4 +71,68 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=zig_tiktoken");
     println!("cargo:lib_dir={}", out_dir.display());
+}
+
+fn build_blood(repo_root: &Path, out_dir: &Path) {
+    println!("cargo:rerun-if-env-changed=BLOOD");
+
+    let blood = env::var("BLOOD").unwrap_or_else(|_| "blood".to_string());
+    let blood_dir = repo_root.join("blood/tiktoken");
+    let assets_dir = repo_root.join("zig/tiktoken/src/assets");
+    let out_lib = out_dir.join("libblood_tiktoken.a");
+
+    for source in [
+        "package.blood",
+        "assets_embed.c",
+        "unicode_props.blood",
+        "tokenizer.blood",
+        "ffi.blood",
+    ] {
+        println!("cargo:rerun-if-changed={}", blood_dir.join(source).display());
+    }
+    for asset in [
+        "r50k_base.tiktoken",
+        "p50k_base.tiktoken",
+        "cl100k_base.tiktoken",
+        "o200k_base.tiktoken",
+    ] {
+        println!("cargo:rerun-if-changed={}", assets_dir.join(asset).display());
+    }
+
+    let status = Command::new(&blood)
+        .current_dir(&blood_dir)
+        .arg("build")
+        .arg(".")
+        .arg("--release")
+        .arg("--emit")
+        .arg("staticlib")
+        .arg("--rt-prefix")
+        .arg("blood_tiktoken_rt")
+        .arg("-o")
+        .arg(&out_lib)
+        .status()
+        .unwrap_or_else(|err| panic!("failed to invoke {blood} (set BLOOD=/path/to/blood): {err}"));
+
+    if !status.success() {
+        panic!("{blood} build --emit staticlib failed with status {status}");
+    }
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=blood_tiktoken");
+    println!("cargo:lib_dir={}", out_dir.display());
+}
+
+fn main() {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|path| path.parent())
+        .expect("workspace root");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+
+    if env::var_os("CARGO_FEATURE_BLOOD_BACKEND").is_some() {
+        build_blood(repo_root, &out_dir);
+    } else {
+        build_zig(repo_root, &out_dir);
+    }
 }

@@ -1,0 +1,218 @@
+/// Safe C ABI exports for the Blood tiktoken tokenizer.
+///
+/// Uses `std.hot` opaque `u64` handles for tokenizers and encoded result buffers
+/// so zero `std.Unsafe`, zero raw `malloc`/`free`, and zero slice returns are
+/// needed. Every `(NULL, 0)` slice maps safely to an empty slice on entry.
+namespace tiktoken
+
+priv fn copy_name_to_str(bytes: [u8]) -> Option<str> {
+    let s = std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(s)
+}
+
+@export("blood_tiktoken_open")
+pub fn ffi_open(name: [u8], mut out_handle: u64) -> i32 needs { Assets } {
+    out_handle = 0u64
+    let .Some(enc_name) = copy_name_to_str(name) else { return ERR_UNKNOWN_ENCODING }
+    let tok = Tokenizer.open(enc_name) catch {
+        e => return e.code()
+    }
+    match std.hot.try_box_new_shared(move tok) {
+        .Ok(h) => {
+            out_handle = h
+            ERR_OK
+        }
+        .Err(_tok) => ERR_ALLOC_FAILED
+    }
+}
+
+@export("blood_tiktoken_close")
+pub fn ffi_close(handle: u64) {
+    if (handle != 0u64) {
+        let _ = std.hot.try_box_drop<Tokenizer>(handle)
+    }
+}
+
+@export("blood_tiktoken_encode_ordinary")
+pub fn ffi_encode_ordinary(
+    handle: u64,
+    text: [u8],
+    mut out_buf: u64,
+    mut out_len: u64,
+) -> i32 {
+    out_buf = 0u64
+    out_len = 0u64
+    if (handle == 0u64) { return ERR_INVALID_INPUT }
+    let .Some(res) = std.hot.try_with_box<Tokenizer, Result<Vec<TokenSpan>, TokenizerError>>(
+        handle,
+        { tok => try { tok.encode_ordinary(text)? } },
+    ) else { return ERR_INVALID_INPUT }
+    match move res {
+        .Ok(spans) => {
+            let n = spans.len()
+            if (n == 0u64) {
+                return ERR_OK
+            }
+            match std.hot.try_box_new_shared(move spans) {
+                .Ok(b) => {
+                    out_buf = b
+                    out_len = n
+                    ERR_OK
+                }
+                .Err(_spans) => ERR_ALLOC_FAILED
+            }
+        }
+        .Err(e) => e.code()
+    }
+}
+
+@export("blood_tiktoken_encode_piece")
+pub fn ffi_encode_piece(
+    handle: u64,
+    text: [u8],
+    mut out_buf: u64,
+    mut out_len: u64,
+) -> i32 {
+    out_buf = 0u64
+    out_len = 0u64
+    if (handle == 0u64) { return ERR_INVALID_INPUT }
+    let .Some(res) = std.hot.try_with_box<Tokenizer, Result<Vec<TokenSpan>, TokenizerError>>(
+        handle,
+        { tok => try { tok.encode_piece(text)? } },
+    ) else { return ERR_INVALID_INPUT }
+    match move res {
+        .Ok(spans) => {
+            let n = spans.len()
+            if (n == 0u64) {
+                return ERR_OK
+            }
+            match std.hot.try_box_new_shared(move spans) {
+                .Ok(b) => {
+                    out_buf = b
+                    out_len = n
+                    ERR_OK
+                }
+                .Err(_spans) => ERR_ALLOC_FAILED
+            }
+        }
+        .Err(e) => e.code()
+    }
+}
+
+@export("blood_tiktoken_read_tokens")
+pub fn ffi_read_tokens(buf: u64, mut dst: [TokenSpan]) -> i32 {
+    if (buf == 0u64) {
+        return if (dst.len() == 0u64) { ERR_OK } else { ERR_INVALID_INPUT }
+    }
+    let .Some(rc) = std.hot.try_with_box<Vec<TokenSpan>, i32>(
+        buf,
+        { spans =>
+            if (dst.len() != spans.len()) { return ERR_INVALID_INPUT }
+            for i in 0u64..spans.len() {
+                dst[i] = spans[i]
+            }
+            ERR_OK
+        },
+    ) else { return ERR_INVALID_INPUT }
+    rc
+}
+
+@export("blood_tiktoken_free_tokens")
+pub fn ffi_free_tokens(buf: u64) {
+    if (buf != 0u64) {
+        let _ = std.hot.try_box_drop<Vec<TokenSpan>>(buf)
+    }
+}
+
+@export("blood_tiktoken_encode_single_token")
+pub fn ffi_encode_single_token(handle: u64, text: [u8], mut out_id: u32) -> i32 {
+    out_id = 0u32
+    if (handle == 0u64) { return ERR_INVALID_INPUT }
+    let .Some(res) = std.hot.try_with_box<Tokenizer, Result<u32, TokenizerError>>(
+        handle,
+        { tok => try { tok.encode_single_token(text)? } },
+    ) else { return ERR_INVALID_INPUT }
+    match res {
+        .Ok(id) => {
+            out_id = id
+            ERR_OK
+        }
+        .Err(e) => e.code()
+    }
+}
+
+@export("blood_tiktoken_decode_bytes")
+pub fn ffi_decode_bytes(
+    handle: u64,
+    ids: [u32],
+    mut out_buf: u64,
+    mut out_len: u64,
+) -> i32 {
+    out_buf = 0u64
+    out_len = 0u64
+    if (handle == 0u64) { return ERR_INVALID_INPUT }
+    let .Some(res) = std.hot.try_with_box<Tokenizer, Result<Vec<u8>, TokenizerError>>(
+        handle,
+        { tok => try { tok.decode_bytes(ids)? } },
+    ) else { return ERR_INVALID_INPUT }
+    match move res {
+        .Ok(bytes) => {
+            let n = bytes.len()
+            if (n == 0u64) {
+                return ERR_OK
+            }
+            match std.hot.try_box_new_shared(move bytes) {
+                .Ok(b) => {
+                    out_buf = b
+                    out_len = n
+                    ERR_OK
+                }
+                .Err(_bytes) => ERR_ALLOC_FAILED
+            }
+        }
+        .Err(e) => e.code()
+    }
+}
+
+@export("blood_tiktoken_read_bytes")
+pub fn ffi_read_bytes(buf: u64, mut dst: [u8]) -> i32 {
+    if (buf == 0u64) {
+        return if (dst.len() == 0u64) { ERR_OK } else { ERR_INVALID_INPUT }
+    }
+    let .Some(rc) = std.hot.try_with_box<Vec<u8>, i32>(
+        buf,
+        { bytes =>
+            if (dst.len() != bytes.len()) { return ERR_INVALID_INPUT }
+            for i in 0u64..bytes.len() {
+                dst[i] = bytes[i]
+            }
+            ERR_OK
+        },
+    ) else { return ERR_INVALID_INPUT }
+    rc
+}
+
+@export("blood_tiktoken_free_bytes")
+pub fn ffi_free_bytes(buf: u64) {
+    if (buf != 0u64) {
+        let _ = std.hot.try_box_drop<Vec<u8>>(buf)
+    }
+}
+
+@export("blood_tiktoken_special_token_id")
+pub fn ffi_special_token_id(handle: u64, name: [u8], mut out_id: u32) -> i32 {
+    out_id = 0u32
+    if (handle == 0u64) { return ERR_INVALID_INPUT }
+    let .Some(opt) = std.hot.try_with_box<Tokenizer, Option<u32>>(
+        handle,
+        { tok => tok.special_token_id(name) },
+    ) else { return ERR_INVALID_INPUT }
+    if opt is .Some(id) {
+        out_id = id
+        ERR_OK
+    } else {
+        ERR_TOKEN_NOT_FOUND
+    }
+}

@@ -1,0 +1,156 @@
+/// Pure-Blood tests for `tiktoken`, mirroring `zig/tiktoken/src/lib.zig` and
+/// `crates/sigil-tokenizer/src/tests.rs`.
+namespace tiktoken
+
+test "open rejects unknown encoding" {
+    provide { Assets } {
+        let err = try { Tokenizer.open("unknown_encoding_name")? }
+        match err {
+            .Err(e) => assert e == TokenizerError.UnknownEncoding
+            .Ok(_) => assert false
+        }
+    }
+}
+
+test "encode_ordinary and decode_bytes roundtrip across all families" {
+    provide { Assets } {
+        let encs = ["gpt2", "r50k_base", "p50k_base", "p50k_edit", "cl100k_base", "o200k_base", "o200k_harmony"]
+        let sample = std.bytes.of_str("round trip through blood 12345!\n")
+        for i in 0u64..encs.len() {
+            let tok = Tokenizer.open(encs[i])?
+            let spans = tok.encode_ordinary(sample)?
+            assert spans.len() > 0u64
+            assert spans[0].start == 0u64
+            assert spans[spans.len() - 1].end == sample.len()
+            let ids: Vec<u32> = Vec.with_capacity(spans.len())
+            for j in 0u64..spans.len() {
+                ids.push(spans[j].token_id)
+            }
+            let decoded = tok.decode_bytes(ids)?
+            assert decoded.len() == sample.len()
+            for j in 0u64..sample.len() {
+                assert decoded[j] == sample[j]
+            }
+        }
+    }
+}
+
+test "encode_piece matches encode_ordinary shape" {
+    provide { Assets } {
+        let tok = Tokenizer.open("cl100k_base")?
+        let hello = std.bytes.of_str("hello")
+        let piece = tok.encode_piece(hello)?
+        let ordinary = tok.encode_ordinary(hello)?
+        assert !piece.is_empty()
+        assert piece.len() == ordinary.len()
+        for i in 0u64..piece.len() {
+            assert piece[i] == ordinary[i]
+        }
+        if (piece.len() == 1u64) {
+            let id = tok.encode_single_token(hello)?
+            assert id == piece[0].token_id
+        }
+    }
+}
+
+test "empty and single ascii across families" {
+    provide { Assets } {
+        let encs = ["gpt2", "cl100k_base", "o200k_base"]
+        let empty: Vec<u8> = []
+        let one = std.bytes.of_str("a")
+        let no_ids: Vec<u32> = []
+        for i in 0u64..encs.len() {
+            let tok = Tokenizer.open(encs[i])?
+            assert tok.encode_ordinary(empty)?.is_empty()
+            assert tok.decode_bytes(no_ids)?.is_empty()
+            let single = tok.encode_ordinary(one)?
+            assert single.len() == 1u64
+            assert single[0].start == 0u64
+            assert single[0].end == 1u64
+        }
+    }
+}
+
+test "malformed and truncated utf8 returns InvalidUtf8 across families" {
+    provide { Assets } {
+        let encs = ["gpt2", "cl100k_base", "o200k_base"]
+        let b0: Vec<u8> = [0xFFu8]
+        let b1: Vec<u8> = [0xC3u8]
+        let b2: Vec<u8> = [0xE2u8, 0x82u8]
+        let b3: Vec<u8> = [0xF0u8, 0x9Fu8, 0x98u8]
+        let b4: Vec<u8> = [0xC0u8, 0xAFu8]
+        let b5: Vec<u8> = [0xE0u8, 0x80u8, 0xAFu8]
+        let b6: Vec<u8> = [0xF0u8, 0x80u8, 0x80u8, 0xAFu8]
+        let b7: Vec<u8> = [0x61u8, 0xFFu8, 0x62u8]
+        let cases = [b0, b1, b2, b3, b4, b5, b6, b7]
+
+        for i in 0u64..encs.len() {
+            let tok = Tokenizer.open(encs[i])?
+            for j in 0u64..cases.len() {
+                let r1 = try { tok.encode_ordinary(cases[j])? }
+                match r1 {
+                    .Err(e) => assert e == TokenizerError.InvalidUtf8
+                    .Ok(_) => assert false
+                }
+                let r2 = try { tok.encode_piece(cases[j])? }
+                match r2 {
+                    .Err(e) => assert e == TokenizerError.InvalidUtf8
+                    .Ok(_) => assert false
+                }
+            }
+        }
+    }
+}
+
+test "o200k_harmony and cl100k special token lookups" {
+    provide { Assets } {
+        let cl = Tokenizer.open("cl100k_base")?
+        assert cl.special_token_id(std.bytes.of_str("<|endoftext|>")) == .Some(100257u32)
+        assert cl.special_token_id(std.bytes.of_str("<|definitely_not_a_token|>")) == .None
+
+        let oh = Tokenizer.open("o200k_harmony")?
+        assert oh.special_token_id(std.bytes.of_str("<|startoftext|>")) == .Some(199998u32)
+        assert oh.special_token_id(std.bytes.of_str("<|reserved_200013|>")) == .Some(200013u32)
+        assert oh.special_token_id(std.bytes.of_str("<|reserved_201087|>")) == .Some(201087u32)
+        assert oh.special_token_id(std.bytes.of_str("<|reserved_201088|>")) == .None
+    }
+}
+
+test "large single piece bpe merges cleanly" {
+    provide { Assets } {
+        let tok = Tokenizer.open("cl100k_base")?
+        let big: Vec<u8> = Vec.filled(16384u64, 'a')
+        let spans = tok.encode_piece(big)?
+        assert !spans.is_empty()
+        assert spans[spans.len() - 1].end == big.len()
+    }
+}
+
+test "large repeated input roundtrips across families" {
+    provide { Assets } {
+        let chunk = std.bytes.of_str("the quick brown fox jumps over 12345 lazy dogs!\n")
+        let large: Vec<u8> = Vec.with_capacity(chunk.len() * 200u64)
+        for _r in 0u64..200u64 {
+            for j in 0u64..chunk.len() {
+                large.push(chunk[j])
+            }
+        }
+        let encs = ["gpt2", "cl100k_base", "o200k_base"]
+        for i in 0u64..encs.len() {
+            let tok = Tokenizer.open(encs[i])?
+            let spans = tok.encode_ordinary(large)?
+            assert !spans.is_empty()
+            assert spans[0].start == 0u64
+            assert spans[spans.len() - 1].end == large.len()
+            let ids: Vec<u32> = Vec.with_capacity(spans.len())
+            for j in 0u64..spans.len() {
+                ids.push(spans[j].token_id)
+            }
+            let decoded = tok.decode_bytes(ids)?
+            assert decoded.len() == large.len()
+            for j in 0u64..large.len() {
+                assert decoded[j] == large[j]
+            }
+        }
+    }
+}

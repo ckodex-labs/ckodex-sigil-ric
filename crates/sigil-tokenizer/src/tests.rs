@@ -119,6 +119,7 @@ fn concurrent_tokenizer_cache_and_roundtrip() {
     }
 }
 
+#[cfg(not(feature = "blood-backend"))]
 #[test]
 fn c_abi_encode_null_and_empty_slices() {
     let tok = cl100k();
@@ -153,6 +154,7 @@ fn c_abi_encode_null_and_empty_slices() {
     }
 }
 
+#[cfg(not(feature = "blood-backend"))]
 #[test]
 fn c_abi_single_token_and_decode_null_and_empty_slices() {
     let tok = cl100k();
@@ -181,5 +183,60 @@ fn c_abi_single_token_and_decode_null_and_empty_slices() {
             zig_tiktoken_decode_bytes(tok.handle.as_ptr(), std::ptr::null(), 1, &mut byte_buf),
             5
         );
+    }
+}
+
+#[cfg(feature = "blood-backend")]
+#[test]
+fn blood_c_abi_null_and_empty_slices() {
+    let tok = cl100k();
+    let handle = tok.handle.raw();
+    let (mut buf, mut len) = (0u64, 0u64);
+    let mut out_handle = 0u64;
+    let mut id = 0u32;
+    // SAFETY: verifies Blood's generated C ABI rejects `(NULL, n > 0)` via trap code
+    // and accepts `(NULL, 0)` as empty slices without UB.
+    unsafe {
+        let rc = blood_backend::blood_tiktoken_open(std::ptr::null(), 3, &mut out_handle);
+        assert_eq!(blood_backend::check_rc(rc), Err(ZigTokenizerError::InvalidInput));
+        let rc = blood_backend::blood_tiktoken_encode_ordinary(
+            handle,
+            std::ptr::null(),
+            0,
+            &mut buf,
+            &mut len,
+        );
+        assert_eq!(blood_backend::check_rc(rc), Ok(()));
+        assert_eq!((buf, len), (0, 0));
+        let rc = blood_backend::blood_tiktoken_encode_ordinary(
+            handle,
+            std::ptr::null(),
+            1,
+            &mut buf,
+            &mut len,
+        );
+        assert_eq!(blood_backend::check_rc(rc), Err(ZigTokenizerError::InvalidInput));
+        let rc = blood_backend::blood_tiktoken_encode_piece(
+            handle,
+            std::ptr::null(),
+            0,
+            &mut buf,
+            &mut len,
+        );
+        assert_eq!(blood_backend::check_rc(rc), Ok(()));
+        assert_eq!((buf, len), (0, 0));
+        let rc = blood_backend::blood_tiktoken_encode_single_token(handle, std::ptr::null(), 0, &mut id);
+        assert_eq!(rc, 3);
+        let rc = blood_backend::blood_tiktoken_decode_bytes(
+            handle,
+            std::ptr::null(),
+            0,
+            &mut buf,
+            &mut len,
+        );
+        assert_eq!(blood_backend::check_rc(rc), Ok(()));
+        assert_eq!((buf, len), (0, 0));
+        blood_backend::blood_tiktoken_free_tokens(0);
+        blood_backend::blood_tiktoken_free_bytes(0);
     }
 }

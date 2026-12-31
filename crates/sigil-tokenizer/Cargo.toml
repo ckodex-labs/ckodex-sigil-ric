@@ -8,6 +8,10 @@ publish = false
 build = "build.rs"
 links = "zig_tiktoken"
 
+[features]
+default = []
+blood-backend = []
+
 [dependencies]
 thiserror.workspace = true
 
