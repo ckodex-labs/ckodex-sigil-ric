@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "toolchain": "0.0.27",
+  "hash_alg": "sha384",
+  "suites": [
+    {
+      "suite": "sigil_tiktoken",
+      "file": "sigil-tiktoken-abi.jsonl",
+      "consumer_repo": "ckodex-safir-tokenizer",
+      "evidence_tier": "E4",
+      "rows": 48,
+      "states": 96,
+      "edges": 48,
+      "sha384": "090cd699a7ccf07bc46a0bed9cddef58cc3dd80117a6d6e0662932c8bb09a52c3d2a8e43d64eac5ce5fd7e849ebbc65f"
+    }
+  ]
+}

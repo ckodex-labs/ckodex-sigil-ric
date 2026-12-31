@@ -2793,6 +2793,8 @@ dependencies = [
 name = "sigil-tokenizer"
 version = "0.5.0"
 dependencies = [
+ "serde_json",
+ "sha2",
  "thiserror",
 ]
 
