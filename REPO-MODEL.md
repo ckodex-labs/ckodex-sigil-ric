@@ -3,8 +3,8 @@
 ```text
 repo:      ckodex-safir-tokenizer (SIGIL representation integrity engine v0.5.0)
 branch:    develop
-date:      2026-12-14
-workspace: 14 Cargo crates + ci/ Dagger driver + fuzz/ + zig/ + C/Python/Go/WASM SDKs
+date:      2026-12-31
+workspace: 14 Cargo crates + 5-package blood/ workspace + ci/ Dagger driver + fuzz/ + zig/ + C/Python/Go/WASM SDKs
 ```
 
 ## entry_points
@@ -19,6 +19,7 @@ workspace: 14 Cargo crates + ci/ Dagger driver + fuzz/ + zig/ + C/Python/Go/WASM
 | Python SDK (`sigil-tiktoken`) | `bindings/python/sigil_tiktoken/__init__.py`, `session_verify/` | `ctypes` tokenizer + offline v2 session verifier + `sigil-verify-session` CLI |
 | Go SDK (`bindings/go`) | `bindings/go/tiktoken/`, `sessionverify/`, `cmd/sigil-verify-session/` | `cgo` tokenizer + stdlib-only offline v2 session verifier & CLI |
 | Zig tokenizer FFI | `zig/tiktoken/src/lib.zig` via `crates/sigil-tokenizer` (`links = "zig_tiktoken"`) | Native `smp_allocator`, WASM `page_allocator` |
+| Blood (`0.0.27`) workspace | `blood/workspace.blood` (`tiktoken`, `multimodal`, `vt`, `vlm`, `token_trajectory`) | Pure `std`, zero `std.Unsafe`, `--rt-prefix` C ABI staticlibs, `.incbin` vocab assets (`blood/README.md`) |
 | Contract & link checkers | `scripts/check_contracts.py`, `scripts/check_docs_links.py`, `scripts/verify_cross_lang_session.py` | Purity, doc-sync, relative links, 3-language live session interop |
 
 ## module_graph
@@ -26,16 +27,16 @@ workspace: 14 Cargo crates + ci/ Dagger driver + fuzz/ + zig/ + C/Python/Go/WASM
 Workspace `Cargo.toml` members = 14 crates, edition 2024, `rust-version = "1.88"`:
 
 ```text
-zig/tiktoken (libzig_tiktoken.a via links="zig_tiktoken")
+zig/tiktoken (libzig_tiktoken.a via links="zig_tiktoken")  [or opt-in blood/tiktoken via --features blood-backend]
   └── sigil-tokenizer  (unsafe FFI wrapper, RwLock handle cache)
         └── sigil-ffi  (libsigil cdylib + sigil_version)
 sigil-core             (pure kernel: #![forbid(unsafe_code)], zero fs/net/process; depends on sigil-tokenizer)
-  ├── sigil-vt         (virtual terminal window scanner + ghostty conformance feature)
+  ├── sigil-vt         (virtual terminal window scanner + ghostty conformance / opt-in blood-backend → blood/vt)
   ├── sigil-s          (sentinel companion verdict composition)
   ├── sigil-probe      (canary/fingerprint/drift health probes)
   ├── sigil-mcp        (tool-definition pinning, MAX_TOOL_ARG_DEPTH=64, response & call gate, IFC taint)
-  ├── sigil-multimodal (cross-modal fusion, rayon parallel scan, authority ceiling)
-  ├── sigil-perception (image/audio/video/document/code adapters, Qwen2-VL BPE/view)
+  ├── sigil-multimodal (cross-modal fusion, rayon parallel scan, authority ceiling; opt-in blood-backend → blood/multimodal)
+  ├── sigil-perception (image/audio/video/document/code adapters, Qwen2-VL BPE/view; opt-in blood-backend → blood/vlm)
   ├── sigil-sigstore   (keyless Fulcio/Rekor + aws-lc-rs P-256/P-384 bundle verification)
   ├── sigil-session    (v2 session receipts, restricted JCS, DSSE projection, k-of-n SignedTrustSnapshot, HWM)
   ├── sigil-grpc       (tonic/tower gRPC transport + sigil-session-server bin)
@@ -63,3 +64,4 @@ Direction rule: no workspace crate depends on `sigil-cli`, `sigil-server`, or `s
 | INV-M5 | functions `<= 50` lines workspace-wide | `cargo clippy --workspace --all-targets -- -D warnings` (`clippy::too_many_lines`) | verified |
 | INV-M6 | contract docs, QA scorecard, & doc links in sync | `python3 scripts/check_contracts.py && python3 scripts/check_docs_links.py` | verified |
 | INV-M7 | 3-language session verification parity | `python3 scripts/verify_cross_lang_session.py` | verified |
+| INV-M8 | Blood workspace lint-clean + 5-suite `ckodex-blood-verify` SHA-384 replay (340 rows) | `cd blood && blood check . && blood lint . && blood test .` + `blood_conformance`/`blood_replay`/`blood_trajectory_replay` | verified |

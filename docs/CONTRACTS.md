@@ -67,6 +67,8 @@ The primary public contracts are versioned Rust types and their serialized forms
 - `zig_tiktoken_*` C ABI
 - `libsigil` shared-library artifact (`crates/sigil-ffi` shared artifact: same `zig_tiktoken_*` exports + `sigil_version`)
 - `sigil.wasm` artifact (`scripts/build_wasm.sh` — wasm32-freestanding reactor, `memory` + `zig_tiktoken_*` + safe `zig_tiktoken_alloc` / `zig_tiktoken_free` exports)
+- Opt-in Blood (`0.0.27`) C ABI backends (`blood/workspace.blood`, `--features blood-backend` on `sigil-tokenizer`, `sigil-multimodal`, `sigil-vt`, `sigil-perception`; standalone `blood/token_trajectory`): `blood_tiktoken_*`, `blood_mm_*`, `blood_vt_*`, `blood_vlm_*`, and `blood_tt_*` exports with isolated `--rt-prefix blood_<pkg>_rt` runtimes, compile-time struct-layout assertions, and mandatory `blood_<pkg>_rt_last_trap_code()` checking on `rc == 0` (`blood/README.md`)
+- `ckodex-blood-verify` E4/E3/E2 conformance fixtures (`crates/sigil-tokenizer/tests/fixtures/blood-manifest.sha384.json` + 5 `blood-sigil-*.jsonl` suites, 340 rows replayed by `blood_conformance.rs`, `blood_trajectory_replay.rs`, and `crates/{sigil-multimodal,sigil-vt,sigil-perception}/tests/blood_replay.rs`)
 - `CapabilityLease` / `AgentEnvelope` / `LEASE_SIGNING_DOMAIN_V2` / `ENVELOPE_SIGNING_DOMAIN_V2` (v1 + v2 JCS canonical signing)
 - `ReplayCache` / `RuleOfTwoAssessment` / `RuleOfTwoLeg` / `evaluate_rule_of_two` (`sigil-core::delegation`)
 - `Capability`

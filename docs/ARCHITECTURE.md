@@ -48,10 +48,11 @@ flowchart TD
     Envelope --> Semantic
 ```
 
-The architecture consists of eleven modular crates:
+The architecture consists of fourteen modular crates (plus the opt-in 5-member `blood/` workspace):
 
 ### Core execution and boundaries
 
+- `crates/sigil-tokenizer`: wraps the Zig tiktoken static library (`links = "zig_tiktoken"`) or the opt-in Blood `tiktoken` staticlib (`--features blood-backend`) behind a safe `RwLock` cache so `sigil-core` stays `#![forbid(unsafe_code)]`.
 - `crates/sigil-core`: owns intake normalization, token boundary mapping, prompt injection detectors, data loss prevention scans, and cryptographic receipt generation using ECDSA P-384.
 - `crates/sigil-vt`: provides virtual terminal window emulation to detect cursor repaints, line erases, and escape sequences that attempt to forge visual terminal output.
 - `crates/sigil-s`: acts as the semantic sentinel companion layer, evaluating composite model risk scores without permitting lower-confidence assessments to weaken core security denials.
@@ -66,9 +67,23 @@ The architecture consists of eleven modular crates:
 ### Services and operational interfaces
 
 - `crates/sigil-probe`: monitors tokenizer health, canary token stability, and distribution drift metrics.
+- `crates/sigil-session`: implements offline v2 session receipts, restricted JCS canonicalization, DSSE/in-toto projection, k-of-n `SignedTrustSnapshot`, and high-water-mark rollback protection.
+- `crates/sigil-grpc`: serves `sigil.session.v1.SessionEvidenceService` over bounded tonic/tower gRPC with mTLS/peer authz, health, hot-reload, and allowlisted telemetry.
 - `crates/sigil-server`: hosts local daemon endpoints and sidecar interfaces for containerized applications.
 - `crates/sigil-ffi`: exports standard C ABI entry points and packages the WebAssembly reactor target.
 - `crates/sigil-cli`: supplies operator commands, CI test runners, and performance benchmark suites.
+
+## Opt-in Blood (`0.0.27`) workspace
+
+`blood/workspace.blood` groups five pure-`std`, zero-`std.Unsafe` Blood packages built with unique `--rt-prefix blood_<pkg>_rt` runtime prefixes so staticlibs link without symbol collisions:
+
+- `blood/tiktoken/` (`blood_tiktoken_*`) → `crates/sigil-tokenizer --features blood-backend` (embeds `zig/tiktoken/src/assets/*.tiktoken` via `.incbin`, opaque `std.hot` handles guarded by `Mutex<u64>`).
+- `blood/multimodal/` (`blood_mm_*`) → `crates/sigil-multimodal --features blood-backend` (R1–R4 fusion auditor, RIC-R-7/8 trust and ceiling clamps).
+- `blood/vt/` (`blood_vt_*`) → `crates/sigil-vt --features blood-backend` (OSC classifier, CSI decoder, `sgr_conceals`, `find_terminator`).
+- `blood/vlm/` (`blood_vlm_*`) → `crates/sigil-perception --features blood-backend` (GPT-2 byte table, Qwen2-VL grid/placeholder/stream math, `ids_sha384`).
+- `blood/token_trajectory/` (`blood_tt_*`) → standalone Blood library validating monotonic provenance/taint/ceiling/stage/span transitions and stream divergence.
+
+Default Cargo builds remain unchanged. Every Rust `blood_backend` module asserts emitted C struct size/alignment at compile time and checks `blood_<pkg>_rt_last_trap_code()` whenever an `@export` returns `0`. See [blood/README.md](../blood/README.md) for build commands and pre-alpha caveats.
 
 ## Containerized pipeline and toolchain architecture
 
@@ -87,7 +102,7 @@ flowchart LR
     DaggerEngine --> RustCI["Rust CI driver ci/"]
     DaggerEngine --> ZigSDK["dagger-zig SDK"]
 
-    RustCI --> Tests["cargo test: 407 tests"]
+    RustCI --> Tests["cargo nextest run --workspace: 933 tests"]
     RustCI --> Clippy["clippy: 0 warnings"]
     RustCI --> Reports["ci-out: scorecard and launch reports"]
 
