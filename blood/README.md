@@ -4,13 +4,43 @@
 
 Zero external `@blood` package dependencies and zero `std.Unsafe` blocks are used across all five members. Each library builds with a unique `--rt-prefix blood_<pkg>_rt` so multiple Blood staticlibs can link into the same binary without symbol collisions.
 
+## Hexagonal Architecture
+
+Every package strictly separates its pure domain kernel (zero `needs`, zero `@export`, zero C FFI) from its driving and driven adapters:
+
+```mermaid
+flowchart LR
+    subgraph Driving["Driving Adapters (ffi.blood)"]
+        CABI["@export C ABI\n(std.hot / caller buffers)"]
+    end
+
+    subgraph Kernel["Pure Domain Kernels (zero needs, zero FFI)"]
+        Tik["tiktoken/tokenizer.blood\n+ unicode_props.blood"]
+        MM["multimodal/fusion.blood"]
+        VT["vt/vt.blood + window.blood"]
+        VLM["vlm/qwen2vl.blood"]
+        TT["token_trajectory/trajectory.blood"]
+    end
+
+    subgraph Driven["Driven Adapter (tiktoken/assets_adapter.blood)"]
+        Assets["extern service Assets\n(.incbin vocab blobs)"]
+    end
+
+    CABI --> Tik
+    CABI --> MM
+    CABI --> VT
+    CABI --> VLM
+    CABI --> TT
+    Assets --> Tik
+```
+
 ## Packages
 
 | Package | C ABI prefix | Rust crate (`--features blood-backend`) | Scope |
 | --- | --- | --- | --- |
-| `blood/tiktoken/` | `blood_tiktoken_*` | `crates/sigil-tokenizer` | Full port of `zig/tiktoken/src/lib.zig`: all 7 encodings (`gpt2`, `r50k_base`, `p50k_base`, `p50k_edit`, `cl100k_base`, `o200k_base`, `o200k_harmony` incl. `<\|reserved_200013\|>..<\|reserved_201087\|>`), 9 Unicode tables generated from `unicode_props.zig`, pre-tokenizers, min-heap BPE merging, UTF-8 validation, and `std.hot` opaque `u64` handle exports |
+| `blood/tiktoken/` | `blood_tiktoken_*` | `crates/sigil-tokenizer` | Full port of `zig/tiktoken/src/lib.zig`: pure `Tokenizer.from_raw_bytes` kernel, driven `assets_adapter.blood` (`extern service Assets`), all 7 encodings (`gpt2`, `r50k_base`, `p50k_base`, `p50k_edit`, `cl100k_base`, `o200k_base`, `o200k_harmony` incl. `<\|reserved_200013\|>..<\|reserved_201087\|>`), 9 Unicode tables, pre-tokenizers, min-heap BPE merging, UTF-8 validation, opaque `std.hot` handle exports, and single-call `*_into` fast-path exports |
 | `blood/multimodal/` | `blood_mm_*` | `crates/sigil-multimodal` | R1–R4 fusion-boundary auditor, `TrustQuery`/`ClampQuery` structs, RIC-R-7 derived-trust clamp, and RIC-R-8 authority-ceiling clamp (`TrustLevel` and `Provenance` discriminants matched to `crates/sigil-core/src/types.rs`) |
-| `blood/vt/` | `blood_vt_*` | `crates/sigil-vt` | Ghostty-aligned OSC selector classifier, ECMA-48 CSI decoder, `sgr_conceals`, and `find_terminator` (BEL, `ESC \`, UTF-8 `U+009C`, C1 `0x9C`) |
+| `blood/vt/` | `blood_vt_*` | `crates/sigil-vt` | Ghostty-aligned OSC selector classifier, ECMA-48 CSI decoder, `sgr_conceals`, `find_terminator` (BEL, `ESC \`, UTF-8 `U+009C`, C1 `0x9C`), and bounded 200×48 virtual-window repaint-overwrite detector (`window.blood`) |
 | `blood/vlm/` | `blood_vlm_*` | `crates/sigil-perception` | GPT-2 reversible `byte_to_unicode`, Qwen2-VL `grid_for_view`, overflow/bound-checked `placeholders`, framed `image_stream`, and little-endian `ids_sha384` |
 | `blood/token_trajectory/` | `blood_tt_*` | *(Blood-only; contract replayed in `sigil-tokenizer/tests/blood_trajectory_replay.rs`)* | Monotonic provenance/taint/ceiling/stage/span trajectory validator (`analyze_trajectory`), stream prefix/suffix divergence analyzer (`compare_streams`), and `trajectory_sha384` |
 
@@ -23,7 +53,13 @@ The four `.tiktoken` vocabulary files (~6.8 MB) are embedded directly from `zig/
 Requires Blood `0.0.27` on `PATH` (or `BLOOD=/path/to/blood` for Cargo builds).
 
 ```sh
-# Check, lint, and test all 5 Blood packages
+# Via justfile
+just blood-check
+just blood-test
+just blood-cdylib
+just blood-verify
+
+# Or directly
 cd blood && blood check . && blood lint . && blood test .
 
 # Build a staticlib or cdylib with an emitted C header

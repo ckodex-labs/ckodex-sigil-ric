@@ -37,3 +37,9 @@ pub fn ffi_find_terminator(
     out = find_terminator(bytes, start, stop_on_bel)
     0
 }
+
+@export("blood_vt_scan_repaint")
+pub fn ffi_scan_repaint(bytes: [u8], mut out: RepaintSummary) -> i32 {
+    out = scan_repaint(bytes)
+    0
+}

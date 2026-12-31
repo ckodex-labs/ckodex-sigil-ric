@@ -19,6 +19,17 @@ Measured on Apple Silicon (`darwin arm64`, `2026-12-31`) via Python `ctypes` and
 
 `blood_only` excludes the second FFI call (`blood_tiktoken_read_tokens`). Blood's safe `std.hot` opaque handle lease plus two-step copy accounts for the overhead on tiny inputs (`40 B` encode and single-key lookup), while medium/large encode, decode, and vocab load are faster than Zig `ReleaseSafe`.
 
+### Single-call `*_into` fast path (`blood_tiktoken_*_into`)
+
+Eliminates the `std.hot` result-buffer boxing and second FFI call (`crates/sigil-tokenizer/src/blood_backend.rs` uses `*_into` directly with adaptive resize on `ERR_BUF_TOO_SMALL = 6`):
+
+| Operation | Zig (`ReleaseSafe`) | Blood `*_into` (`--release`) | Ratio (`Blood / Zig`) |
+| --- | ---: | ---: | ---: |
+| `encode_ordinary` (`40 B`) | `1.92 us` | `3.50 us` *(Python `ctypes` 6-arg struct array)* | `1.83x` |
+| `encode_ordinary` (`~1 KB`) | `17.17 us` | `15.08 us` | `0.88x` |
+| `encode_ordinary` (`~9.6 KB`) | `188.81 us` | `142.90 us` | `0.76x` |
+| `decode_bytes` (`2,400` IDs / `~9.6 KB`) | `43.58 us` | `24.96 us` | `0.57x` |
+
 ## Blood workspace module microbenchmarks (`cdylib`)
 
 | Module (`cdylib` size) | Operation | Median (`ns/op`) |

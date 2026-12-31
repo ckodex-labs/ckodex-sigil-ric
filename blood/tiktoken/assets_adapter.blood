@@ -1,0 +1,26 @@
+/// Driven adapter binding the pure `tiktoken.Tokenizer` domain kernel to the
+/// `.incbin`-embedded vocabulary blobs in `assets_embed.c`.
+///
+/// Hexagonal boundary: `tokenizer.blood` carries zero `extern service` or
+/// `needs` dependencies; this adapter owns all asset I/O.
+namespace tiktoken
+
+pub extern service Assets {
+    fn len(id: u32) -> u64 = "blood_tiktoken_asset_len"
+    fn read(id: u32, offset: u64, mut dst: [u8]) -> u64 = "blood_tiktoken_asset_read"
+}
+
+priv fn load_asset_bytes(asset_id: u32) -> Vec<u8> needs { Assets } fails { TokenizerError } {
+    let total = Assets.len(asset_id)
+    if (total == 0) { fail TokenizerError.InvalidInput }
+    let out: Vec<u8> = Vec.filled(total, 0u8)
+    let got = Assets.read(asset_id, 0u64, mut out.items.slice_mut(0u64, total))
+    if (got != total) { fail TokenizerError.InvalidInput }
+    out
+}
+
+pub fn Tokenizer.open(name: str) -> Tokenizer needs { Assets } fails { TokenizerError } {
+    let .Some(spec) = spec_for_encoding(name) else { fail TokenizerError.UnknownEncoding }
+    let raw = load_asset_bytes(spec.asset_id)?
+    Tokenizer.from_raw_bytes(name, raw)?
+}

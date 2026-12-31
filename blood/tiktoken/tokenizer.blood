@@ -3,17 +3,13 @@
 /// BPE merge tie-breaking, UTF-8 validation, and error codes.
 namespace tiktoken
 
-pub extern service Assets {
-    fn len(id: u32) -> u64 = "blood_tiktoken_asset_len"
-    fn read(id: u32, offset: u64, mut dst: [u8]) -> u64 = "blood_tiktoken_asset_read"
-}
-
 pub const ERR_OK: i32 = 0
 pub const ERR_UNKNOWN_ENCODING: i32 = 1
 pub const ERR_INVALID_UTF8: i32 = 2
 pub const ERR_TOKEN_NOT_FOUND: i32 = 3
 pub const ERR_ALLOC_FAILED: i32 = 4
 pub const ERR_INVALID_INPUT: i32 = 5
+pub const ERR_BUF_TOO_SMALL: i32 = 6
 
 priv const ASSET_R50K: u32 = 0
 priv const ASSET_P50K: u32 = 1
@@ -56,12 +52,12 @@ pub struct TokenSpan {
 }
 
 @derive(Copy)
-priv struct EncodingSpec {
-    family: EncodingFamily
-    asset_id: u32
+pub struct EncodingSpec {
+    pub family: EncodingFamily
+    pub asset_id: u32
 }
 
-priv fn spec_for_encoding(name: str) -> Option<EncodingSpec> {
+pub fn spec_for_encoding(name: str) -> Option<EncodingSpec> {
     match name {
         "gpt2" | "r50k_base" => .Some(EncodingSpec { family: .Gpt2Like, asset_id: ASSET_R50K })
         "p50k_base" | "p50k_edit" => .Some(EncodingSpec { family: .Gpt2Like, asset_id: ASSET_P50K })
@@ -77,15 +73,6 @@ pub struct Tokenizer {
     reverse_mergeable: Map<u32, Vec<u8>>
     special_tokens: Map<str, u32>
     reverse_special: Map<u32, Vec<u8>>
-}
-
-priv fn load_asset_bytes(asset_id: u32) -> Vec<u8> needs { Assets } fails { TokenizerError } {
-    let total = Assets.len(asset_id)
-    if (total == 0) { fail TokenizerError.InvalidInput }
-    let out: Vec<u8> = Vec.filled(total, 0u8)
-    let got = Assets.read(asset_id, 0u64, mut out.items.slice_mut(0u64, total))
-    if (got != total) { fail TokenizerError.InvalidInput }
-    out
 }
 
 priv fn parse_rank_ascii(bs: [u8]) -> u32 fails { TokenizerError } {
@@ -214,9 +201,9 @@ priv fn load_specials(
     }
 }
 
-pub fn Tokenizer.open(name: str) -> Tokenizer needs { Assets } fails { TokenizerError } {
+/// Pure domain constructor building a `Tokenizer` from raw `.tiktoken` rank bytes.
+pub fn Tokenizer.from_raw_bytes(name: str, raw: [u8]) -> Tokenizer fails { TokenizerError } {
     let .Some(spec) = spec_for_encoding(name) else { fail TokenizerError.UnknownEncoding }
-    let raw = load_asset_bytes(spec.asset_id)?
     let mergeable: Map<Vec<u8>, u32> = Map.new()
     let rev_mergeable: Map<u32, Vec<u8>> = Map.new()
     load_ranks(mut mergeable, mut rev_mergeable, raw)?

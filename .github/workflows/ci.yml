@@ -180,3 +180,52 @@ jobs:
           verb: run
           cloud-token: ${{ secrets.DAGGER_CLOUD_TOKEN }}
           args: ${{ env.DAGGER_DRIVER }} conformance
+
+  blood:
+    name: Blood workspace and FFI backends (Linux ELF)
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-14
+        with:
+          toolchain: stable
+
+      - name: Install Blood 0.0.27 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          ver="0.0.27"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          archive="blood-${ver}-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+          (cd "$tmp" && grep "  ${archive}$" SHA256SUMS.txt > archive.sha256 && sha256sum -c archive.sha256)
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "${tmp}/${archive}" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+          echo "BLOOD=$HOME/.local/blood/blood" >> "$GITHUB_ENV"
+
+      - name: Blood check, lint, test, and Linux ELF .incbin build
+        run: |
+          cd blood
+          blood check .
+          blood lint .
+          blood test .
+          blood build tiktoken --release --emit staticlib --rt-prefix blood_tiktoken_rt -o /tmp/libblood_tiktoken.a
+
+      - name: Rust blood-backend tests (4 crates)
+        run: |
+          cargo test -p sigil-tokenizer --features blood-backend
+          cargo test -p sigil-multimodal --features blood-backend
+          cargo test -p sigil-vt --features blood-backend
+          cargo test -p sigil-perception --lib --features blood-backend
+          cargo test -p sigil-perception --features blood-backend --test blood_replay

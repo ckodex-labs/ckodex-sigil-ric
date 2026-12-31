@@ -84,6 +84,7 @@ fn build_blood(repo_root: &Path, out_dir: &Path) {
     for source in [
         "package.blood",
         "assets_embed.c",
+        "assets_adapter.blood",
         "unicode_props.blood",
         "tokenizer.blood",
         "ffi.blood",

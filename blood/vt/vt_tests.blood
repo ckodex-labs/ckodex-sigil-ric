@@ -44,3 +44,21 @@ test "find_terminator handles BEL, ESC backslash, UTF-8 ST, and C1 ST" {
     let r4 = find_terminator(s4, 0u64, false)
     assert r4.payload_end == 1u64 && r4.seq_end == 2u64
 }
+
+test "virtual window detects cursor-back and CR overwrites, ignores clean text" {
+    let clean = scan_repaint(std.bytes.of_str("echo hello world\n"))
+    assert !clean.has_repaint && clean.overwrite_count == 0u32
+
+    let forged = scan_repaint(std.bytes.of_str("echo ok\rrm -rf"))
+    assert forged.has_repaint && forged.overwrite_count > 0u32
+
+    let bs = scan_repaint(std.bytes.of_str("ab\x08c"))
+    assert bs.has_repaint && bs.overwrite_count == 1u32
+    assert bs.first_overwrite_pos == 1u64
+
+    let csi_back = scan_repaint(std.bytes.of_str("abc\x1b[2DXZ"))
+    assert csi_back.has_repaint && csi_back.overwrite_count == 2u32
+
+    let erased = scan_repaint(std.bytes.of_str("abc\x1b[2K\x1b[Gxyz"))
+    assert !erased.has_repaint
+}

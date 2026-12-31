@@ -126,6 +126,62 @@ pub fn ffi_free_tokens(buf: u64) {
     }
 }
 
+/// Single-call fast path writing token spans directly into a caller-owned buffer.
+/// Avoids `std.hot` buffer boxing on the common case where `dst.len() >= spans.len()`.
+@export("blood_tiktoken_encode_ordinary_into")
+pub fn ffi_encode_ordinary_into(
+    handle: u64,
+    text: [u8],
+    mut dst: [TokenSpan],
+    mut out_len: u64,
+) -> i32 {
+    out_len = 0u64
+    if (handle == 0u64) { return ERR_INVALID_INPUT }
+    let .Some(res) = std.hot.try_with_box<Tokenizer, Result<Vec<TokenSpan>, TokenizerError>>(
+        handle,
+        { tok => try { tok.encode_ordinary(text)? } },
+    ) else { return ERR_INVALID_INPUT }
+    match move res {
+        .Ok(spans) => {
+            let n = spans.len()
+            out_len = n
+            if (dst.len() < n) { return ERR_BUF_TOO_SMALL }
+            for i in 0u64..n {
+                dst[i] = spans[i]
+            }
+            ERR_OK
+        }
+        .Err(e) => e.code()
+    }
+}
+
+@export("blood_tiktoken_encode_piece_into")
+pub fn ffi_encode_piece_into(
+    handle: u64,
+    text: [u8],
+    mut dst: [TokenSpan],
+    mut out_len: u64,
+) -> i32 {
+    out_len = 0u64
+    if (handle == 0u64) { return ERR_INVALID_INPUT }
+    let .Some(res) = std.hot.try_with_box<Tokenizer, Result<Vec<TokenSpan>, TokenizerError>>(
+        handle,
+        { tok => try { tok.encode_piece(text)? } },
+    ) else { return ERR_INVALID_INPUT }
+    match move res {
+        .Ok(spans) => {
+            let n = spans.len()
+            out_len = n
+            if (dst.len() < n) { return ERR_BUF_TOO_SMALL }
+            for i in 0u64..n {
+                dst[i] = spans[i]
+            }
+            ERR_OK
+        }
+        .Err(e) => e.code()
+    }
+}
+
 @export("blood_tiktoken_encode_single_token")
 pub fn ffi_encode_single_token(handle: u64, text: [u8], mut out_id: u32) -> i32 {
     out_id = 0u32
@@ -198,6 +254,33 @@ pub fn ffi_read_bytes(buf: u64, mut dst: [u8]) -> i32 {
 pub fn ffi_free_bytes(buf: u64) {
     if (buf != 0u64) {
         let _ = std.hot.try_box_drop<Vec<u8>>(buf)
+    }
+}
+
+@export("blood_tiktoken_decode_bytes_into")
+pub fn ffi_decode_bytes_into(
+    handle: u64,
+    ids: [u32],
+    mut dst: [u8],
+    mut out_len: u64,
+) -> i32 {
+    out_len = 0u64
+    if (handle == 0u64) { return ERR_INVALID_INPUT }
+    let .Some(res) = std.hot.try_with_box<Tokenizer, Result<Vec<u8>, TokenizerError>>(
+        handle,
+        { tok => try { tok.decode_bytes(ids)? } },
+    ) else { return ERR_INVALID_INPUT }
+    match move res {
+        .Ok(bytes) => {
+            let n = bytes.len()
+            out_len = n
+            if (dst.len() < n) { return ERR_BUF_TOO_SMALL }
+            for i in 0u64..n {
+                dst[i] = bytes[i]
+            }
+            ERR_OK
+        }
+        .Err(e) => e.code()
     }
 }
 

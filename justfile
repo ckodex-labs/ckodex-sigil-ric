@@ -71,5 +71,27 @@ bench-throughput:
 dtig:
     dtig health --root . --fail-on-non-conformant
 
+# Check and lint the 5-member Blood workspace
+blood-check:
+    cd blood && blood check . && blood lint .
+
+# Run all pure-Blood workspace unit and replay tests
+blood-test:
+    cd blood && blood test .
+
+# Build all 5 Blood cdylibs with isolated runtime prefixes into target/blood-cdylib
+blood-cdylib:
+    mkdir -p target/blood-cdylib
+    cd blood && for pkg in tiktoken multimodal vt vlm token_trajectory; do blood build "$pkg" --release --emit cdylib --rt-prefix "blood_${pkg}_rt" --emit-header "../target/blood-cdylib/blood_${pkg}.h" -o "../target/blood-cdylib/libblood_${pkg}.dylib"; done
+
+# Check, test, and verify all 4 Rust crates against opt-in Blood staticlib backends
+blood-verify: blood-check blood-test
+    BLOOD="$(command -v blood)" cargo clippy -p sigil-tokenizer -p sigil-multimodal -p sigil-vt -p sigil-perception --all-targets --features blood-backend -- -D warnings
+    BLOOD="$(command -v blood)" cargo test -p sigil-tokenizer --features blood-backend
+    BLOOD="$(command -v blood)" cargo test -p sigil-multimodal --features blood-backend
+    BLOOD="$(command -v blood)" cargo test -p sigil-vt --features blood-backend
+    BLOOD="$(command -v blood)" cargo test -p sigil-perception --lib --features blood-backend
+    BLOOD="$(command -v blood)" cargo test -p sigil-perception --features blood-backend --test blood_replay
+
 # Run the full local verification suite
 verify-all: fmt clippy test test-aws-lc contracts docs-links audit buf wasm ffi go-test py-test interop dtig

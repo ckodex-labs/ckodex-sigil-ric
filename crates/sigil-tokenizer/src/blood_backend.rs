@@ -25,6 +25,7 @@ unsafe extern "C" {
         out_handle: *mut u64,
     ) -> i32;
     pub(crate) fn blood_tiktoken_close(handle: u64);
+    #[cfg(test)]
     pub(crate) fn blood_tiktoken_encode_ordinary(
         handle: u64,
         text_ptr: *const u8,
@@ -32,6 +33,7 @@ unsafe extern "C" {
         out_buf: *mut u64,
         out_len: *mut u64,
     ) -> i32;
+    #[cfg(test)]
     pub(crate) fn blood_tiktoken_encode_piece(
         handle: u64,
         text_ptr: *const u8,
@@ -39,11 +41,7 @@ unsafe extern "C" {
         out_buf: *mut u64,
         out_len: *mut u64,
     ) -> i32;
-    pub(crate) fn blood_tiktoken_read_tokens(
-        buf: u64,
-        dst_ptr: *mut ZigTokenSpan,
-        dst_len: usize,
-    ) -> i32;
+    #[cfg(test)]
     pub(crate) fn blood_tiktoken_free_tokens(buf: u64);
     pub(crate) fn blood_tiktoken_encode_single_token(
         handle: u64,
@@ -51,6 +49,7 @@ unsafe extern "C" {
         text_len: usize,
         out_id: *mut u32,
     ) -> i32;
+    #[cfg(test)]
     pub(crate) fn blood_tiktoken_decode_bytes(
         handle: u64,
         ids_ptr: *const u32,
@@ -58,8 +57,32 @@ unsafe extern "C" {
         out_buf: *mut u64,
         out_len: *mut u64,
     ) -> i32;
-    pub(crate) fn blood_tiktoken_read_bytes(buf: u64, dst_ptr: *mut u8, dst_len: usize) -> i32;
+    #[cfg(test)]
     pub(crate) fn blood_tiktoken_free_bytes(buf: u64);
+    pub(crate) fn blood_tiktoken_encode_ordinary_into(
+        handle: u64,
+        text_ptr: *const u8,
+        text_len: usize,
+        dst_ptr: *mut ZigTokenSpan,
+        dst_len: usize,
+        out_len: *mut u64,
+    ) -> i32;
+    pub(crate) fn blood_tiktoken_encode_piece_into(
+        handle: u64,
+        text_ptr: *const u8,
+        text_len: usize,
+        dst_ptr: *mut ZigTokenSpan,
+        dst_len: usize,
+        out_len: *mut u64,
+    ) -> i32;
+    pub(crate) fn blood_tiktoken_decode_bytes_into(
+        handle: u64,
+        ids_ptr: *const u32,
+        ids_len: usize,
+        dst_ptr: *mut u8,
+        dst_len: usize,
+        out_len: *mut u64,
+    ) -> i32;
     pub(crate) fn blood_tiktoken_special_token_id(
         handle: u64,
         name_ptr: *const u8,
@@ -72,27 +95,7 @@ unsafe extern "C" {
 #[derive(Debug)]
 pub(crate) struct BloodHandle(Mutex<u64>);
 
-struct TokenBufGuard(u64);
-
-impl Drop for TokenBufGuard {
-    fn drop(&mut self) {
-        if self.0 != 0 {
-            // SAFETY: `self.0` was returned by `blood_tiktoken_encode_*` and is freed once.
-            unsafe { blood_tiktoken_free_tokens(self.0) };
-        }
-    }
-}
-
-struct ByteBufGuard(u64);
-
-impl Drop for ByteBufGuard {
-    fn drop(&mut self) {
-        if self.0 != 0 {
-            // SAFETY: `self.0` was returned by `blood_tiktoken_decode_bytes` and is freed once.
-            unsafe { blood_tiktoken_free_bytes(self.0) };
-        }
-    }
-}
+const ERR_BUF_TOO_SMALL: i32 = 6;
 
 pub(crate) fn check_rc(rc: i32) -> Result<(), ZigTokenizerError> {
     if rc == 0 {
@@ -118,49 +121,43 @@ impl BloodHandle {
     }
 
 
-    fn read_token_buf(&self, buf: u64, len: u64) -> Result<Vec<ZigTokenSpan>, ZigTokenizerError> {
-        let _guard = TokenBufGuard(buf);
-        if len == 0 {
-            return Ok(Vec::new());
-        }
-        let count = usize::try_from(len).map_err(|_| ZigTokenizerError::AllocFailed)?;
-        let mut spans = vec![
-            ZigTokenSpan {
-                token_id: 0,
-                start: 0,
-                end: 0,
+    fn encode_into(&self, text: &str, piece: bool) -> Result<Vec<ZigTokenSpan>, ZigTokenizerError> {
+        let blank = ZigTokenSpan { token_id: 0, start: 0, end: 0 };
+        let mut dst = vec![blank; text.len().max(1)];
+        let mut out_len = 0u64;
+        let handle = self.0.lock().expect("blood tokenizer handle mutex");
+        loop {
+            // SAFETY: `*handle` is exclusively locked; `text`, `dst`, and `out_len` are live.
+            let rc = unsafe {
+                if piece {
+                    blood_tiktoken_encode_piece_into(
+                        *handle, text.as_ptr(), text.len(), dst.as_mut_ptr(), dst.len(), &mut out_len,
+                    )
+                } else {
+                    blood_tiktoken_encode_ordinary_into(
+                        *handle, text.as_ptr(), text.len(), dst.as_mut_ptr(), dst.len(), &mut out_len,
+                    )
+                }
             };
-            count
-        ];
-        // SAFETY: `buf` is a live Blood token buffer of length `count`; `spans` is valid and
-        // exclusively borrowed for `count` elements.
-        let rc = unsafe { blood_tiktoken_read_tokens(buf, spans.as_mut_ptr(), spans.len()) };
-        check_rc(rc)?;
-        Ok(spans)
+            if rc == ERR_BUF_TOO_SMALL {
+                let need = usize::try_from(out_len).map_err(|_| ZigTokenizerError::AllocFailed)?;
+                dst.resize(need, blank);
+                continue;
+            }
+            drop(handle);
+            check_rc(rc)?;
+            let count = usize::try_from(out_len).map_err(|_| ZigTokenizerError::AllocFailed)?;
+            dst.truncate(count);
+            return Ok(dst);
+        }
     }
 
     pub(crate) fn encode_ordinary(&self, text: &str) -> Result<Vec<ZigTokenSpan>, ZigTokenizerError> {
-        let handle = self.0.lock().expect("blood tokenizer handle mutex");
-        let (mut buf, mut len) = (0u64, 0u64);
-        // SAFETY: `*handle` is live and exclusively locked; `text` and out-pointers are valid.
-        let rc = unsafe {
-            blood_tiktoken_encode_ordinary(*handle, text.as_ptr(), text.len(), &mut buf, &mut len)
-        };
-        drop(handle);
-        check_rc(rc)?;
-        self.read_token_buf(buf, len)
+        self.encode_into(text, false)
     }
 
     pub(crate) fn encode_piece(&self, text: &str) -> Result<Vec<ZigTokenSpan>, ZigTokenizerError> {
-        let handle = self.0.lock().expect("blood tokenizer handle mutex");
-        let (mut buf, mut len) = (0u64, 0u64);
-        // SAFETY: `*handle` is live and exclusively locked; `text` and out-pointers are valid.
-        let rc = unsafe {
-            blood_tiktoken_encode_piece(*handle, text.as_ptr(), text.len(), &mut buf, &mut len)
-        };
-        drop(handle);
-        check_rc(rc)?;
-        self.read_token_buf(buf, len)
+        self.encode_into(text, true)
     }
 
     pub(crate) fn encode_single_token(&self, text: &str) -> Result<u32, ZigTokenizerError> {
@@ -175,24 +172,30 @@ impl BloodHandle {
     }
 
     pub(crate) fn decode_bytes(&self, ids: &[u32]) -> Result<Vec<u8>, ZigTokenizerError> {
-        let handle = self.0.lock().expect("blood tokenizer handle mutex");
-        let (mut buf, mut len) = (0u64, 0u64);
-        // SAFETY: `*handle` is live and exclusively locked; `ids` and out-pointers are valid.
-        let rc =
-            unsafe { blood_tiktoken_decode_bytes(*handle, ids.as_ptr(), ids.len(), &mut buf, &mut len) };
-        drop(handle);
-        check_rc(rc)?;
-        let _guard = ByteBufGuard(buf);
-        if len == 0 {
+        if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let count = usize::try_from(len).map_err(|_| ZigTokenizerError::AllocFailed)?;
-        let mut bytes = vec![0u8; count];
-        // SAFETY: `buf` is a live Blood byte buffer of length `count`; `bytes` is valid and
-        // exclusively borrowed for `count` bytes.
-        let rc = unsafe { blood_tiktoken_read_bytes(buf, bytes.as_mut_ptr(), bytes.len()) };
-        check_rc(rc)?;
-        Ok(bytes)
+        let mut bytes = vec![0u8; ids.len().saturating_mul(8).max(64)];
+        let mut out_len = 0u64;
+        let handle = self.0.lock().expect("blood tokenizer handle mutex");
+        loop {
+            // SAFETY: `*handle` is exclusively locked; `ids`, `bytes`, and `out_len` are live.
+            let rc = unsafe {
+                blood_tiktoken_decode_bytes_into(
+                    *handle, ids.as_ptr(), ids.len(), bytes.as_mut_ptr(), bytes.len(), &mut out_len,
+                )
+            };
+            if rc == ERR_BUF_TOO_SMALL {
+                let need = usize::try_from(out_len).map_err(|_| ZigTokenizerError::AllocFailed)?;
+                bytes.resize(need, 0u8);
+                continue;
+            }
+            drop(handle);
+            check_rc(rc)?;
+            let count = usize::try_from(out_len).map_err(|_| ZigTokenizerError::AllocFailed)?;
+            bytes.truncate(count);
+            return Ok(bytes);
+        }
     }
 
     pub(crate) fn special_token_id(&self, name: &str) -> Result<Option<u32>, ZigTokenizerError> {

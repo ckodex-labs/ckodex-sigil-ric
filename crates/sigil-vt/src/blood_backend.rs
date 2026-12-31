@@ -11,8 +11,20 @@ pub struct BloodTermSpan {
     pub seq_end: u64,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BloodRepaintSummary {
+    pub has_repaint: bool,
+    pub overwrite_count: u32,
+    pub first_overwrite_src: u64,
+    pub first_overwrite_pos: u64,
+    pub degraded: bool,
+}
+
 const _: () = assert!(std::mem::size_of::<BloodTermSpan>() == 16);
 const _: () = assert!(std::mem::align_of::<BloodTermSpan>() == 8);
+const _: () = assert!(std::mem::size_of::<BloodRepaintSummary>() == 32);
+const _: () = assert!(std::mem::align_of::<BloodRepaintSummary>() == 8);
 
 #[link(name = "blood_vt", kind = "static")]
 unsafe extern "C" {
@@ -37,6 +49,11 @@ unsafe extern "C" {
         start: u64,
         stop_on_bel: bool,
         out: *mut BloodTermSpan,
+    ) -> i32;
+    fn blood_vt_scan_repaint(
+        bytes_ptr: *const u8,
+        bytes_len: usize,
+        out: *mut BloodRepaintSummary,
     ) -> i32;
     fn blood_vt_rt_last_trap_code() -> i32;
 }
@@ -85,6 +102,17 @@ pub fn find_terminator(bytes: &[u8], start: u64, stop_on_bel: bool) -> Result<Bl
     // SAFETY: `bytes` is valid for its length; `out` is a live out-pointer.
     let rc =
         unsafe { blood_vt_find_terminator(bytes.as_ptr(), bytes.len(), start, stop_on_bel, &mut out) };
+    // SAFETY: reads this thread's Blood trap status immediately after the call.
+    if rc != 0 || unsafe { blood_vt_rt_last_trap_code() } != 0 {
+        return Err(rc);
+    }
+    Ok(out)
+}
+
+pub fn scan_repaint(bytes: &[u8]) -> Result<BloodRepaintSummary, i32> {
+    let mut out = BloodRepaintSummary::default();
+    // SAFETY: `bytes` is valid for its length; `out` is a live out-pointer.
+    let rc = unsafe { blood_vt_scan_repaint(bytes.as_ptr(), bytes.len(), &mut out) };
     // SAFETY: reads this thread's Blood trap status immediately after the call.
     if rc != 0 || unsafe { blood_vt_rt_last_trap_code() } != 0 {
         return Err(rc);
@@ -148,5 +176,9 @@ mod tests {
                 seq_end: parser::find_terminator(b"abc\x1b\\xyz", 0, false).1 as u64,
             }
         );
+        let clean = scan_repaint(b"echo hello\n").expect("clean");
+        assert!(!clean.has_repaint && clean.overwrite_count == 0);
+        let forged = scan_repaint(b"abc\x1b[2DXZ").expect("forged");
+        assert!(forged.has_repaint && forged.overwrite_count == 2);
     }
 }

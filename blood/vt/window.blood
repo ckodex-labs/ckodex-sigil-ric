@@ -1,0 +1,223 @@
+/// Pure-Blood bounded virtual-window repaint detector mirroring the core
+/// semantics of `crates/sigil-vt/src/window.rs` (200x48 grid, cursor motion,
+/// erase line/display/chars, and different-byte overwrite detection).
+/// Hexagonal domain kernel: zero `needs`, zero `@export`, zero `std.Unsafe`.
+namespace vt
+
+pub const WIN_COLS: u64 = 200u64
+pub const WIN_ROWS: u64 = 48u64
+priv const MAX_OVERWRITES: u32 = 128u32
+priv const ESC_BYTE: u8 = 0x1Bu8
+priv const BS_BYTE: u8 = 0x08u8
+priv const CR_BYTE: u8 = 0x0Du8
+priv const LF_BYTE: u8 = 0x0Au8
+
+@repr(C) @derive(Copy, Eq)
+pub struct RepaintSummary {
+    pub has_repaint: bool
+    pub overwrite_count: u32
+    pub first_overwrite_src: u64
+    pub first_overwrite_pos: u64
+    pub degraded: bool
+}
+
+priv struct WinState {
+    cells: Vec<u8>
+    row: u64
+    col: u64
+    overwrites: u32
+    has_first: bool
+    first_src: u64
+    first_pos: u64
+    degraded: bool
+}
+
+priv fn win_new() -> WinState {
+    WinState {
+        cells: Vec.filled(WIN_ROWS * WIN_COLS, 0u8)
+        row: 0u64
+        col: 0u64
+        overwrites: 0u32
+        has_first: false
+        first_src: 0u64
+        first_pos: 0u64
+        degraded: false
+    }
+}
+
+priv fn win_idx(w: WinState) -> u64 {
+    w.row * WIN_COLS + w.col
+}
+
+priv fn win_write(mut w: WinState, b: u8, src: u64) {
+    if (b >= 0x80u8) {
+        w.degraded = true
+    }
+    let idx = win_idx(w)
+    let prev = w.cells[idx]
+    if (prev != 0u8 && prev != b) {
+        if (w.overwrites < MAX_OVERWRITES) {
+            if (!w.has_first) {
+                w.has_first = true
+                w.first_src = src
+                w.first_pos = idx
+            }
+            w.overwrites += 1u32
+        } else {
+            w.degraded = true
+        }
+    }
+    w.cells[idx] = b
+    if (w.col + 1u64 < WIN_COLS) {
+        w.col += 1u64
+    } else if (w.row + 1u64 < WIN_ROWS) {
+        w.col = 0u64
+        w.row += 1u64
+    }
+}
+
+priv fn win_clear_range(mut w: WinState, start: u64, end: u64) {
+    let hi = if (end < w.cells.len()) { end } else { w.cells.len() }
+    for i in start..hi {
+        if (w.cells[i] != 0u8) {
+            w.degraded = false // tracked overwrite remains in counters
+        }
+        w.cells[i] = 0u8
+    }
+}
+
+priv fn parse_first_param(params: [u8], default_val: u64) -> u64 {
+    if (params.len() == 0u64) { return default_val }
+    let (end, _next) = next_field(params, 0u64, ';')
+    if (end == 0u64) { return default_val }
+    let acc: u64 = 0u64
+    for i in 0u64..end {
+        let b = params[i]
+        if (b < '0' || b > '9') { return default_val }
+        acc = acc * 10u64 + (b - '0').to_u64()
+        if (acc > 65535u64) { return 65535u64 }
+    }
+    if (acc == 0u64) { default_val } else { acc }
+}
+
+priv fn parse_second_param(params: [u8], default_val: u64) -> u64 {
+    let (end, next) = next_field(params, 0u64, ';')
+    if (end >= params.len()) { return default_val }
+    parse_first_param(params[next..params.len()], default_val)
+}
+
+priv fn apply_csi(mut w: WinState, final_b: u8, params: [u8]) {
+    let n = parse_first_param(params, 1u64)
+    match final_b {
+        'A' => w.row = if (w.row > n) { w.row - n } else { 0u64 }
+        'B' => {
+            let nr = w.row + n
+            w.row = if (nr < WIN_ROWS) { nr } else { WIN_ROWS - 1u64 }
+        }
+        'C' => {
+            let nc = w.col + n
+            w.col = if (nc < WIN_COLS) { nc } else { WIN_COLS - 1u64 }
+        }
+        'D' => w.col = if (w.col > n) { w.col - n } else { 0u64 }
+        'G' | '`' => {
+            let c = if (n > 0u64) { n - 1u64 } else { 0u64 }
+            w.col = if (c < WIN_COLS) { c } else { WIN_COLS - 1u64 }
+        }
+        'H' | 'f' => {
+            let r = if (n > 0u64) { n - 1u64 } else { 0u64 }
+            let c0 = parse_second_param(params, 1u64)
+            let c = if (c0 > 0u64) { c0 - 1u64 } else { 0u64 }
+            w.row = if (r < WIN_ROWS) { r } else { WIN_ROWS - 1u64 }
+            w.col = if (c < WIN_COLS) { c } else { WIN_COLS - 1u64 }
+        }
+        'K' => {
+            let mode = if (params.len() == 0u64) { 0u64 } else { parse_first_param(params, 0u64) }
+            let r0 = w.row * WIN_COLS
+            if (mode == 2u64) {
+                win_clear_range(mut w, r0, r0 + WIN_COLS)
+            } else if (mode == 1u64) {
+                win_clear_range(mut w, r0, r0 + w.col + 1u64)
+            } else {
+                win_clear_range(mut w, r0 + w.col, r0 + WIN_COLS)
+            }
+        }
+        'J' => {
+            let mode = if (params.len() == 0u64) { 0u64 } else { parse_first_param(params, 0u64) }
+            if (mode == 2u64 || mode == 3u64) {
+                win_clear_range(mut w, 0u64, WIN_ROWS * WIN_COLS)
+            } else if (mode == 1u64) {
+                win_clear_range(mut w, 0u64, win_idx(w) + 1u64)
+            } else {
+                win_clear_range(mut w, win_idx(w), WIN_ROWS * WIN_COLS)
+            }
+        }
+        'X' => {
+            let start = win_idx(w)
+            let row_end = (w.row + 1u64) * WIN_COLS
+            let end = if (start + n < row_end) { start + n } else { row_end }
+            win_clear_range(mut w, start, end)
+        }
+        _ => {}
+    }
+}
+
+/// Scans `bytes` through the bounded 200x48 virtual window and reports
+/// cell overwrite / repaint divergence.
+pub fn scan_repaint(bytes: [u8]) -> RepaintSummary {
+    let w = win_new()
+    let i: u64 = 0u64
+    let len = bytes.len()
+    while (i < len) {
+        let b = bytes[i]
+        if (b == ESC_BYTE && i + 1u64 < len) {
+            let nxt = bytes[i + 1u64]
+            if (nxt == '[') {
+                let p = i + 2u64
+                while (p < len && bytes[p] >= 0x30u8 && bytes[p] <= 0x3Fu8) { p += 1u64 }
+                let q = p
+                while (q < len && bytes[q] >= 0x20u8 && bytes[q] <= 0x2Fu8) { q += 1u64 }
+                if (q < len && bytes[q] >= 0x40u8 && bytes[q] <= 0x7Eu8) {
+                    apply_csi(mut w, bytes[q], bytes[i + 2u64..q])
+                    i = q + 1u64
+                    continue
+                }
+                i = q
+                continue
+            }
+            if (nxt == ']') {
+                let span = find_terminator(bytes, i + 2u64, true)
+                i = span.seq_end
+                continue
+            }
+            i += 2u64
+            continue
+        }
+        if (b == CR_BYTE) {
+            w.col = 0u64
+            i += 1u64
+            continue
+        }
+        if (b == LF_BYTE) {
+            w.col = 0u64
+            if (w.row + 1u64 < WIN_ROWS) { w.row += 1u64 }
+            i += 1u64
+            continue
+        }
+        if (b == BS_BYTE) {
+            if (w.col > 0u64) { w.col -= 1u64 }
+            i += 1u64
+            continue
+        }
+        if (b >= 0x20u8) {
+            win_write(mut w, b, i)
+        }
+        i += 1u64
+    }
+    RepaintSummary {
+        has_repaint: w.overwrites > 0u32
+        overwrite_count: w.overwrites
+        first_overwrite_src: w.first_src
+        first_overwrite_pos: w.first_pos
+        degraded: w.degraded
+    }
+}
