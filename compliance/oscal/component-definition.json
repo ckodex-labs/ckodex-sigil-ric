@@ -1,0 +1,156 @@
+{
+  "component-definition": {
+    "uuid": "dede6ce0-56e4-5fc2-a289-ccaa22ccb246",
+    "metadata": {
+      "title": "ckodex-safir-tokenizer Component Definition",
+      "last-modified": "2026-12-31T07:05:45Z",
+      "version": "0.4.0-77-g082e4ae",
+      "oscal-version": "1.2.3",
+      "roles": [
+        {
+          "id": "system-owner",
+          "title": "System Owner"
+        },
+        {
+          "id": "assessor",
+          "title": "Automated Governance Assessor"
+        },
+        {
+          "id": "author",
+          "title": "Engineering Team"
+        }
+      ],
+      "parties": [
+        {
+          "uuid": "8c3883c4-b047-5e34-980b-49c0dff5e031",
+          "type": "organization",
+          "name": "CKODEX Engineering",
+          "email-addresses": [
+            "security@ckodex.dev"
+          ]
+        }
+      ]
+    },
+    "components": [
+      {
+        "uuid": "705dd6f5-f3e3-51c2-a871-91888e018b9d",
+        "type": "software",
+        "title": "ckodex-safir-tokenizer",
+        "description": "Software repository ckodex-safir-tokenizer v0.4.0-77-g082e4ae governed by syft CycloneDX 1.7 SBOM and OSCAL 1.2.3.",
+        "purpose": "Implements repository functionality with supply-chain verification and compliance artifacts.",
+        "props": [
+          {
+            "name": "version",
+            "value": "0.4.0-77-g082e4ae"
+          },
+          {
+            "name": "sbom-generator",
+            "value": "syft"
+          }
+        ],
+        "control-implementations": [
+          {
+            "uuid": "4ac962b7-bd3f-5e06-99b3-b4669873963d",
+            "source": "urn:nist:sp800-53:rev5",
+            "description": "NIST SP 800-53 Rev. 5 controls enforced for ckodex-safir-tokenizer.",
+            "implemented-requirements": [
+              {
+                "uuid": "84ebcb07-ea92-51d9-afe8-90850f7a20ca",
+                "control-id": "cm-3",
+                "description": "ckodex-safir-tokenizer enforces control cm-3 via syft CycloneDX 1.7 SBOM grading (sbom-tools 0.5.0) and OSCAL 1.2.3 gates."
+              },
+              {
+                "uuid": "fe85be2f-c2ed-5f4b-b0ba-7bb69ed1c40f",
+                "control-id": "sa-11",
+                "description": "ckodex-safir-tokenizer enforces control sa-11 via syft CycloneDX 1.7 SBOM grading (sbom-tools 0.5.0) and OSCAL 1.2.3 gates."
+              },
+              {
+                "uuid": "ff1f9281-fcbd-5f75-86ab-18828005330a",
+                "control-id": "sa-15",
+                "description": "ckodex-safir-tokenizer enforces control sa-15 via syft CycloneDX 1.7 SBOM grading (sbom-tools 0.5.0) and OSCAL 1.2.3 gates."
+              },
+              {
+                "uuid": "12d29336-fb20-5b3e-9f9d-be353642ba17",
+                "control-id": "si-7",
+                "description": "ckodex-safir-tokenizer enforces control si-7 via syft CycloneDX 1.7 SBOM grading (sbom-tools 0.5.0) and OSCAL 1.2.3 gates."
+              },
+              {
+                "uuid": "8bfc62d4-8ced-561d-9d72-303b225774e2",
+                "control-id": "sc-13",
+                "description": "ckodex-safir-tokenizer enforces control sc-13 via syft CycloneDX 1.7 SBOM grading (sbom-tools 0.5.0) and OSCAL 1.2.3 gates."
+              },
+              {
+                "uuid": "359c9bc3-3ed6-5f20-b089-65a86f796dbf",
+                "control-id": "ac-4",
+                "description": "ckodex-safir-tokenizer enforces control ac-4 via syft CycloneDX 1.7 SBOM grading (sbom-tools 0.5.0) and OSCAL 1.2.3 gates."
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "back-matter": {
+      "resources": [
+        {
+          "uuid": "78673779-b9ba-56ec-b830-e9a8244102a3",
+          "title": "ckodex-safir-tokenizer CycloneDX 1.7 SBOM (syft, ML-DSA-87 signed)",
+          "description": "Authoritative syft-generated CycloneDX 1.7 SBOM signed with FIPS 204 ML-DSA-87 (JSF) and validated/graded with sbom-tools 0.5.0.",
+          "props": [
+            {
+              "name": "generator",
+              "value": "syft"
+            },
+            {
+              "name": "bom-format",
+              "value": "CycloneDX"
+            },
+            {
+              "name": "spec-version",
+              "value": "1.7"
+            },
+            {
+              "name": "sbom-tools-version",
+              "value": "0.5.0"
+            },
+            {
+              "name": "signature-algorithm",
+              "value": "ML-DSA-87"
+            },
+            {
+              "name": "signature-key-id",
+              "value": "sha384:460bd955e0af62284060b89ce316cd2a9770125407942014cfaac50b3e8a7416db03cd464c93ea8025a8e7c557b994ad"
+            },
+            {
+              "name": "component-count",
+              "value": "472"
+            },
+            {
+              "name": "quality-score",
+              "value": "93.06"
+            },
+            {
+              "name": "quality-grade",
+              "value": "A"
+            }
+          ],
+          "rlinks": [
+            {
+              "href": "../sbom/ckodex-safir-tokenizer.cdx.json",
+              "media-type": "application/vnd.cyclonedx+json",
+              "hashes": [
+                {
+                  "algorithm": "SHA-384",
+                  "value": "1a90436e09f3bd70e3faad6c2f781263f663e87614014042ac15b59066f7f697c3b94cf084a2433443135e00e5cc907a"
+                },
+                {
+                  "algorithm": "SHA-256",
+                  "value": "8d876d486a7f8a457c034ca099122632e064cf556a0f52e335049f8c393188e4"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -6,7 +6,7 @@
           "description": "The SBOM document this assessment examined. Every observation names it as a subject.",
           "document-ids": [
             {
-              "identifier": "urn:uuid:d8cb4d11-3d0b-4c5e-82bb-e389d2a400e7"
+              "identifier": "urn:uuid:214d1448-e44b-40f7-abd7-b09dc45062d3"
             }
           ],
           "props": [
@@ -17,7 +17,7 @@
             {
               "name": "sha256",
               "ns": "https://sbom.tools/ns/oscal",
-              "value": "15ddc3e1807477dc69b0ebd163733fdc5d21525d5ff94aa4e50e11e12f68a54e"
+              "value": "8d876d486a7f8a457c034ca099122632e064cf556a0f52e335049f8c393188e4"
             },
             {
               "name": "format",
@@ -37,7 +37,7 @@
             {
               "name": "component-count",
               "ns": "https://sbom.tools/ns/oscal",
-              "value": "474"
+              "value": "473"
             },
             {
               "name": "duplicate-components",
@@ -60,14 +60,14 @@
               "hashes": [
                 {
                   "algorithm": "SHA-256",
-                  "value": "15ddc3e1807477dc69b0ebd163733fdc5d21525d5ff94aa4e50e11e12f68a54e"
+                  "value": "8d876d486a7f8a457c034ca099122632e064cf556a0f52e335049f8c393188e4"
                 }
               ],
-              "href": "urn:uuid:d8cb4d11-3d0b-4c5e-82bb-e389d2a400e7"
+              "href": "urn:uuid:214d1448-e44b-40f7-abd7-b09dc45062d3"
             }
           ],
           "title": "ckodex-safir-tokenizer (CycloneDX 1.7 SBOM)",
-          "uuid": "93e95ef3-97ac-5218-84a7-2955568c98c8"
+          "uuid": "8a2c5d52-116e-549b-b68b-57e8d97ef8c2"
         }
       ]
     },
@@ -75,7 +75,7 @@
       "href": "urn:sbom-tools:assessment-plan:validation"
     },
     "metadata": {
-      "last-modified": "2026-12-31T06:52:24Z",
+      "last-modified": "2026-12-31T07:05:45Z",
       "oscal-version": "1.2.3",
       "title": "sbom-tools validation assessment results",
       "version": "0.5.0"
@@ -85,158 +85,16 @@
         "description": "Validation results for CISA 2026 Minimum Elements, derived only from the supplied SBOM.",
         "findings": [
           {
-            "description": "Overall verdict for CISA 2026 Minimum Elements: 1 error(s), 0 warning(s), 0 informational finding(s).",
+            "description": "Overall verdict for CISA 2026 Minimum Elements: 0 error(s), 0 warning(s), 0 informational finding(s).",
             "target": {
               "status": {
-                "state": "not-satisfied"
+                "state": "satisfied"
               },
               "target-id": "cisa-2026-compliance",
               "type": "objective-id"
             },
             "title": "CISA 2026 Minimum Elements compliance roll-up",
-            "uuid": "7d43858d-bfb3-5e24-933f-65ce36d1f5ef"
-          },
-          {
-            "description": "\\[CISA 2026\\] Component 'pillow' carries no cryptographic hash of the executable component artifact (explicitly indicate the value is unknown when the artifact is not available to the SBOM author)",
-            "links": [
-              {
-                "href": "https://www.cisa.gov/resources-tools/resources/2026-minimum-elements-software-bill-materials-sbom",
-                "rel": "help"
-              }
-            ],
-            "props": [
-              {
-                "name": "finding-id",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "sbomtools:v1:2f00cc82c1b111b4"
-              },
-              {
-                "name": "finding-key",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "cisa-2026|SBOM-CISA2026-HASH|pkg:pypi/pillow@13-0-0"
-              }
-            ],
-            "related-observations": [
-              {
-                "observation-uuid": "3fceb379-8d1a-5742-936f-a9460f30d0dd"
-              }
-            ],
-            "remarks": "Provide an ASCII-hexadecimal cryptographic hash of each executable component artifact; when the SBOM author lacks access to the artifact, explicitly indicate the value is unknown. CycloneDX: add components\\[\\].hashes\\[\\] entries with alg SHA-256, SHA-384 or SHA-512 and the content.",
-            "target": {
-              "status": {
-                "state": "not-satisfied"
-              },
-              "target-id": "sbom-cisa2026-hash",
-              "type": "objective-id"
-            },
-            "title": "SBOM-CISA2026-HASH",
-            "uuid": "214e2b33-f04a-5022-a406-907e42e10aa1"
-          }
-        ],
-        "local-definitions": {
-          "components": [
-            {
-              "description": "A component listed in the assessed SBOM.",
-              "props": [
-                {
-                  "name": "version",
-                  "value": "13.0.0"
-                },
-                {
-                  "name": "component-id",
-                  "ns": "https://sbom.tools/ns/oscal",
-                  "value": "pkg:pypi/pillow@13-0-0"
-                },
-                {
-                  "name": "component-type",
-                  "ns": "https://sbom.tools/ns/oscal",
-                  "value": "library"
-                }
-              ],
-              "status": {
-                "remarks": "The SBOM does not state the component's operational status.",
-                "state": "other"
-              },
-              "title": "pillow 13.0.0",
-              "type": "software",
-              "uuid": "4bea2362-6859-5303-95d1-9fd493e6e212"
-            }
-          ]
-        },
-        "observations": [
-          {
-            "collected": "2026-12-31T06:52:24Z",
-            "description": "\\[CISA 2026\\] Component 'pillow' carries no cryptographic hash of the executable component artifact (explicitly indicate the value is unknown when the artifact is not available to the SBOM author)",
-            "links": [
-              {
-                "href": "https://www.cisa.gov/resources-tools/resources/2026-minimum-elements-software-bill-materials-sbom",
-                "rel": "reference",
-                "text": "CISA 2026: Component Hash Value"
-              }
-            ],
-            "methods": [
-              "EXAMINE"
-            ],
-            "props": [
-              {
-                "name": "severity",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "error"
-              },
-              {
-                "name": "requirement",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "CISA 2026 Minimum Elements: Component Hash Value"
-              },
-              {
-                "name": "rule-id",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "SBOM-CISA2026-HASH"
-              },
-              {
-                "name": "sarif-rule-id",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "SBOM-CISA2026-HASH"
-              },
-              {
-                "name": "sbom-element",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "pillow"
-              },
-              {
-                "name": "component-id",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "pkg:pypi/pillow@13-0-0"
-              },
-              {
-                "name": "field",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "components[].hashes[]"
-              },
-              {
-                "class": "CisaMinimum2026",
-                "name": "standard-ref",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "Component Hash Value"
-              }
-            ],
-            "subjects": [
-              {
-                "subject-uuid": "93e95ef3-97ac-5218-84a7-2955568c98c8",
-                "title": "ckodex-safir-tokenizer (CycloneDX 1.7 SBOM)",
-                "type": "resource"
-              },
-              {
-                "subject-uuid": "4bea2362-6859-5303-95d1-9fd493e6e212",
-                "title": "pillow 13.0.0",
-                "type": "component"
-              }
-            ],
-            "title": "SBOM-CISA2026-HASH",
-            "types": [
-              "discovery"
-            ],
-            "uuid": "3fceb379-8d1a-5742-936f-a9460f30d0dd"
+            "uuid": "40cb6932-6605-5fd5-9ebd-27d2190b15dd"
           }
         ],
         "props": [
@@ -253,7 +111,7 @@
           {
             "name": "is-compliant",
             "ns": "https://sbom.tools/ns/oscal",
-            "value": "false"
+            "value": "true"
           },
           {
             "name": "applicability",
@@ -263,7 +121,7 @@
           {
             "name": "error-count",
             "ns": "https://sbom.tools/ns/oscal",
-            "value": "1"
+            "value": "0"
           },
           {
             "name": "warning-count",
@@ -283,7 +141,7 @@
           {
             "name": "score",
             "ns": "https://sbom.tools/ns/oscal",
-            "value": "49"
+            "value": "100"
           },
           {
             "name": "excluded-components",
@@ -299,9 +157,9 @@
             }
           ]
         },
-        "start": "2026-12-31T06:52:24Z",
+        "start": "2026-12-31T07:05:45Z",
         "title": "sbom-tools validation assessment — CISA 2026 Minimum Elements",
-        "uuid": "f7b527f0-e6b1-5e54-8779-dfb2cdaf7425"
+        "uuid": "9995e0b1-2e83-5696-8bc9-ede89a2af6b6"
       },
       {
         "description": "Validation results for NTIA Minimum Elements, derived only from the supplied SBOM.",
@@ -316,7 +174,7 @@
               "type": "objective-id"
             },
             "title": "NTIA Minimum Elements compliance roll-up",
-            "uuid": "67cd3ffd-9a1c-58ca-9c0c-88d6ba18c141"
+            "uuid": "31f013b0-2d36-5b12-b142-4066dc25feeb"
           }
         ],
         "props": [
@@ -379,15 +237,15 @@
             }
           ]
         },
-        "start": "2026-12-31T06:52:24Z",
+        "start": "2026-12-31T07:05:45Z",
         "title": "sbom-tools validation assessment — NTIA Minimum Elements",
-        "uuid": "bfe8e3e6-ddf4-5c63-adfe-1b44f8f90e2f"
+        "uuid": "c9aee32f-253c-5b2b-831b-6e8d99f76289"
       },
       {
         "description": "Validation results for NIST SSDF (SP 800-218), derived only from the supplied SBOM.",
         "findings": [
           {
-            "description": "Overall verdict for NIST SSDF (SP 800-218): 0 error(s), 1 warning(s), 0 informational finding(s).",
+            "description": "Overall verdict for NIST SSDF (SP 800-218): 0 error(s), 0 warning(s), 0 informational finding(s).",
             "target": {
               "status": {
                 "state": "satisfied"
@@ -396,114 +254,7 @@
               "type": "objective-id"
             },
             "title": "NIST SSDF (SP 800-218) compliance roll-up",
-            "uuid": "f857633b-0d48-52a7-a748-56a5e4283a71"
-          },
-          {
-            "description": "1/464 components (0%) missing cryptographic hashes for build integrity",
-            "links": [
-              {
-                "href": "https://doi.org/10.6028/NIST.SP.800-218",
-                "rel": "help"
-              }
-            ],
-            "props": [
-              {
-                "name": "finding-id",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "sbomtools:v1:da1ee13b336537eb"
-              },
-              {
-                "name": "finding-key",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "ssdf|SBOM-SSDF-PS2|document"
-              }
-            ],
-            "related-observations": [
-              {
-                "observation-uuid": "8f05dba4-d25c-520c-b4e0-a903047beec9"
-              }
-            ],
-            "remarks": "Follow NIST SP 800-218 SSDF practices: include tool provenance, source VCS references, build metadata, and cryptographic hashes for all components. CycloneDX: add components\\[\\].hashes\\[\\] entries with alg SHA-256, SHA-384 or SHA-512 and the content.",
-            "target": {
-              "status": {
-                "state": "not-satisfied"
-              },
-              "target-id": "sbom-ssdf-ps2",
-              "type": "objective-id"
-            },
-            "title": "SBOM-SSDF-PS2",
-            "uuid": "91178c6c-a99a-51cb-b29a-8021cf202f56"
-          }
-        ],
-        "observations": [
-          {
-            "collected": "2026-12-31T06:52:24Z",
-            "description": "1/464 components (0%) missing cryptographic hashes for build integrity",
-            "links": [
-              {
-                "href": "https://doi.org/10.6028/NIST.SP.800-218",
-                "rel": "reference",
-                "text": "NIST SSDF: PS.2"
-              }
-            ],
-            "methods": [
-              "EXAMINE"
-            ],
-            "props": [
-              {
-                "name": "severity",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "warning"
-              },
-              {
-                "name": "requirement",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "NIST SSDF PS.2: Build integrity — component hashes"
-              },
-              {
-                "name": "rule-id",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "SBOM-SSDF-PS2"
-              },
-              {
-                "name": "sarif-rule-id",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "SBOM-SSDF-PS2"
-              },
-              {
-                "name": "affected",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "1"
-              },
-              {
-                "name": "total",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "464"
-              },
-              {
-                "name": "field",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "components[].hashes[]"
-              },
-              {
-                "class": "NistSsdf",
-                "name": "standard-ref",
-                "ns": "https://sbom.tools/ns/oscal",
-                "value": "PS.2"
-              }
-            ],
-            "subjects": [
-              {
-                "subject-uuid": "93e95ef3-97ac-5218-84a7-2955568c98c8",
-                "title": "ckodex-safir-tokenizer (CycloneDX 1.7 SBOM)",
-                "type": "resource"
-              }
-            ],
-            "title": "SBOM-SSDF-PS2",
-            "types": [
-              "discovery"
-            ],
-            "uuid": "8f05dba4-d25c-520c-b4e0-a903047beec9"
+            "uuid": "032ed4ea-6f0a-5f46-8cbe-e9d8dc415d32"
           }
         ],
         "props": [
@@ -535,7 +286,7 @@
           {
             "name": "warning-count",
             "ns": "https://sbom.tools/ns/oscal",
-            "value": "1"
+            "value": "0"
           },
           {
             "name": "info-count",
@@ -550,7 +301,7 @@
           {
             "name": "score",
             "ns": "https://sbom.tools/ns/oscal",
-            "value": "99"
+            "value": "100"
           },
           {
             "name": "excluded-components",
@@ -566,11 +317,11 @@
             }
           ]
         },
-        "start": "2026-12-31T06:52:24Z",
+        "start": "2026-12-31T07:05:45Z",
         "title": "sbom-tools validation assessment — NIST SSDF (SP 800-218)",
-        "uuid": "47f0df07-fd0a-53d1-8952-5b20f328c252"
+        "uuid": "1af4f3c1-aba8-5da5-b4a5-2ea85f330469"
       }
     ],
-    "uuid": "16ca2b67-0c9b-58be-8962-cd71a285fb9e"
+    "uuid": "0cca06e2-f21a-5068-9876-09e376926d08"
   }
 }

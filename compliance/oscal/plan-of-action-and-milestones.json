@@ -1,0 +1,106 @@
+{
+  "plan-of-action-and-milestones": {
+    "uuid": "182e9799-888b-5821-8ce3-af2aef3e7705",
+    "metadata": {
+      "title": "ckodex-safir-tokenizer Plan of Action and Milestones (POA&M)",
+      "last-modified": "2026-12-31T07:05:45Z",
+      "version": "0.4.0-77-g082e4ae",
+      "oscal-version": "1.2.3",
+      "roles": [
+        {
+          "id": "system-owner",
+          "title": "System Owner"
+        },
+        {
+          "id": "assessor",
+          "title": "Automated Governance Assessor"
+        },
+        {
+          "id": "author",
+          "title": "Engineering Team"
+        }
+      ],
+      "parties": [
+        {
+          "uuid": "8c3883c4-b047-5e34-980b-49c0dff5e031",
+          "type": "organization",
+          "name": "CKODEX Engineering",
+          "email-addresses": [
+            "security@ckodex.dev"
+          ]
+        }
+      ]
+    },
+    "import-ssp": {
+      "href": "./system-security-plan.json"
+    },
+    "system-id": {
+      "identifier-type": "https://ietf.org/rfc/rfc4122",
+      "id": "7af03768-9d51-53f3-b450-39005dfc8ce7"
+    },
+    "poam-items": [],
+    "back-matter": {
+      "resources": [
+        {
+          "uuid": "78673779-b9ba-56ec-b830-e9a8244102a3",
+          "title": "ckodex-safir-tokenizer CycloneDX 1.7 SBOM (syft, ML-DSA-87 signed)",
+          "description": "Authoritative syft-generated CycloneDX 1.7 SBOM signed with FIPS 204 ML-DSA-87 (JSF) and validated/graded with sbom-tools 0.5.0.",
+          "props": [
+            {
+              "name": "generator",
+              "value": "syft"
+            },
+            {
+              "name": "bom-format",
+              "value": "CycloneDX"
+            },
+            {
+              "name": "spec-version",
+              "value": "1.7"
+            },
+            {
+              "name": "sbom-tools-version",
+              "value": "0.5.0"
+            },
+            {
+              "name": "signature-algorithm",
+              "value": "ML-DSA-87"
+            },
+            {
+              "name": "signature-key-id",
+              "value": "sha384:460bd955e0af62284060b89ce316cd2a9770125407942014cfaac50b3e8a7416db03cd464c93ea8025a8e7c557b994ad"
+            },
+            {
+              "name": "component-count",
+              "value": "472"
+            },
+            {
+              "name": "quality-score",
+              "value": "93.06"
+            },
+            {
+              "name": "quality-grade",
+              "value": "A"
+            }
+          ],
+          "rlinks": [
+            {
+              "href": "../sbom/ckodex-safir-tokenizer.cdx.json",
+              "media-type": "application/vnd.cyclonedx+json",
+              "hashes": [
+                {
+                  "algorithm": "SHA-384",
+                  "value": "1a90436e09f3bd70e3faad6c2f781263f663e87614014042ac15b59066f7f697c3b94cf084a2433443135e00e5cc907a"
+                },
+                {
+                  "algorithm": "SHA-256",
+                  "value": "8d876d486a7f8a457c034ca099122632e064cf556a0f52e335049f8c393188e4"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
