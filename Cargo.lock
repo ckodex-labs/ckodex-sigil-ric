@@ -2803,6 +2803,8 @@ name = "sigil-vt"
 version = "0.5.0"
 dependencies = [
  "libghostty-vt",
+ "serde_json",
+ "sha2",
  "sigil-core",
 ]
 

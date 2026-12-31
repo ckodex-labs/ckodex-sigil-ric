@@ -1,0 +1,75 @@
+/// Live E2 replay of all 64 rows of `blood-sigil-token-trajectory.jsonl` through
+/// `token_trajectory.analyze_trajectory` and `token_trajectory.compare_streams`.
+namespace token_trajectory
+
+priv fn line_has(line: str, needle: str) -> bool {
+    line.contains(needle)
+}
+
+priv fn parse_u8_after(line: str, key: str) -> u8 {
+    let idx = line.find(key) catch { NotFound => return 255u8 }
+    let pos = idx + key.len()
+    let acc: u64 = 0u64
+    let i = pos
+    while (i < line.len()) {
+        let b = line.byte(i)
+        if (b < '0' || b > '9') { break }
+        acc = acc * 10u64 + (b - '0').to_u64()
+        i += 1u64
+    }
+    acc.to_u8()
+}
+
+test "replay all 64 synced sigil_token_trajectory rows" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("../crates/sigil-tokenizer/tests/fixtures/blood-sigil-token-trajectory.jsonl")?
+        let lines = text.lines()
+        let count: u64 = 0u64
+        for i in 0u64..lines.len() {
+            let line = lines[i].trim()
+            if (line.len() == 0u64) { continue }
+            let stage_reg = line_has(line, "\"stage_reg\":true")
+            let trust_up = line_has(line, "\"trust_up\":true")
+            let taint_down = line_has(line, "\"taint_down\":true")
+            let ceiling_up = line_has(line, "\"ceiling_up\":true")
+            let span_exp = line_has(line, "\"span_exp\":true")
+            let diverged = line_has(line, "\"diverged\":true")
+            let want_mask = parse_u8_after(line, "\"violation_mask\":")
+            let want_valid = line_has(line, "\"valid\":true")
+            let want_ceil = parse_u8_after(line, "\"suggested_ceiling\":")
+
+            let pts = [
+                TrajectoryPoint {
+                    stage: 2u8
+                    raw_start: 4u64
+                    raw_end: 10u64
+                    token_id: 1u32
+                    trust: 1u8
+                    taint: 2u8
+                    ceiling: 1u8
+                    derived: false
+                },
+                TrajectoryPoint {
+                    stage: if (stage_reg) { 1u8 } else { 3u8 }
+                    raw_start: if (span_exp) { 0u64 } else { 4u64 }
+                    raw_end: if (span_exp) { 12u64 } else { 10u64 }
+                    token_id: 2u32
+                    trust: if (trust_up) { 2u8 } else { 1u8 }
+                    taint: if (taint_down) { 1u8 } else { 2u8 }
+                    ceiling: if (ceiling_up) { 3u8 } else { 1u8 }
+                    derived: false
+                },
+            ]
+            let summary = analyze_trajectory(pts)
+            assert summary.violation_mask == want_mask
+            assert summary.valid == want_valid
+
+            let lhs: Vec<u32> = [10u32, 20u32]
+            let rhs: Vec<u32> = if (diverged) { [10u32, 99u32] } else { [10u32, 20u32] }
+            let div = compare_streams(lhs, rhs)
+            assert div.suggested_ceiling == want_ceil
+            count += 1u64
+        }
+        assert count == 64u64
+    }
+}
