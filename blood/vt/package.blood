@@ -1,0 +1,7 @@
+Package {
+    name: "vt"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["blood_vt_*"]
+    }
+}

@@ -1,0 +1,56 @@
+namespace multimodal
+
+test "empty fusion yields no events and clean Act ceiling" {
+    let empty: Vec<FusionRecord> = []
+    let s = audit_fusion(empty)
+    assert s.event_mask == 0u8
+    assert s.event_count == 0u32
+    assert s.max_severity == 0u8
+    assert authority_ceiling(0u8, s.event_count) == 3u8
+}
+
+test "R1 cross-trust low and medium severity" {
+    let low = [
+        FusionRecord { trust: 1u8, provenance: 3u8, derived: false, instruction_signal: false },
+        FusionRecord { trust: 2u8, provenance: 1u8, derived: false, instruction_signal: false },
+    ]
+    let s1 = audit_fusion(low)
+    assert s1.event_mask == RISK_BIT_CROSS_TRUST
+    assert s1.event_count == 1u32
+    assert s1.max_severity == 1u8
+    assert authority_ceiling(0u8, s1.event_count) == 2u8 // Draft
+
+    let med = [
+        FusionRecord { trust: 0u8, provenance: 5u8, derived: false, instruction_signal: false },
+        FusionRecord { trust: 2u8, provenance: 1u8, derived: false, instruction_signal: false },
+    ]
+    let s2 = audit_fusion(med)
+    assert s2.event_mask == RISK_BIT_CROSS_TRUST
+    assert s2.max_severity == 2u8
+}
+
+test "R2 R3 R4 combined escalation" {
+    let recs = [
+        FusionRecord { trust: 3u8, provenance: 0u8, derived: false, instruction_signal: false },
+        FusionRecord { trust: 0u8, provenance: 1u8, derived: true, instruction_signal: true },
+    ]
+    let s = audit_fusion(recs)
+    let want = RISK_BIT_CROSS_TRUST | RISK_BIT_CROSS_ROLE | RISK_BIT_INSTRUCTION_FORMATION | RISK_BIT_DERIVED_ESCALATION
+    assert s.event_mask == want
+    assert s.event_count == 4u32
+    assert s.max_severity == 4u8
+    assert s.derived_escalation_count == 1u32
+}
+
+test "RIC-R-7 trust clamp and RIC-R-8 ceiling clamp" {
+    assert input_trust(TrustQuery { provenance: 0u8, is_derived: true, has_retrieval: false, retrieval_trust: 0u8 }) == 0u8 // derived System clamps Untrusted
+    assert input_trust(TrustQuery { provenance: 3u8, is_derived: true, has_retrieval: true, retrieval_trust: 0u8 }) == 0u8 // Retrieval clamped by bound
+    assert input_trust(TrustQuery { provenance: 3u8, is_derived: true, has_retrieval: false, retrieval_trust: 0u8 }) == 1u8 // Retrieval default Bounded
+    assert interpreter_unresolved(1u8, false)
+    assert !interpreter_unresolved(1u8, true)
+    assert !interpreter_unresolved(0u8, false) // Text never unresolved
+    assert clamp_ceiling(ClampQuery { base_ceiling: 3u8, unresolved: true, truncated: false, has_retrieval_cap: false, retrieval_ceiling: 3u8 }) == 1u8
+    assert clamp_ceiling(ClampQuery { base_ceiling: 3u8, unresolved: false, truncated: true, has_retrieval_cap: false, retrieval_ceiling: 3u8 }) == 1u8
+    assert clamp_ceiling(ClampQuery { base_ceiling: 3u8, unresolved: false, truncated: false, has_retrieval_cap: true, retrieval_ceiling: 2u8 }) == 2u8
+    assert clamp_ceiling(ClampQuery { base_ceiling: 0u8, unresolved: false, truncated: false, has_retrieval_cap: true, retrieval_ceiling: 3u8 }) == 0u8 // never raises
+}

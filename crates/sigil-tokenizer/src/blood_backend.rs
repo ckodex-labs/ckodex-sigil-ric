@@ -117,10 +117,6 @@ impl BloodHandle {
         Ok(Self(Mutex::new(handle)))
     }
 
-    #[cfg(test)]
-    pub(crate) fn raw(&self) -> u64 {
-        *self.0.lock().expect("blood tokenizer handle mutex")
-    }
 
     fn read_token_buf(&self, buf: u64, len: u64) -> Result<Vec<ZigTokenSpan>, ZigTokenizerError> {
         let _guard = TokenBufGuard(buf);

@@ -189,54 +189,27 @@ fn c_abi_single_token_and_decode_null_and_empty_slices() {
 #[cfg(feature = "blood-backend")]
 #[test]
 fn blood_c_abi_null_and_empty_slices() {
-    let tok = cl100k();
-    let handle = tok.handle.raw();
-    let (mut buf, mut len) = (0u64, 0u64);
-    let mut out_handle = 0u64;
-    let mut id = 0u32;
-    // SAFETY: verifies Blood's generated C ABI rejects `(NULL, n > 0)` via trap code
-    // and accepts `(NULL, 0)` as empty slices without UB.
+    let enc = b"cl100k_base";
+    let (mut handle, mut out_handle, mut buf, mut len, mut id) = (0u64, 0u64, 0u64, 0u64, 0u32);
+    // SAFETY: owns a private Blood handle (never racing with the shared cache),
+    // verifies `(NULL, n > 0)` traps and `(NULL, 0)` succeeds as empty slice.
     unsafe {
-        let rc = blood_backend::blood_tiktoken_open(std::ptr::null(), 3, &mut out_handle);
-        assert_eq!(blood_backend::check_rc(rc), Err(ZigTokenizerError::InvalidInput));
-        let rc = blood_backend::blood_tiktoken_encode_ordinary(
-            handle,
-            std::ptr::null(),
-            0,
-            &mut buf,
-            &mut len,
-        );
-        assert_eq!(blood_backend::check_rc(rc), Ok(()));
-        assert_eq!((buf, len), (0, 0));
-        let rc = blood_backend::blood_tiktoken_encode_ordinary(
-            handle,
-            std::ptr::null(),
-            1,
-            &mut buf,
-            &mut len,
-        );
-        assert_eq!(blood_backend::check_rc(rc), Err(ZigTokenizerError::InvalidInput));
-        let rc = blood_backend::blood_tiktoken_encode_piece(
-            handle,
-            std::ptr::null(),
-            0,
-            &mut buf,
-            &mut len,
-        );
-        assert_eq!(blood_backend::check_rc(rc), Ok(()));
-        assert_eq!((buf, len), (0, 0));
-        let rc = blood_backend::blood_tiktoken_encode_single_token(handle, std::ptr::null(), 0, &mut id);
-        assert_eq!(rc, 3);
-        let rc = blood_backend::blood_tiktoken_decode_bytes(
-            handle,
-            std::ptr::null(),
-            0,
-            &mut buf,
-            &mut len,
-        );
-        assert_eq!(blood_backend::check_rc(rc), Ok(()));
-        assert_eq!((buf, len), (0, 0));
+        let bad_open = blood_backend::blood_tiktoken_open(std::ptr::null(), 3, &mut out_handle);
+        assert_eq!(blood_backend::check_rc(bad_open), Err(ZigTokenizerError::InvalidInput));
+        let ok_open = blood_backend::blood_tiktoken_open(enc.as_ptr(), enc.len(), &mut handle);
+        assert_eq!(blood_backend::check_rc(ok_open), Ok(()));
+        assert_ne!(handle, 0);
+        let r = blood_backend::blood_tiktoken_encode_ordinary(handle, std::ptr::null(), 0, &mut buf, &mut len);
+        assert_eq!((blood_backend::check_rc(r), buf, len), (Ok(()), 0, 0));
+        let r = blood_backend::blood_tiktoken_encode_ordinary(handle, std::ptr::null(), 1, &mut buf, &mut len);
+        assert_eq!(blood_backend::check_rc(r), Err(ZigTokenizerError::InvalidInput));
+        let r = blood_backend::blood_tiktoken_encode_piece(handle, std::ptr::null(), 0, &mut buf, &mut len);
+        assert_eq!((blood_backend::check_rc(r), buf, len), (Ok(()), 0, 0));
+        assert_eq!(blood_backend::blood_tiktoken_encode_single_token(handle, std::ptr::null(), 0, &mut id), 3);
+        let r = blood_backend::blood_tiktoken_decode_bytes(handle, std::ptr::null(), 0, &mut buf, &mut len);
+        assert_eq!((blood_backend::check_rc(r), buf, len), (Ok(()), 0, 0));
         blood_backend::blood_tiktoken_free_tokens(0);
         blood_backend::blood_tiktoken_free_bytes(0);
+        blood_backend::blood_tiktoken_close(handle);
     }
 }

@@ -1,0 +1,24 @@
+/// C ABI exports for `blood/token_trajectory`. Zero `std.Unsafe`.
+namespace token_trajectory
+
+@export("blood_tt_analyze_trajectory")
+pub fn ffi_analyze_trajectory(points: [TrajectoryPoint], mut out: TrajectorySummary) -> i32 {
+    out = analyze_trajectory(points)
+    0
+}
+
+@export("blood_tt_compare_streams")
+pub fn ffi_compare_streams(lhs: [u32], rhs: [u32], mut out: StreamDivergence) -> i32 {
+    out = compare_streams(lhs, rhs)
+    0
+}
+
+@export("blood_tt_trajectory_sha384")
+pub fn ffi_trajectory_sha384(points: [TrajectoryPoint], mut out_digest: [u8]) -> i32 {
+    if (out_digest.len() < 48u64) { return 1 }
+    let digest = trajectory_sha384(points)
+    for i in 0u64..48u64 {
+        out_digest[i] = digest[i]
+    }
+    0
+}

@@ -1,0 +1,270 @@
+/// Pure-Blood port of `crates/sigil-vt/src/{osc,parser}.rs`.
+/// Exact parity for ghostty-aligned OSC classification, ECMA-48 CSI command
+/// decoding, SGR conceal detection, and ST/BEL terminator framing.
+namespace vt
+
+priv const ESC: u8 = 0x1Bu8
+priv const BEL: u8 = 0x07u8
+priv const C1_ST: u8 = 0x9Cu8
+
+@repr(C) @derive(Copy, Eq)
+pub struct TermSpan {
+    pub payload_end: u64
+    pub seq_end: u64
+}
+
+pub fn parse_u16_digits(field: [u8]) -> Option<u16> {
+    if (field.len() == 0u64) { return .None }
+    let acc: u32 = 0u32
+    for i in 0u64..field.len() {
+        let b = field[i]
+        if (b < '0' || b > '9') { return .None }
+        acc = acc * 10u32 + (b - '0').to_u32()
+        if (acc > 65535u32) { return .None }
+    }
+    .Some(acc.to_u16())
+}
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if (a.len() != b.len()) { return false }
+    for i in 0u64..a.len() {
+        if (a[i] != b[i]) { return false }
+    }
+    true
+}
+
+priv fn next_field(bytes: [u8], start: u64, sep: u8) -> (u64, u64) {
+    let i = start
+    while (i < bytes.len() && bytes[i] != sep) { i += 1 }
+    let next = if (i < bytes.len()) { i + 1 } else { bytes.len() }
+    (i, next)
+}
+
+priv fn has_id_param(params: [u8]) -> bool {
+    let pos: u64 = 0u64
+    let n = params.len()
+    while (pos < n) {
+        let (end, next) = next_field(params, pos, ':')
+        let seg = params[pos..end]
+        if (seg.len() >= 3u64 && seg[0] == 'i' && seg[1] == 'd' && seg[2] == '=') {
+            return true
+        }
+        if (next == pos) { break }
+        pos = next
+        if (end == n) { break }
+    }
+    false
+}
+
+priv fn classify_hyperlink(payload: [u8], after_sel: u64) -> str {
+    if (after_sel > payload.len()) { return "hyperlink_end" }
+    let (p_end, u_start) = next_field(payload, after_sel, ';')
+    let params = payload[after_sel..p_end]
+    let uri = if (p_end < payload.len()) {
+        let (u_end, _next) = next_field(payload, u_start, ';')
+        payload[u_start..u_end]
+    } else {
+        payload[payload.len()..payload.len()]
+    }
+    if (uri.len() > 0u64 || has_id_param(params)) {
+        "hyperlink_start"
+    } else {
+        "hyperlink_end"
+    }
+}
+
+priv fn classify_osc9(payload: [u8], after_sel: u64) -> str {
+    if (after_sel >= payload.len()) { return "show_desktop_notification" }
+    let (end, _next) = next_field(payload, after_sel, ';')
+    let sub = payload[after_sel..end]
+    let .Some(n) = parse_u16_digits(sub) else { return "show_desktop_notification" }
+    match n {
+        1u16 => "conemu_sleep"
+        2u16 => "conemu_show_message_box"
+        3u16 => "conemu_change_tab_title"
+        4u16 => "conemu_progress_report"
+        5u16 => "conemu_wait_input"
+        6u16 => "conemu_gui_macro"
+        7u16 => "conemu_run_process"
+        8u16 => "conemu_output_environment_variable"
+        10u16 => "conemu_xterm_emulation"
+        11u16 => "conemu_comment"
+        12u16 => "semantic_prompt"
+        _ => "show_desktop_notification"
+    }
+}
+
+priv fn classify_rxvt(payload: [u8], has_second: bool, after_sel: u64) -> str {
+    if (!has_second) { return "rxvt_extension" }
+    let (end, _next) = next_field(payload, after_sel, ';')
+    if (bytes_eq(payload[after_sel..end], ['n', 'o', 't', 'i', 'f', 'y'])) {
+        "show_desktop_notification"
+    } else {
+        "rxvt_extension"
+    }
+}
+
+priv fn classify_iterm2(payload: [u8], after_sel: u64) -> str {
+    if (after_sel >= payload.len()) { return "iterm2_extension" }
+    let (kv_end, _next) = next_field(payload, after_sel, ';')
+    let kv = payload[after_sel..kv_end]
+    let (k_end, _k_next) = next_field(kv, 0u64, '=')
+    let key = kv[0..k_end]
+    if (bytes_eq(key, ['C', 'o', 'p', 'y'])) { return "clipboard_contents" }
+    if (bytes_eq(key, ['C', 'u', 'r', 'r', 'e', 'n', 't', 'D', 'i', 'r'])) { return "report_pwd" }
+    "iterm2_extension"
+}
+
+/// Exact port of `crates/sigil-vt/src/osc.rs::classify_osc`.
+pub fn classify_osc(payload: [u8]) -> str {
+    let (sel_end, after_sel) = next_field(payload, 0u64, ';')
+    let has_second = sel_end < payload.len()
+    let .Some(sel) = parse_u16_digits(payload[0..sel_end]) else { return "unclassified" }
+    match sel {
+        52u16 => "clipboard_contents"
+        8u16 => classify_hyperlink(payload, if (has_second) { after_sel } else { payload.len() })
+        9u16 => classify_osc9(payload, if (has_second) { after_sel } else { payload.len() })
+        0u16 | 2u16 => "change_window_title"
+        1u16 => "change_window_icon"
+        7u16 => "report_pwd"
+        777u16 => classify_rxvt(payload, has_second, after_sel)
+        1337u16 => classify_iterm2(payload, if (has_second) { after_sel } else { payload.len() })
+        5522u16 => "kitty_clipboard_protocol"
+        21u16 => "kitty_color_protocol"
+        66u16 => "kitty_text_sizing"
+        72u16 => "kitty_dnd_protocol"
+        133u16 => "semantic_prompt"
+        3008u16 => "context_signal"
+        x if (x == 4u16 || x == 5u16 || (x >= 10u16 && x <= 19u16) || x == 104u16 || (x >= 110u16 && x <= 119u16)) => "color_operation"
+        _ => "unclassified"
+    }
+}
+
+priv fn csi_introducer_len(seq: [u8]) -> u64 {
+    if (seq.len() >= 2u64 && seq[0] == ESC && seq[1] == '[') { return 2u64 }
+    if (seq.len() >= 2u64 && seq[0] == 0xC2u8 && seq[1] == 0x9Bu8) { return 2u64 }
+    1u64
+}
+
+priv fn contains_byte(bs: [u8], needle: u8) -> bool {
+    for i in 0u64..bs.len() {
+        if (bs[i] == needle) { return true }
+    }
+    false
+}
+
+/// Exact port of `crates/sigil-vt/src/parser.rs::sgr_conceals`.
+pub fn sgr_conceals(params: [u8]) -> bool {
+    let pos: u64 = 0u64
+    let n = params.len()
+    while (pos <= n) {
+        let (end, next) = next_field(params, pos, ';')
+        let part = params[pos..end]
+        if (!contains_byte(part, ':')) {
+            if parse_u16_digits(part) is .Some(v) {
+                if (v == 8u16) { return true }
+                if (v == 38u16 || v == 48u16 || v == 58u16) {
+                    if (end < n) {
+                        let (e2, n2) = next_field(params, next, ';')
+                        if parse_u16_digits(params[next..e2]) is .Some(sub) {
+                            if (sub == 5u16) {
+                                // Skip color index token
+                                if (e2 < n) {
+                                    let (_e3, n3) = next_field(params, n2, ';')
+                                    pos = n3
+                                    continue
+                                }
+                            } else if (sub == 2u16) {
+                                // Skip up to 3 RGB tokens
+                                let cur = n2
+                                let skip: u64 = 0u64
+                                while (skip < 3u64 && cur <= n) {
+                                    let (es, ns) = next_field(params, cur, ';')
+                                    cur = ns
+                                    skip += 1u64
+                                    if (es == n) { return false }
+                                }
+                                pos = cur
+                                continue
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (end == n) { break }
+        pos = next
+    }
+    false
+}
+
+priv fn mode_command(params: [u8]) -> str {
+    if (bytes_eq(params, ['4'])) { return "insert_mode" }
+    if (bytes_eq(params, ['?', '7'])) { return "decawm" }
+    if (bytes_eq(params, ['?', '6'])) { return "origin_mode" }
+    if (bytes_eq(params, ['?', '6', '9'])) { return "declrmm" }
+    if (bytes_eq(params, ['?', '3'])) { return "column_mode" }
+    if (bytes_eq(params, ['2', '0'])) { return "linefeed_mode" }
+    if (bytes_eq(params, ['?', '2', '5'])) { return "cursor_visibility" }
+    if (bytes_eq(params, ['?', '4', '7']) || bytes_eq(params, ['?', '1', '0', '4', '7']) || bytes_eq(params, ['?', '1', '0', '4', '9'])) {
+        return "alt_screen"
+    }
+    "set_reset_mode"
+}
+
+/// Exact port of `crates/sigil-vt/src/parser.rs::csi_command`.
+pub fn csi_command(seq: [u8]) -> str {
+    let skip = csi_introducer_len(seq)
+    if (skip >= seq.len()) { return "csi_unknown" }
+    let final_b = seq[seq.len() - 1u64]
+    let params = seq[skip..seq.len() - 1u64]
+    match final_b {
+        'K' => "erase_line"
+        'J' => if (bytes_eq(params, ['3'])) { "erase_scrollback" } else { "erase_display" }
+        'X' => "erase_chars"
+        'm' => if (sgr_conceals(params)) { "sgr_conceal" } else { "sgr" }
+        'H' | 'f' => "cursor_position"
+        'A' => "cursor_up"
+        'B' => "cursor_down"
+        'C' => "cursor_forward"
+        'D' => "cursor_back"
+        'E' => "cursor_next_line"
+        'F' => "cursor_prev_line"
+        'G' | '`' => "cursor_column"
+        'd' => "cursor_row"
+        'S' => "scroll_up"
+        'T' => "scroll_down"
+        'L' => "insert_lines"
+        'M' => "delete_lines"
+        'P' => "delete_chars"
+        '@' => "insert_chars"
+        'r' => "scroll_region"
+        'h' | 'l' => mode_command(params)
+        's' => "save_cursor"
+        'u' => "restore_cursor"
+        _ => "csi_unknown"
+    }
+}
+
+/// Exact port of `crates/sigil-vt/src/parser.rs::find_terminator`.
+pub fn find_terminator(bytes: [u8], start: u64, stop_on_bel: bool) -> TermSpan {
+    let i = start
+    let n = bytes.len()
+    while (i < n) {
+        let b = bytes[i]
+        if (stop_on_bel && b == BEL) {
+            return TermSpan { payload_end: i, seq_end: i + 1u64 }
+        }
+        if (b == ESC && i + 1u64 < n && bytes[i + 1u64] == '\\') {
+            return TermSpan { payload_end: i, seq_end: i + 2u64 }
+        }
+        if (b == 0xC2u8 && i + 1u64 < n && bytes[i + 1u64] == 0x9Cu8) {
+            return TermSpan { payload_end: i, seq_end: i + 2u64 }
+        }
+        if (b == C1_ST) {
+            return TermSpan { payload_end: i, seq_end: i + 1u64 }
+        }
+        i += 1u64
+    }
+    TermSpan { payload_end: n, seq_end: n }
+}

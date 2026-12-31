@@ -1,0 +1,67 @@
+namespace token_trajectory
+
+test "valid monotonic trajectory passes with tightest lattice bounds" {
+    let pts = [
+        TrajectoryPoint { stage: 0u8, raw_start: 0u64, raw_end: 20u64, token_id: 1u32, trust: 2u8, taint: 0u8, ceiling: 3u8, derived: false },
+        TrajectoryPoint { stage: 2u8, raw_start: 2u64, raw_end: 18u64, token_id: 2u32, trust: 1u8, taint: 2u8, ceiling: 2u8, derived: true },
+        TrajectoryPoint { stage: 3u8, raw_start: 4u64, raw_end: 12u64, token_id: 3u32, trust: 0u8, taint: 3u8, ceiling: 1u8, derived: true },
+    ]
+    let s = analyze_trajectory(pts)
+    assert s.valid
+    assert s.violation_mask == 0u8
+    assert s.steps == 3u32
+    assert s.final_trust == 0u8
+    assert s.final_taint == 3u8
+    assert s.final_ceiling == 1u8
+    assert s.span_start == 4u64 && s.span_end == 12u64
+    assert s.saw_derived
+}
+
+test "trajectory catches all 5 monotonicity violations" {
+    let pts = [
+        TrajectoryPoint { stage: 3u8, raw_start: 4u64, raw_end: 10u64, token_id: 1u32, trust: 1u8, taint: 3u8, ceiling: 1u8, derived: true },
+        TrajectoryPoint { stage: 1u8, raw_start: 0u64, raw_end: 12u64, token_id: 2u32, trust: 2u8, taint: 1u8, ceiling: 3u8, derived: false },
+    ]
+    let s = analyze_trajectory(pts)
+    assert !s.valid
+    let all = VIOL_TRUST_ESCALATION | VIOL_TAINT_DECAY | VIOL_CEILING_RAISE | VIOL_STAGE_REGRESSION | VIOL_SPAN_EXPANDED
+    assert s.violation_mask == all
+    assert s.final_trust == 1u8
+    assert s.final_taint == 3u8
+    assert s.final_ceiling == 1u8
+}
+
+test "compare_streams handles identical, interior edit, and prefix/length delta" {
+    let a: Vec<u32> = [10u32, 20u32, 30u32, 40u32]
+    let same = compare_streams(a, a)
+    assert same.identical && !same.has_divergence && same.suggested_ceiling == 3u8
+
+    let b: Vec<u32> = [10u32, 99u32, 100u32, 40u32]
+    let mid = compare_streams(a, b)
+    assert !mid.identical && mid.has_divergence
+    assert mid.first_diff_index == 1u64
+    assert mid.common_prefix == 1u64
+    assert mid.common_suffix == 1u64
+    assert mid.delta_tokens == 2u64
+    assert mid.suggested_ceiling == 1u8
+
+    let c: Vec<u32> = [10u32, 20u32]
+    let pref = compare_streams(a, c)
+    assert pref.first_diff_index == 2u64
+    assert pref.common_suffix == 0u64
+    assert pref.delta_tokens == 2u64
+}
+
+test "trajectory_sha384 is deterministic and sensitive to changes" {
+    let p1 = [
+        TrajectoryPoint { stage: 0u8, raw_start: 0u64, raw_end: 5u64, token_id: 7u32, trust: 2u8, taint: 0u8, ceiling: 3u8, derived: false },
+    ]
+    let p2 = [
+        TrajectoryPoint { stage: 0u8, raw_start: 0u64, raw_end: 5u64, token_id: 8u32, trust: 2u8, taint: 0u8, ceiling: 3u8, derived: false },
+    ]
+    let h1 = trajectory_sha384(p1)
+    let h1b = trajectory_sha384(p1)
+    let h2 = trajectory_sha384(p2)
+    assert std.enc.hex_str(h1) == std.enc.hex_str(h1b)
+    assert std.enc.hex_str(h1) != std.enc.hex_str(h2)
+}

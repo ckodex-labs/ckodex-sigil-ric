@@ -1,0 +1,7 @@
+Package {
+    name: "multimodal"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["blood_mm_*"]
+    }
+}

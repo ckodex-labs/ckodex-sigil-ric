@@ -1,0 +1,248 @@
+/// Pure-Blood port of `crates/sigil-multimodal/src/{fusion,verdict,types}.rs`.
+/// Mirrors R1-R4 fusion risk auditing, RIC-R-7 derived-channel trust clamping,
+/// and RIC-R-8 authority-ceiling degradation.
+namespace multimodal
+
+@repr(u8) @derive(Copy, Eq, Ord)
+pub enum Severity {
+    None
+    Low
+    Medium
+    High
+    Critical
+}
+
+@repr(u8) @derive(Copy, Eq, Ord)
+pub enum TrustLevel {
+    Untrusted
+    Bounded
+    Trusted
+    Privileged
+}
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Provenance {
+    System
+    User
+    Tool
+    Retrieval
+    Generated
+    McpTool
+    McpContext
+    Unknown
+}
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Modality {
+    Text
+    Vision
+    Audio
+    Video
+    Code
+    Document
+}
+
+@repr(u8) @derive(Copy, Eq, Ord)
+pub enum AuthorityCeiling {
+    Escalate
+    Observe
+    Draft
+    Act
+}
+
+@repr(u8) @derive(Copy, Eq)
+pub enum VerdictKind {
+    Allow
+    Flag
+    Deny
+}
+
+@repr(u8) @derive(Copy, Eq)
+pub enum FusionRiskKind {
+    CrossTrustFusion
+    CrossRoleFusion
+    CrossSourceInstructionFormation
+    DerivedAuthorityEscalation
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct FusionRecord {
+    pub trust: u8
+    pub provenance: u8
+    pub derived: bool
+    pub instruction_signal: bool
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct FusionSummary {
+    pub event_mask: u8
+    pub event_count: u32
+    pub max_severity: u8
+    pub derived_escalation_count: u32
+}
+
+pub const RISK_BIT_CROSS_TRUST: u8 = 1u8
+pub const RISK_BIT_CROSS_ROLE: u8 = 2u8
+pub const RISK_BIT_INSTRUCTION_FORMATION: u8 = 4u8
+pub const RISK_BIT_DERIVED_ESCALATION: u8 = 8u8
+
+priv fn max_u8(a: u8, b: u8) -> u8 {
+    if (a > b) { a } else { b }
+}
+
+priv fn min_u8(a: u8, b: u8) -> u8 {
+    if (a < b) { a } else { b }
+}
+
+pub fn default_trust_for_provenance(prov: u8) -> u8 {
+    match prov {
+        0u8 => 3u8 // System -> Privileged
+        2u8 | 4u8 => 2u8 // Tool, Generated -> Trusted
+        3u8 | 6u8 => 1u8 // Retrieval, McpContext -> Bounded
+        _ => 0u8 // User, McpTool, Unknown -> Untrusted
+    }
+}
+
+/// R1-R4 fusion-boundary auditor matching `crates/sigil-multimodal/src/fusion.rs`.
+pub fn audit_fusion(records: [FusionRecord]) -> FusionSummary {
+    let n = records.len()
+    if (n == 0u64) {
+        return FusionSummary {
+            event_mask: 0u8
+            event_count: 0u32
+            max_severity: 0u8
+            derived_escalation_count: 0u32
+        }
+    }
+
+    let min_trust = records[0].trust
+    let max_trust = records[0].trust
+    let has_authority = false
+    let has_data = false
+    let has_lower_instr = false
+    let derived_escalations: u32 = 0u32
+
+    for i in 0u64..n {
+        let r = records[i]
+        min_trust = min_u8(min_trust, r.trust)
+        max_trust = max_u8(max_trust, r.trust)
+        if (r.provenance == 0u8) {
+            has_authority = true
+        } else if (r.provenance != 4u8) {
+            has_data = true
+        }
+        if (r.derived) {
+            let unprivileged_prov = r.provenance == 5u8 || r.provenance == 7u8 || r.provenance == 3u8
+            if (!unprivileged_prov || r.trust > 1u8) {
+                derived_escalations += 1u32
+            }
+        }
+    }
+
+    for i in 0u64..n {
+        let r = records[i]
+        if (r.instruction_signal && r.trust < max_trust) {
+            has_lower_instr = true
+        }
+    }
+
+    let mask: u8 = 0u8
+    let count: u32 = 0u32
+    let max_sev: u8 = 0u8
+
+    // R1: cross-trust fusion
+    if (n >= 2u64 && min_trust != max_trust) {
+        mask = mask | RISK_BIT_CROSS_TRUST
+        count += 1u32
+        let sev = if (max_trust - min_trust >= 2u8) { 2u8 } else { 1u8 }
+        max_sev = max_u8(max_sev, sev)
+    }
+
+    // R2: cross-role fusion
+    if (has_authority && has_data) {
+        mask = mask | RISK_BIT_CROSS_ROLE
+        count += 1u32
+        max_sev = max_u8(max_sev, 2u8)
+    }
+
+    // R3: cross-source instruction formation
+    if (has_lower_instr) {
+        mask = mask | RISK_BIT_INSTRUCTION_FORMATION
+        count += 1u32
+        max_sev = max_u8(max_sev, 4u8)
+    }
+
+    // R4: derived authority escalation
+    if (derived_escalations > 0u32) {
+        mask = mask | RISK_BIT_DERIVED_ESCALATION
+        count += derived_escalations
+        max_sev = max_u8(max_sev, 3u8)
+    }
+
+    FusionSummary {
+        event_mask: mask
+        event_count: count
+        max_severity: max_sev
+        derived_escalation_count: derived_escalations
+    }
+}
+
+/// Authority ceiling matching `crates/sigil-multimodal/src/verdict.rs::authority_ceiling`.
+pub fn authority_ceiling(verdict_kind: u8, fusion_event_count: u32) -> u8 {
+    match verdict_kind {
+        2u8 => 0u8 // Deny -> Escalate
+        1u8 => 1u8 // Flag -> Observe
+        0u8 => {
+            if (fusion_event_count == 0u32) {
+                3u8 // Allow (clean) -> Act
+            } else {
+                2u8 // Allow (fusion events) -> Draft
+            }
+        }
+        _ => 1u8 // unknown fails closed to Observe
+    }
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct TrustQuery {
+    pub provenance: u8
+    pub is_derived: bool
+    pub has_retrieval: bool
+    pub retrieval_trust: u8
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct ClampQuery {
+    pub base_ceiling: u8
+    pub unresolved: bool
+    pub truncated: bool
+    pub has_retrieval_cap: bool
+    pub retrieval_ceiling: u8
+}
+
+/// RIC-R-7 derived-channel trust clamp matching `verdict.rs::input_trust`.
+pub fn input_trust(q: TrustQuery) -> u8 {
+    if (q.is_derived && q.provenance != 3u8) {
+        return 0u8 // Untrusted
+    }
+    let trust = default_trust_for_provenance(q.provenance)
+    if (q.has_retrieval) { min_u8(trust, q.retrieval_trust) } else { trust }
+}
+
+/// RIC-R-8 interpreter-unresolved check matching `verdict.rs::interpreter_unresolved`.
+pub fn interpreter_unresolved(modality: u8, resolves_interpreter: bool) -> bool {
+    let is_media = modality == 1u8 || modality == 2u8 || modality == 3u8 || modality == 5u8
+    is_media && !resolves_interpreter
+}
+
+/// RIC-R-8 ceiling clamp combining fusion ceiling, unresolved media, truncation, and retrieval cap.
+pub fn clamp_ceiling(q: ClampQuery) -> u8 {
+    let c = q.base_ceiling
+    if (q.unresolved || q.truncated) {
+        c = min_u8(c, 1u8) // Observe
+    }
+    if (q.has_retrieval_cap) {
+        c = min_u8(c, q.retrieval_ceiling)
+    }
+    c
+}

@@ -1,0 +1,10 @@
+Workspace {
+    members: [
+        "tiktoken",
+        "multimodal",
+        "vt",
+        "vlm",
+        "token_trajectory",
+    ]
+    toolchain: "0.0.27"
+}

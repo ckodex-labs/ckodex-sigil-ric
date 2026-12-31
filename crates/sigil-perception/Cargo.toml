@@ -6,6 +6,10 @@ rust-version.workspace = true
 license-file.workspace = true
 publish = false
 
+[features]
+default = []
+blood-backend = []
+
 [dependencies]
 fancy-regex = "0.21"
 hound = "3.5"

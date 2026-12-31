@@ -1,0 +1,46 @@
+namespace vlm
+
+test "byte_to_unicode matches GPT-2 reversible mapping" {
+    assert byte_to_unicode(0x21u8) == 0x21u32 // '!'
+    assert byte_to_unicode(0x7Eu8) == 0x7Eu32 // '~'
+    assert byte_to_unicode(0x20u8) == 288u32 // ' ' -> U+0120
+    assert byte_to_unicode(0x00u8) == 256u32 // NUL -> U+0100
+    assert byte_to_unicode(0xFFu8) == 0xFFu32
+}
+
+test "grid_for_view, placeholders, and image_stream match Qwen2-VL 644x644 specimen" {
+    let cfg = Qwen2VlIds {
+        vision_start: 151652u32
+        image_pad: 151655u32
+        vision_end: 151653u32
+        patch_size: 14u64
+        merge_size: 2u64
+    }
+    let g = grid_for_view(14u64, 644u64, 644u64)
+    assert g.t == 1u64 && g.h == 46u64 && g.w == 46u64
+    let .Some(count) = placeholders(2u64, g) else { assert false; return }
+    assert count == 529u64
+    let .Some(ids) = image_stream(cfg, g) else { assert false; return }
+    assert ids.len() == 531u64
+    assert ids[0] == 151652u32
+    assert ids[1] == 151655u32
+    assert ids[529] == 151655u32
+    assert ids[530] == 151653u32
+}
+
+test "placeholders rejects zero, non-divisible, overflow, and over-limit grids" {
+    assert placeholders(0u64, GridThw { t: 1u64, h: 4u64, w: 4u64 }) == .None
+    assert placeholders(2u64, GridThw { t: 0u64, h: 4u64, w: 4u64 }) == .None
+    assert placeholders(2u64, GridThw { t: 1u64, h: 3u64, w: 3u64 }) == .None
+    assert placeholders(2u64, GridThw { t: std.u64.MAX, h: 2u64, w: 2u64 }) == .None
+    assert placeholders(1u64, GridThw { t: 1u64, h: 1025u64, w: 1024u64 }) == .None
+}
+
+test "ids_sha384_hex matches empty SHA-384 and is deterministic" {
+    let empty: Vec<u32> = []
+    let h = ids_sha384_hex(empty)
+    assert h == "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"
+    let sample: Vec<u32> = [151652u32, 151655u32, 151653u32]
+    assert ids_sha384_hex(sample).len() == 96u64
+    assert ids_sha384_hex(sample) == ids_sha384_hex(sample)
+}

@@ -1,0 +1,111 @@
+/// Pure-Blood port of `crates/sigil-perception/src/vlm/` core primitives:
+/// - GPT-2 reversible byte-level table (`bpe.rs::byte_chars`)
+/// - Qwen2-VL grid math, placeholder counting, framed image ID stream, and
+///   little-endian SHA-384 stream digest (`qwen2vl_grid.rs`).
+namespace vlm
+
+pub const MAX_REQUEST_TEXT_BYTES: u64 = 1048576u64 // 1 << 20
+pub const MAX_IMAGE_PLACEHOLDERS: u64 = 1048576u64 // 1 << 20
+
+pub const ERR_OK: i32 = 0
+pub const ERR_GRID: i32 = 1
+pub const ERR_BUF_TOO_SMALL: i32 = 2
+
+@repr(C) @derive(Copy, Eq)
+pub struct GridThw {
+    pub t: u64
+    pub h: u64
+    pub w: u64
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct Qwen2VlIds {
+    pub vision_start: u32
+    pub image_pad: u32
+    pub vision_end: u32
+    pub patch_size: u64
+    pub merge_size: u64
+}
+
+/// GPT-2's reversible byte-to-Unicode-scalar table (`bpe.rs::byte_chars`).
+pub fn byte_to_unicode(b: u8) -> u32 {
+    let u = b.to_u32()
+    let printable = (u >= 33u32 && u <= 126u32) || (u >= 161u32 && u <= 172u32) || (u >= 174u32 && u <= 255u32)
+    if (printable) { return u }
+    let shifted: u32 = 256u32
+    for i in 0u32..u {
+        let p = (i >= 33u32 && i <= 126u32) || (i >= 161u32 && i <= 172u32) || (i >= 174u32 && i <= 255u32)
+        if (!p) { shifted += 1u32 }
+    }
+    shifted
+}
+
+/// Still-image patch grid `[1, h/p, w/p]` (`qwen2vl_grid.rs::grid_for_view`).
+pub fn grid_for_view(patch_size: u64, view_width: u64, view_height: u64) -> GridThw {
+    if (patch_size == 0u64) {
+        return GridThw { t: 0u64, h: 0u64, w: 0u64 }
+    }
+    GridThw {
+        t: 1u64
+        h: view_height / patch_size
+        w: view_width / patch_size
+    }
+}
+
+priv fn checked_mul_u64(a: u64, b: u64) -> Option<u64> {
+    if (a == 0u64 || b == 0u64) { return .Some(0u64) }
+    if (a > std.u64.MAX / b) { return .None }
+    .Some(a * b)
+}
+
+/// Placeholder count `t * h * w / merge^2` with overflow and bound checks
+/// (`qwen2vl_grid.rs::placeholders`).
+pub fn placeholders(merge_size: u64, grid: GridThw) -> Option<u64> {
+    let .Some(merge) = checked_mul_u64(merge_size, merge_size) else { return .None }
+    if (merge == 0u64) { return .None }
+    let .Some(th) = checked_mul_u64(grid.t, grid.h) else { return .None }
+    let .Some(cells) = checked_mul_u64(th, grid.w) else { return .None }
+    if (cells == 0u64 || (cells % merge) != 0u64) { return .None }
+    let count = cells / merge
+    if (count > MAX_IMAGE_PLACEHOLDERS) { return .None }
+    .Some(count)
+}
+
+/// Framed placeholder ID stream `<|vision_start|> <|image_pad|>*N <|vision_end|>`
+/// (`qwen2vl_grid.rs::image_stream`).
+pub fn image_stream(cfg: Qwen2VlIds, grid: GridThw) -> Option<Vec<u32>> {
+    let .Some(count) = placeholders(cfg.merge_size, grid) else { return .None }
+    let total = count + 2u64
+    let ids: Vec<u32> = Vec.with_capacity(total)
+    ids.push(cfg.vision_start)
+    for _i in 0u64..count {
+        ids.push(cfg.image_pad)
+    }
+    ids.push(cfg.vision_end)
+    .Some(ids)
+}
+
+/// SHA-384 over token IDs encoded as little-endian `u32` (`qwen2vl_grid.rs::ids_sha384`).
+pub fn ids_sha384_raw(ids: [u32]) -> [u8; 48] {
+    let buf: Vec<u8> = Vec.with_capacity(ids.len() * 4u64)
+    for i in 0u64..ids.len() {
+        let id = ids[i]
+        buf.push((id & 0xFFu32).to_u8())
+        buf.push(((id >> 8) & 0xFFu32).to_u8())
+        buf.push(((id >> 16) & 0xFFu32).to_u8())
+        buf.push(((id >> 24) & 0xFFu32).to_u8())
+    }
+    std.crypto.sha384(buf)
+}
+
+pub fn ids_sha384_hex(ids: [u32]) -> str {
+    let digest = ids_sha384_raw(ids)
+    std.enc.hex_str(digest)
+}
+
+/// Note: checks the exact same `placeholder_stream_digest` contract without
+/// allocating intermediate strings.
+pub fn placeholder_stream_sha384(cfg: Qwen2VlIds, grid: GridThw) -> Option<[u8; 48]> {
+    let .Some(ids) = image_stream(cfg, grid) else { return .None }
+    .Some(ids_sha384_raw(ids))
+}

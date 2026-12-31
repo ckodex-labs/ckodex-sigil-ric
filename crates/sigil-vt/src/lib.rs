@@ -22,6 +22,8 @@
 use sigil_core::terminal::{TerminalSequence, TerminalSequenceKind, TerminalSequenceScanner};
 use sigil_core::types::ByteRange;
 
+#[cfg(feature = "blood-backend")]
+pub mod blood_backend;
 mod osc;
 mod parser;
 mod window;

@@ -1,0 +1,28 @@
+/// C ABI exports for `blood/multimodal`. Pure value computation; zero `std.Unsafe`.
+namespace multimodal
+
+@export("blood_mm_audit_fusion")
+pub fn ffi_audit_fusion(records: [FusionRecord], mut out: FusionSummary) -> i32 {
+    out = audit_fusion(records)
+    0
+}
+
+@export("blood_mm_authority_ceiling")
+pub fn ffi_authority_ceiling(verdict_kind: u8, fusion_event_count: u32) -> u8 {
+    authority_ceiling(verdict_kind, fusion_event_count)
+}
+
+@export("blood_mm_input_trust")
+pub fn ffi_input_trust(q: TrustQuery) -> u8 {
+    input_trust(q)
+}
+
+@export("blood_mm_interpreter_unresolved")
+pub fn ffi_interpreter_unresolved(modality: u8, resolves_interpreter: bool) -> bool {
+    interpreter_unresolved(modality, resolves_interpreter)
+}
+
+@export("blood_mm_clamp_ceiling")
+pub fn ffi_clamp_ceiling(q: ClampQuery) -> u8 {
+    clamp_ceiling(q)
+}

@@ -1,0 +1,39 @@
+/// C ABI exports for `blood/vt`. Uses caller-provided output buffers so zero
+/// heap allocation leaks or `std.Unsafe` are needed.
+namespace vt
+
+priv fn write_name(name: str, mut dst: [u8], mut out_len: u64) -> i32 {
+    let bs = std.bytes.of_str(name)
+    out_len = bs.len()
+    if (dst.len() < bs.len()) { return 1 }
+    for i in 0u64..bs.len() {
+        dst[i] = bs[i]
+    }
+    0
+}
+
+@export("blood_vt_classify_osc")
+pub fn ffi_classify_osc(payload: [u8], mut dst: [u8], mut out_len: u64) -> i32 {
+    write_name(classify_osc(payload), mut dst, mut out_len)
+}
+
+@export("blood_vt_csi_command")
+pub fn ffi_csi_command(seq: [u8], mut dst: [u8], mut out_len: u64) -> i32 {
+    write_name(csi_command(seq), mut dst, mut out_len)
+}
+
+@export("blood_vt_sgr_conceals")
+pub fn ffi_sgr_conceals(params: [u8]) -> bool {
+    sgr_conceals(params)
+}
+
+@export("blood_vt_find_terminator")
+pub fn ffi_find_terminator(
+    bytes: [u8],
+    start: u64,
+    stop_on_bel: bool,
+    mut out: TermSpan,
+) -> i32 {
+    out = find_terminator(bytes, start, stop_on_bel)
+    0
+}

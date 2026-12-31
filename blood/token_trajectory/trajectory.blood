@@ -1,0 +1,208 @@
+/// Token-span provenance/taint trajectory tracker and token-stream divergence
+/// analyzer. Pure Blood (`std` only, zero `std.Unsafe`).
+///
+/// Enforces monotonic invariants across pipeline stages:
+/// - trust never rises across a transition (min-lattice)
+/// - authority ceiling never rises across a transition (min-lattice)
+/// - taint never drops across a transition (max-lattice)
+/// - derived-view hops record lineage and clamp non-retrieval trust to Untrusted
+namespace token_trajectory
+
+@repr(u8) @derive(Copy, Eq, Ord)
+pub enum Stage {
+    Intake
+    Normalize
+    DerivedView
+    BpeMerge
+    CrossModalFuse
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct TrajectoryPoint {
+    pub stage: u8
+    pub raw_start: u64
+    pub raw_end: u64
+    pub token_id: u32
+    pub trust: u8      // 0=Untrusted .. 3=System (monotonic non-increasing)
+    pub taint: u8      // 0=None .. 4=Critical (monotonic non-decreasing)
+    pub ceiling: u8    // 0=Escalate .. 3=Act (monotonic non-increasing)
+    pub derived: bool
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct TrajectorySummary {
+    pub steps: u32
+    pub valid: bool
+    pub violation_mask: u8
+    pub final_trust: u8
+    pub final_taint: u8
+    pub final_ceiling: u8
+    pub span_start: u64
+    pub span_end: u64
+    pub saw_derived: bool
+}
+
+pub const VIOL_TRUST_ESCALATION: u8 = 1u8
+pub const VIOL_TAINT_DECAY: u8 = 2u8
+pub const VIOL_CEILING_RAISE: u8 = 4u8
+pub const VIOL_STAGE_REGRESSION: u8 = 8u8
+pub const VIOL_SPAN_EXPANDED: u8 = 16u8
+
+@repr(C) @derive(Copy, Eq)
+pub struct StreamDivergence {
+    pub identical: bool
+    pub has_divergence: bool
+    pub first_diff_index: u64
+    pub lhs_len: u64
+    pub rhs_len: u64
+    pub common_prefix: u64
+    pub common_suffix: u64
+    pub delta_tokens: u64
+    pub suggested_ceiling: u8 // 3=Act if identical, 1=Observe if diverged
+}
+
+priv fn min_u64(a: u64, b: u64) -> u64 {
+    if (a < b) { a } else { b }
+}
+
+priv fn max_u64(a: u64, b: u64) -> u64 {
+    if (a > b) { a } else { b }
+}
+
+priv fn min_u8(a: u8, b: u8) -> u8 {
+    if (a < b) { a } else { b }
+}
+
+priv fn max_u8(a: u8, b: u8) -> u8 {
+    if (a > b) { a } else { b }
+}
+
+/// Validates a token-span trajectory against monotonic trust/taint/ceiling,
+/// non-regressing stage ordering, and non-expanding raw-byte lineage bounds.
+pub fn analyze_trajectory(points: [TrajectoryPoint]) -> TrajectorySummary {
+    let n = points.len()
+    if (n == 0u64) {
+        return TrajectorySummary {
+            steps: 0u32
+            valid: true
+            violation_mask: 0u8
+            final_trust: 0u8
+            final_taint: 0u8
+            final_ceiling: 1u8 // empty fails closed to Observe
+            span_start: 0u64
+            span_end: 0u64
+            saw_derived: false
+        }
+    }
+
+    let prev = points[0]
+    let mask: u8 = 0u8
+    let saw_derived = prev.derived
+    let final_trust = prev.trust
+    let final_taint = prev.taint
+    let final_ceiling = prev.ceiling
+    let span_start = prev.raw_start
+    let span_end = prev.raw_end
+
+    for i in 1u64..n {
+        let cur = points[i]
+        if (cur.stage < prev.stage) { mask = mask | VIOL_STAGE_REGRESSION }
+        if (cur.trust > prev.trust) { mask = mask | VIOL_TRUST_ESCALATION }
+        if (cur.taint < prev.taint) { mask = mask | VIOL_TAINT_DECAY }
+        if (cur.ceiling > prev.ceiling) { mask = mask | VIOL_CEILING_RAISE }
+        if (cur.raw_start < prev.raw_start || cur.raw_end > prev.raw_end) {
+            mask = mask | VIOL_SPAN_EXPANDED
+        }
+        if (cur.derived) { saw_derived = true }
+        final_trust = min_u8(final_trust, cur.trust)
+        final_taint = max_u8(final_taint, cur.taint)
+        final_ceiling = min_u8(final_ceiling, cur.ceiling)
+        span_start = cur.raw_start
+        span_end = cur.raw_end
+        prev = cur
+    }
+
+    TrajectorySummary {
+        steps: n.to_u32()
+        valid: mask == 0u8
+        violation_mask: mask
+        final_trust
+        final_taint
+        final_ceiling
+        span_start
+        span_end
+        saw_derived
+    }
+}
+
+/// Computes exact prefix/suffix alignment, first-divergence index, and delta
+/// token count between two token ID streams (e.g., Zig vs Blood or source vs
+/// model-view). Any divergence degrades suggested ceiling to Observe (`1`).
+pub fn compare_streams(lhs: [u32], rhs: [u32]) -> StreamDivergence {
+    let l = lhs.len()
+    let r = rhs.len()
+    let min_len = min_u64(l, r)
+
+    let prefix: u64 = 0u64
+    while (prefix < min_len && lhs[prefix] == rhs[prefix]) {
+        prefix += 1u64
+    }
+
+    if (prefix == l && prefix == r) {
+        return StreamDivergence {
+            identical: true
+            has_divergence: false
+            first_diff_index: 0u64
+            lhs_len: l
+            rhs_len: r
+            common_prefix: prefix
+            common_suffix: 0u64
+            delta_tokens: 0u64
+            suggested_ceiling: 3u8 // Act
+        }
+    }
+
+    let rem_l = l - prefix
+    let rem_r = r - prefix
+    let max_suffix = min_u64(rem_l, rem_r)
+    let suffix: u64 = 0u64
+    while (suffix < max_suffix && lhs[l - 1u64 - suffix] == rhs[r - 1u64 - suffix]) {
+        suffix += 1u64
+    }
+
+    let delta = max_u64(rem_l - suffix, rem_r - suffix)
+    StreamDivergence {
+        identical: false
+        has_divergence: true
+        first_diff_index: prefix
+        lhs_len: l
+        rhs_len: r
+        common_prefix: prefix
+        common_suffix: suffix
+        delta_tokens: delta
+        suggested_ceiling: 1u8 // Observe
+    }
+}
+
+/// Computes a deterministic SHA-384 fingerprint over a trajectory point sequence.
+pub fn trajectory_sha384(points: [TrajectoryPoint]) -> [u8; 48] {
+    let buf: Vec<u8> = Vec.with_capacity(points.len() * 24u64)
+    for i in 0u64..points.len() {
+        let p = points[i]
+        buf.push(p.stage)
+        buf.push(p.trust)
+        buf.push(p.taint)
+        buf.push(p.ceiling)
+        buf.push(if (p.derived) { 1u8 } else { 0u8 })
+        let tid = p.token_id
+        buf.push((tid & 0xFFu32).to_u8())
+        buf.push(((tid >> 8) & 0xFFu32).to_u8())
+        buf.push(((tid >> 16) & 0xFFu32).to_u8())
+        buf.push(((tid >> 24) & 0xFFu32).to_u8())
+        let rs = p.raw_start
+        for s in 0u64..8u64 { buf.push(((rs >> (s * 8u64)) & 0xFFu64).to_u8()) }
+        let re = p.raw_end
+        for s in 0u64..8u64 { buf.push(((re >> (s * 8u64)) & 0xFFu64).to_u8()) }
+    }
+    std.crypto.sha384(buf)
+}

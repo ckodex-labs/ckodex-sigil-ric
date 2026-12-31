@@ -5,6 +5,8 @@
 //! `sigil-multimodal::perception` (docs/PERCEPTION-ADAPTERS.md, Option B).
 
 pub mod audio;
+#[cfg(feature = "blood-backend")]
+pub mod blood_backend;
 pub mod code;
 pub mod document;
 pub mod model_view;

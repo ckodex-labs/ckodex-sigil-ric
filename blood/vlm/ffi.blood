@@ -1,0 +1,43 @@
+/// C ABI exports for `blood/vlm`. Zero `std.Unsafe`, caller-owned output buffers.
+namespace vlm
+
+@export("blood_vlm_byte_to_unicode")
+pub fn ffi_byte_to_unicode(b: u8) -> u32 {
+    byte_to_unicode(b)
+}
+
+@export("blood_vlm_grid_for_view")
+pub fn ffi_grid_for_view(patch_size: u64, view_width: u64, view_height: u64, mut out: GridThw) -> i32 {
+    out = grid_for_view(patch_size, view_width, view_height)
+    ERR_OK
+}
+
+@export("blood_vlm_placeholders")
+pub fn ffi_placeholders(merge_size: u64, grid: GridThw, mut out_count: u64) -> i32 {
+    out_count = 0u64
+    let .Some(n) = placeholders(merge_size, grid) else { return ERR_GRID }
+    out_count = n
+    ERR_OK
+}
+
+@export("blood_vlm_image_stream")
+pub fn ffi_image_stream(cfg: Qwen2VlIds, grid: GridThw, mut dst: [u32], mut out_len: u64) -> i32 {
+    out_len = 0u64
+    let .Some(ids) = image_stream(cfg, grid) else { return ERR_GRID }
+    out_len = ids.len()
+    if (dst.len() < ids.len()) { return ERR_BUF_TOO_SMALL }
+    for i in 0u64..ids.len() {
+        dst[i] = ids[i]
+    }
+    ERR_OK
+}
+
+@export("blood_vlm_ids_sha384")
+pub fn ffi_ids_sha384(ids: [u32], mut out_digest: [u8]) -> i32 {
+    if (out_digest.len() < 48u64) { return ERR_BUF_TOO_SMALL }
+    let digest = ids_sha384_raw(ids)
+    for i in 0u64..48u64 {
+        out_digest[i] = digest[i]
+    }
+    ERR_OK
+}

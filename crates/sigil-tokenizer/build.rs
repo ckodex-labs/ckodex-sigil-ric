@@ -99,10 +99,15 @@ fn build_blood(repo_root: &Path, out_dir: &Path) {
         println!("cargo:rerun-if-changed={}", assets_dir.join(asset).display());
     }
 
+    println!(
+        "cargo:rerun-if-changed={}",
+        repo_root.join("blood/workspace.blood").display()
+    );
+
     let status = Command::new(&blood)
-        .current_dir(&blood_dir)
+        .current_dir(repo_root.join("blood"))
         .arg("build")
-        .arg(".")
+        .arg("tiktoken")
         .arg("--release")
         .arg("--emit")
         .arg("staticlib")
