@@ -4,6 +4,16 @@
   "hash_alg": "sha384",
   "suites": [
     {
+      "suite": "sigil_multimodal",
+      "file": "sigil-multimodal-fusion.jsonl",
+      "consumer_repo": "ckodex-safir-tokenizer",
+      "evidence_tier": "E4",
+      "rows": 96,
+      "states": 192,
+      "edges": 96,
+      "sha384": "5c69386e8b57f20a3122437f72dd4b8eb6ee92d1ab28bf100cc584a257bf2bb9046ff764a27d730c6da0b3011334ab73"
+    },
+    {
       "suite": "sigil_tiktoken",
       "file": "sigil-tiktoken-abi.jsonl",
       "consumer_repo": "ckodex-safir-tokenizer",
@@ -12,6 +22,36 @@
       "states": 96,
       "edges": 48,
       "sha384": "090cd699a7ccf07bc46a0bed9cddef58cc3dd80117a6d6e0662932c8bb09a52c3d2a8e43d64eac5ce5fd7e849ebbc65f"
+    },
+    {
+      "suite": "sigil_token_trajectory",
+      "file": "sigil-token-trajectory.jsonl",
+      "consumer_repo": "ckodex-safir-tokenizer",
+      "evidence_tier": "E4",
+      "rows": 64,
+      "states": 128,
+      "edges": 64,
+      "sha384": "90e9832db3ca79a8bcfc1086f34d60280d690cb5c83793bbf557f9fc5d6b64b63c43c506b8a380553768fac9adfb847c"
+    },
+    {
+      "suite": "sigil_vlm",
+      "file": "sigil-vlm-grid.jsonl",
+      "consumer_repo": "ckodex-safir-tokenizer",
+      "evidence_tier": "E4",
+      "rows": 32,
+      "states": 64,
+      "edges": 32,
+      "sha384": "f6a7511f794ca65bbbe11d0a36a18d2fa58206b14ced139a653435a224d6c5c02773b276f57b587df8d9d31c59b9ea95"
+    },
+    {
+      "suite": "sigil_vt",
+      "file": "sigil-vt-scanner.jsonl",
+      "consumer_repo": "ckodex-safir-tokenizer",
+      "evidence_tier": "E4",
+      "rows": 100,
+      "states": 200,
+      "edges": 100,
+      "sha384": "4b12dab91be50288d73af522c550cf750f3aed8b540ea5ae6c8f28746ac32596886253b6d13e943142b492a094472150"
     }
   ]
 }

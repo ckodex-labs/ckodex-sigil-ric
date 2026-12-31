@@ -241,6 +241,27 @@ mod raw_abi {
 }
 
 #[test]
+fn blood_conformance_all_synced_suite_digests() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let manifest_raw =
+        fs::read_to_string(fixtures.join("blood-manifest.sha384.json")).expect("read manifest");
+    let manifest: Value = serde_json::from_str(&manifest_raw).expect("parse manifest");
+    let suites = manifest["suites"].as_array().expect("suites array");
+    assert_eq!(suites.len(), 5, "expected 5 synced sigil suites");
+    for entry in suites {
+        let name = entry["suite"].as_str().expect("suite name");
+        let file = entry["file"].as_str().expect("file name");
+        let expected_sha = entry["sha384"].as_str().expect("sha384");
+        let expected_rows = entry["rows"].as_u64().expect("rows") as usize;
+        let body = fs::read(fixtures.join(format!("blood-{file}"))).expect("read fixture");
+        assert_eq!(hex_sha384(&body), expected_sha, "{name} SHA-384 mismatch");
+        let text = String::from_utf8(body).expect("utf8 fixture");
+        let rows = text.lines().filter(|l| !l.trim().is_empty()).count();
+        assert_eq!(rows, expected_rows, "{name} row count mismatch");
+    }
+}
+
+#[test]
 fn blood_conformance_manifest_and_safe_api_replay() {
     let text = verify_fixture_manifest();
     let tok = ZigTokenizer::open("cl100k_base").expect("open cl100k_base");
