@@ -9,10 +9,12 @@
 //! plaintext binds by default.
 
 pub mod authz;
+mod authz_cert;
 pub mod convert;
 mod idempotency;
 pub mod mem_hardening;
 pub mod server;
+mod server_ops;
 pub mod service;
 mod service_rpc;
 pub mod telemetry;
@@ -51,6 +53,7 @@ pub use telemetry_async::{
 };
 pub use telemetry_sink::AsyncEventSink;
 pub use tls::{
-    build_sovereign_client_config, build_sovereign_server_config, connect_sovereign_channel,
-    sovereign_crypto_provider,
+    build_commercial_pqc_client_config, build_commercial_pqc_server_config,
+    build_sovereign_client_config, build_sovereign_server_config, commercial_pqc_crypto_provider,
+    connect_sovereign_channel, sovereign_crypto_provider,
 };

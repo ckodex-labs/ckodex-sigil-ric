@@ -54,7 +54,7 @@ impl Sigil {
         })
     }
 
-    /// Inject an external [`SurprisalScorer`] for the perplexity-anomaly
+    /// Inject an external [`crate::perplexity::SurprisalScorer`] for the perplexity-anomaly
     /// detector. Used only when `policy.scan.perplexity.enabled`; without
     /// it the built-in `SelfSurprisalScorer` applies. The scorer supplies
     /// signal — verdicts remain owned by kernel policy.
@@ -66,7 +66,7 @@ impl Sigil {
         self
     }
 
-    /// Inject a [`TerminalSequenceScanner`] for the terminal-escape
+    /// Inject a [`crate::terminal::TerminalSequenceScanner`] for the terminal-escape
     /// detector. Used only when `policy.scan.terminal_escapes.enabled`;
     /// enabled-without-scanner reports `Skipped` in the assessment's
     /// `terminal` evidence. The scanner extracts/classifies sequences —

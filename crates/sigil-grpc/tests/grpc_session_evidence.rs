@@ -868,10 +868,7 @@ async fn test_sovereign_tls_negotiates_tls13_256bit_aead_and_pqc_kex() {
         .expect("negotiated kx group")
         .name();
     assert!(
-        matches!(
-            kex,
-            NamedGroup::secp384r1MLKEM1024 | NamedGroup::MLKEM1024 | NamedGroup::MLKEM768
-        ),
+        matches!(kex, NamedGroup::MLKEM1024 | NamedGroup::secp384r1MLKEM1024),
         "unexpected kx group {kex:?}"
     );
 }
@@ -974,6 +971,7 @@ async fn test_sovereign_tls_rejects_tls12_x25519_and_aes128() {
         kx_group::X25519,
         kx_group::X25519MLKEM768,
         kx_group::SECP256R1,
+        kx_group::MLKEM768,
     ] {
         let mut prov = default_provider();
         prov.kx_groups = vec![kx];
@@ -986,16 +984,96 @@ async fn test_sovereign_tls_rejects_tls12_x25519_and_aes128() {
         )
         .await;
     }
-    let mut aes128_prov = default_provider();
-    aes128_prov.cipher_suites = vec![cipher_suite::TLS13_AES_128_GCM_SHA256];
-    assert_tls_provider_fails(
-        addr,
-        &pki.ca_pem,
-        &pki.gateway_cert_pem,
-        &pki.gateway_key_pem,
-        aes128_prov,
-    )
-    .await;
+    for suite in [
+        cipher_suite::TLS13_AES_128_GCM_SHA256,
+        cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+    ] {
+        let mut suite_prov = default_provider();
+        suite_prov.cipher_suites = vec![suite];
+        assert_tls_provider_fails(
+            addr,
+            &pki.ca_pem,
+            &pki.gateway_cert_pem,
+            &pki.gateway_key_pem,
+            suite_prov,
+        )
+        .await;
+    }
+}
+
+fn rsa2048_spki() -> SubjectPublicKeyInfoOwned {
+    use der::asn1::{BitString, ObjectIdentifier, UintRef};
+    use der::{AnyRef, Encode as _};
+
+    let mut modulus = vec![0x80u8];
+    modulus.resize(256, 0x11);
+    modulus[255] = 0x01;
+    let m = UintRef::new(&modulus).expect("m");
+    let e = UintRef::new(&[0x01, 0x00, 0x01]).expect("e");
+    let mut body = m.to_der().expect("m der");
+    body.extend_from_slice(&e.to_der().expect("e der"));
+    let mut rsa_der = vec![0x30, 0x82];
+    rsa_der.extend_from_slice(&u16::try_from(body.len()).expect("len").to_be_bytes());
+    rsa_der.extend_from_slice(&body);
+    SubjectPublicKeyInfoOwned {
+        algorithm: x509_cert::spki::AlgorithmIdentifierOwned {
+            oid: ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1"),
+            parameters: Some(AnyRef::NULL.into()),
+        },
+        subject_public_key: BitString::from_bytes(&rsa_der).expect("bits"),
+    }
+}
+
+#[test]
+fn test_sovereign_rejects_rsa2048_and_commercial_allows_mlkem768_chacha20() {
+    use der::Encode as _;
+    use rustls::{CipherSuite, NamedGroup};
+
+    let ca_key = P384SigningKey::from_slice(&[11u8; 48]).expect("ca key");
+    let cert = sign_cert_with_p384(
+        10,
+        "CN=rsa2048-forbidden",
+        "CN=sigil-ca",
+        rsa2048_spki(),
+        leaf_extensions(vec![], "1.3.6.1.5.5.7.3.2"),
+        &ca_key,
+    );
+    let cert_der = cert.to_der().expect("cert der");
+    let err = sigil_grpc::PeerIdentity::from_der(&cert_der).expect_err("rsa2048 rejected");
+    assert!(err.to_string().contains("3072"), "unexpected err: {err}");
+
+    let sov = sigil_grpc::sovereign_crypto_provider();
+    assert_eq!(sov.cipher_suites.len(), 1);
+    assert_eq!(
+        sov.cipher_suites[0].suite(),
+        CipherSuite::TLS13_AES_256_GCM_SHA384
+    );
+    assert!(sov.kx_groups.iter().all(|g| matches!(
+        g.name(),
+        NamedGroup::MLKEM1024 | NamedGroup::secp384r1MLKEM1024
+    )));
+
+    let comm = sigil_grpc::commercial_pqc_crypto_provider();
+    assert!(
+        comm.cipher_suites
+            .iter()
+            .any(|c| c.suite() == CipherSuite::TLS13_CHACHA20_POLY1305_SHA256)
+    );
+    assert!(
+        comm.kx_groups
+            .iter()
+            .any(|g| g.name() == NamedGroup::MLKEM768)
+    );
+    assert!(!comm.kx_groups.iter().any(|g| matches!(
+        g.name(),
+        NamedGroup::X25519 | NamedGroup::X25519MLKEM768 | NamedGroup::secp256r1
+    )));
+    assert!(
+        !comm
+            .cipher_suites
+            .iter()
+            .any(|c| c.suite() == CipherSuite::TLS13_AES_128_GCM_SHA256)
+    );
 }
 
 #[tokio::test]

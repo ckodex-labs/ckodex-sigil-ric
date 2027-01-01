@@ -12,7 +12,7 @@ pub fn run_scan(policy: &Policy, tainted: &mut [TaintedGrapheme]) -> ScanReport 
     run_scan_with_scorer(policy, tainted, None)
 }
 
-/// Scan with an optional injected [`SurprisalScorer`]. When the
+/// Scan with an optional injected [`crate::perplexity::SurprisalScorer`]. When the
 /// perplexity detector is enabled, `scorer` overrides the built-in
 /// `SelfSurprisalScorer` — this is the integration point for LM-grade
 /// scorers (e.g. via `sigil-probe`) without kernel changes.
@@ -24,8 +24,8 @@ pub fn run_scan_with_scorer(
     run_scan_with_engines(policy, tainted, scorer, None)
 }
 
-/// Scan with injected engines: a [`SurprisalScorer`] for perplexity and a
-/// [`TerminalSequenceScanner`] for VT control-sequence detection. When
+/// Scan with injected engines: a [`crate::perplexity::SurprisalScorer`] for perplexity and a
+/// [`crate::terminal::TerminalSequenceScanner`] for VT control-sequence detection. When
 /// `scan.terminal_escapes` is enabled but no scanner is injected the
 /// report records `Skipped` — enabled-but-unwired is evidence, not a
 /// silent pass.

@@ -107,6 +107,7 @@ fn parse_sct(bytes: &[u8]) -> Result<Sct, TrustError> {
         #[cfg(feature = "legacy-public-sigstore-p256")]
         4 => SctHashAlg::Sha256,
         5 => SctHashAlg::Sha384,
+        #[cfg(not(feature = "legacy-public-sigstore-p256"))]
         4 => return Err(sct_err("SCT SHA-256 hash disabled in sovereign mode")),
         _ => return Err(sct_err("unsupported SCT hash algorithm")),
     };

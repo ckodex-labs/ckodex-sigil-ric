@@ -25,6 +25,7 @@ deny = [
     { name = "curve25519-dalek", reason = "Cardinal Crypto Rule: 256-bit ECC Curve25519 is forbidden" },
     { name = "x25519-dalek", reason = "Cardinal Crypto Rule: 256-bit ECC X25519 is forbidden" },
     { name = "p256", reason = "Cardinal Crypto Rule: NIST P-256 (secp256r1) is forbidden" },
+    { name = "x-wing", reason = "Cardinal Crypto Rule: X-Wing hybrid contains forbidden 256-bit ECC X25519" },
 ]
 
 [sources]

@@ -7,7 +7,7 @@
 //! When the operator configures Tesseract to output TSV (`tsv` in `--ocr-args`)
 //! and sets `ocr_min_confidence`, view-divergence comparison retains lines
 //! whose line mean confidence or containing paragraph mean confidence meets the
-//! threshold, while keeping [`ChannelKind::OcrText`] complete and ungated.
+//! threshold, while keeping [`sigil_multimodal::ChannelKind::OcrText`] complete and ungated.
 
 use crate::PinnedTool;
 use sigil_multimodal::PerceptionError;

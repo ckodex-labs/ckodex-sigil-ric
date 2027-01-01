@@ -196,10 +196,10 @@ fn security_and_telemetry_config_validation() {
             && validate_listen_policy(non_loopback, &ListenPolicy::LoopbackPlaintext).is_err()
     );
 
-    // --sovereign rejects loopback plaintext, classical backend, and unencrypted keys.
+    // --sovereign rejects loopback plaintext, classical/commercial backends, and unencrypted keys.
     let mut sov_plain = default_test_args(&dir.0);
     sov_plain.sovereign = true;
-    sov_plain.crypto_backend = CryptoBackend::MlDsa65;
+    sov_plain.crypto_backend = CryptoBackend::MlDsa87;
     sov_plain.signing_key_passphrase_file = Some(dir.0.join("pass.txt"));
     assert!(load_security_config(&sov_plain).is_err());
 
@@ -210,6 +210,9 @@ fn security_and_telemetry_config_validation() {
     assert!(load_security_config(&sov_classical).is_err());
 
     sov_classical.crypto_backend = CryptoBackend::MlDsa65;
+    assert!(load_security_config(&sov_classical).is_err());
+
+    sov_classical.crypto_backend = CryptoBackend::MlDsa87;
     assert!(load_security_config(&sov_classical).is_ok());
 }
 

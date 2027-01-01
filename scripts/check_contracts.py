@@ -252,6 +252,7 @@ def main() -> int:
     )
 
     print("contract docs and QA scorecard are in sync")
+    check_module_hygiene(ROOT / "crates")
     check_core_purity(ROOT / "crates" / "sigil-core" / "src")
     return 0
 
@@ -347,6 +348,32 @@ def strip_non_test_rust(source: str) -> str:
             out.append("\n")
         i += 1
     return "".join(out)
+
+
+def check_module_hygiene(crates_dir: Path) -> None:
+    """Enforce INV-M1 (zero mod.rs) and INV-M2 (<500 LOC per prod .rs file)."""
+    mod_files = sorted(crates_dir.glob("*/src/**/mod.rs"))
+    if mod_files:
+        rels = [p.relative_to(ROOT).as_posix() for p in mod_files]
+        raise SystemExit("INV-M1 failed (mod.rs forbidden): " + ", ".join(rels))
+    oversized: list[str] = []
+    for path in sorted(crates_dir.glob("*/src/**/*.rs")):
+        name = path.name
+        parts = path.parts
+        if (
+            name in ("tests.rs",)
+            or name.endswith("_tests.rs")
+            or name.startswith("tests_")
+            or "tests" in parts
+        ):
+            continue
+        lines = len(read(path).splitlines())
+        if lines >= 500:
+            rel = path.relative_to(ROOT).as_posix()
+            oversized.append(f"{rel} ({lines} lines)")
+    if oversized:
+        raise SystemExit("INV-M2 failed (prod .rs >= 500 LOC): " + ", ".join(oversized))
+    print("module hygiene gate passed (zero mod.rs, all prod .rs < 500 LOC)")
 
 
 def check_core_purity(core_src: Path) -> None:

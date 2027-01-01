@@ -1,6 +1,6 @@
 //! tonic service: state, builders, trust hot-reload, and health evaluation.
 //!
-//! The `SessionEvidenceService` RPC handlers live in [`crate::service_rpc`].
+//! The `SessionEvidenceService` RPC handlers live in `service_rpc`.
 
 use crate::authz::{AuthzError, PeerAuthzPolicy, PeerIdentity, RpcOperation};
 use crate::idempotency::{IdempotencyCache, authz_error_kind, trust_error_kind};

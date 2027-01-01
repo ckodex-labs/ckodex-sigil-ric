@@ -8,6 +8,7 @@ pub mod commands;
 pub mod delegation;
 pub mod doctor;
 pub mod helpers;
+pub mod helpers_signer;
 pub mod human;
 pub mod human_reports;
 pub mod human_verify;

@@ -192,11 +192,8 @@ fn enforce_sovereign_cli_policy(args: &Args, authenticated_transport: bool) -> a
     if !authenticated_transport {
         bail!("--sovereign refuses LoopbackPlaintext; configure mTLS or --listen-unix");
     }
-    if !matches!(
-        args.crypto_backend,
-        CryptoBackend::MlDsa65 | CryptoBackend::MlDsa87
-    ) {
-        bail!("--sovereign requires `--crypto-backend ml-dsa-65` or `ml-dsa-87`");
+    if args.crypto_backend != CryptoBackend::MlDsa87 {
+        bail!("--sovereign requires --crypto-backend ml-dsa-87 (CNSA 2.0 closed list)");
     }
     if args.signing_key_passphrase_file.is_none() {
         bail!("--sovereign requires an encrypted signing key via --signing-key-passphrase-file");
