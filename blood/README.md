@@ -50,7 +50,7 @@ The four `.tiktoken` vocabulary files (~6.8 MB) are embedded directly from `zig/
 
 ## Commands
 
-Requires Blood `0.0.27` on `PATH` (or `BLOOD=/path/to/blood` for Cargo builds).
+Requires Blood `0.0.27` on `PATH` (or `BLOOD=/path/to/blood` for Cargo builds). On hosts where Blood `>= 0.0.30` is the default toolchain, pass `BLOOD_TOOLCHAIN=0.0.27` (or `BLOOD_TOOLCHAIN=local`).
 
 ```sh
 # Via justfile

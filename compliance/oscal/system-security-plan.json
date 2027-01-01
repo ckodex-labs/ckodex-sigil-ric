@@ -3,8 +3,8 @@
     "uuid": "edfab93c-e0a9-5772-92d4-a36ec0a9f6c0",
     "metadata": {
       "title": "ckodex-safir-tokenizer System Security Plan",
-      "last-modified": "2026-12-31T07:05:45Z",
-      "version": "0.4.0-77-g082e4ae",
+      "last-modified": "2027-01-01T22:02:07Z",
+      "version": "0.4.0-81-g8e4d5d1",
       "oscal-version": "1.2.3",
       "roles": [
         {
@@ -99,7 +99,7 @@
           "uuid": "705dd6f5-f3e3-51c2-a871-91888e018b9d",
           "type": "software",
           "title": "ckodex-safir-tokenizer",
-          "description": "Repository ckodex-safir-tokenizer v0.4.0-77-g082e4ae.",
+          "description": "Repository ckodex-safir-tokenizer v0.4.0-81-g8e4d5d1.",
           "status": {
             "state": "operational"
           }
@@ -210,11 +210,11 @@
             },
             {
               "name": "component-count",
-              "value": "472"
+              "value": "473"
             },
             {
               "name": "quality-score",
-              "value": "93.06"
+              "value": "92.98"
             },
             {
               "name": "quality-grade",
@@ -228,11 +228,11 @@
               "hashes": [
                 {
                   "algorithm": "SHA-384",
-                  "value": "1a90436e09f3bd70e3faad6c2f781263f663e87614014042ac15b59066f7f697c3b94cf084a2433443135e00e5cc907a"
+                  "value": "d48c3b2038df1b5838054c5553695d06ae836ff37cd3fd0189142bde9d78db1a7b0acbe2c330c49909abf1bf517e736d"
                 },
                 {
                   "algorithm": "SHA-256",
-                  "value": "8d876d486a7f8a457c034ca099122632e064cf556a0f52e335049f8c393188e4"
+                  "value": "a0581ab3eafd6b0dbeb9b6c62105ce07bcf7b96e2cb3a54c072c68d5b4a582fa"
                 }
               ]
             }

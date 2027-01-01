@@ -8,13 +8,46 @@ it implements; `docs/RIC-SPEC.md` §10 has the specification's own changelog.
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-13
+## [0.5.0] - 2027-01-01
 
 Waves 1–7 kernel purity, v2 session receipts and gRPC evidence service,
-multi-language offline verifiers and CLI interop, P-384 cryptographic backend
-isolation, MCP tool governance, fuzzing/hardening, and CLI/FFI polish.
+multi-language offline verifiers and CLI interop, post-quantum cryptography
+(FIPS 204 `ML-DSA-87`/`ML-DSA-65`) and strict CNSA 2.0 sovereign TLS 1.3
+hardening, opt-in 5-package Blood (`0.0.27`) workspace, TLA+/TLC formal
+verification, MCP tool governance, fuzzing/hardening, and CLI/FFI polish.
 
 ### Added
+
+- **Post-quantum cryptography & sovereign CNSA 2.0 hardening (`sigil-core`, `sigil-session`, `sigil-grpc`, `sigil-sigstore`, `sigil-ffi`, `sigil-cli`, Go/Python SDKs):**
+  - FIPS 204 `ML-DSA-87` (sovereign CNSA 2.0) and `ML-DSA-65` (commercial PQC)
+    receipt and trust-snapshot signing/verification across Rust, Go 1.27 stdlib
+    `crypto/mldsa`, and Python `ctypes` (`libsigil` FFI), verified by
+    3-language live interop (`tests/fixtures/session/v2_pqc_vectors.json`).
+  - Strict CNSA 2.0 sovereign TLS 1.3 profile (`TLS13_AES_256_GCM_SHA384`,
+    `MLKEM1024`/`SECP384R1MLKEM1024`, `ML-DSA-87`, RSA `>= 3072` leaf cert
+    enforcement, zero 256-bit ECC / TLS 1.2) separated from commercial PQC
+    (`commercial_pqc_crypto_provider`), `--sovereign` requiring `ml-dsa-87` +
+    encrypted key + mTLS or Unix `SO_PEERCRED`, authenticated Encrypt-then-MAC
+    (`SIGIL AUTHENTICATED PRIVATE KEY`) custody, and async telemetry/evidence
+    sinks.
+  - Sovereign outbound TLS 1.3 pinning in `sigil-sigstore` (`tls_backend_preconfigured`),
+    disabling P-256 verification by default behind the opt-in
+    `legacy-public-sigstore-p256` external-boundary derogation feature.
+- **Opt-in Blood (`0.0.27`) workspace (`blood/`):**
+  - 5-member pure-`std` hexagonal workspace (`tiktoken`, `multimodal`, `vt`,
+    `vlm`, `token_trajectory`) with isolated `--rt-prefix` static/shared C ABI
+    builds, `.incbin` vocabulary embedding, opt-in Cargo `blood-backend`
+    features across 4 crates, and 340 SHA-384-pinned conformance replay rows
+    (`ckodex-blood-verify` suites 21–25).
+- **Formal verification & supply-chain hardening (`formal/`, `ci/`, `compliance/`):**
+  - TLA+ / TLC model checking across `SigilPipeline`, `SigilMcpSafety`,
+    `SigilValanceComp`, and `SigilSafety`, plus `MutantCriticalBypass`
+    non-vacuity checking (`just formal` and GitHub Actions `formal` job).
+  - Automated `INV-M1` (zero `mod.rs`) and `INV-M2` (`< 500` LOC production
+    `.rs`) enforcement in `scripts/check_contracts.py`, zero rustdoc warnings
+    (`just doc`), Go `1.27.5` CI toolchain, SHA-256-verified CI tool downloads,
+    multi-arch OCI `@sha256:` container image pinning, and ML-DSA-87-signed
+    CycloneDX 1.7 SBOM + 5 OSCAL 1.2.3 compliance artifacts (`compliance/`).
 
 - **Session receipts v2 & offline verifiers (`sigil-session`, `bindings/go/sessionverify`, `bindings/python/sigil_tiktoken/session_verify/`):**
   - Signed v2 session receipts (`SignedSessionReceipt`, `SessionReceiptBody`,
@@ -100,10 +133,14 @@ isolation, MCP tool governance, fuzzing/hardening, and CLI/FFI polish.
   in `sigil-core` non-test code (`scripts/check_contracts.py`); added
   parallel tokenizer actor (`sigil-core::parallel`) with deterministic
   lowest-index error folding and `zig/tiktoken` native `smp_allocator`.
+- **Cryptographic dependency upgrade & derogation retirement (`deny.toml`, `Cargo.lock`):**
+  - Upgraded to `p384 0.14.0` / `crypto-bigint 0.7.12`, retiring the
+    `RUSTSEC-2026-0387` derogation (`[advisories].ignore = []` in `deny.toml`),
+    and banned `p256` and `x-wing`.
 - **Sigstore consolidation (`sigil-sigstore`):** Consolidated runtime ECDSA
-  P-256/P-384 signing, PKCS#10 CSR signing, and SPKI/SEC1/prehash
-  verification onto `aws-lc-rs`, moving `p256`/`p384` to dev-dependencies, and
-  added `parse_upstream_bundle` / `verify_upstream_bundle` interop.
+  P-384 signing, PKCS#10 CSR signing, and SPKI/SEC1/prehash verification onto
+  `aws-lc-rs`, added `parse_upstream_bundle` / `verify_upstream_bundle` interop,
+  and gated legacy P-256 behind `--features legacy-public-sigstore-p256`.
 - **DLP, multimodal, perception, & virtual terminal hardening:** Enforced
   ASCII word boundaries (`(?-u:\b)`) and decoded-span DLP rescanning in
   `sigil-core`; added coarse-grained parallel modality scanning (`rayon`) with

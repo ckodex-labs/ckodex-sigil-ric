@@ -8,8 +8,9 @@ handled privately.
 
 | Version | Supported |
 |---|---|
-| 0.4.x | yes |
-| 0.3.x and earlier | no; upgrade to 0.4 |
+| 0.5.x | yes |
+| 0.4.x | security fixes only |
+| 0.3.x and earlier | no; upgrade to 0.5 |
 
 ## Reporting a vulnerability
 

@@ -13,7 +13,7 @@ first on whether they keep its guarantees, then on everything else.
 
 ## Development setup
 
-- Rust 1.88 or later (edition 2024) and Zig 0.15.2 (`sigil-core` builds the
+- Rust 1.88 or later (edition 2024) and Zig 0.15.2 (`sigil-tokenizer` builds the
   Zig tokenizer).
 - Tesseract and ffmpeg: the perception tests run them for real and fail,
   rather than skip, when they are missing.
@@ -27,16 +27,19 @@ Every pull request must pass the same lane CI runs:
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+just doc
+just formal
 cargo test --workspace
 python3 scripts/check_contracts.py
 # or all of them, in the CI image:
 dagger run cargo run --manifest-path ci/Cargo.toml -- all
 ```
 
-Enforced by the gates: functions of 50 lines or fewer (`clippy.toml`), no
-`unsafe` outside the two documented FFI boundaries, and line coverage of
-80 % or more. Checked in review: files under 500 lines, and no `unwrap` or
-`expect` outside tests.
+Enforced by the gates: functions of 50 lines or fewer (`clippy.toml`), files
+under 500 lines and zero `mod.rs` (`scripts/check_contracts.py`), no `unsafe`
+outside the documented FFI boundaries, zero rustdoc warnings (`just doc`), and
+line coverage of 80 % or more. Checked in review: no `unwrap` or `expect`
+outside tests.
 
 ## Tests
 

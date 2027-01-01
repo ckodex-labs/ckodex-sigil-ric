@@ -37,7 +37,7 @@ sigil-core             (pure kernel: #![forbid(unsafe_code)], zero fs/net/proces
   ├── sigil-mcp        (tool-definition pinning, MAX_TOOL_ARG_DEPTH=64, response & call gate, IFC taint)
   ├── sigil-multimodal (cross-modal fusion, rayon parallel scan, authority ceiling; opt-in blood-backend → blood/multimodal)
   ├── sigil-perception (image/audio/video/document/code adapters, Qwen2-VL BPE/view; opt-in blood-backend → blood/vlm)
-  ├── sigil-sigstore   (keyless Fulcio/Rekor + aws-lc-rs P-256/P-384 bundle verification)
+  ├── sigil-sigstore   (keyless Fulcio/Rekor + sovereign TLS 1.3/ML-KEM-1024 HTTP; P-256 verification disabled by default, opt-in `legacy-public-sigstore-p256` derogation only)
   ├── sigil-session    (v2 session receipts, restricted JCS, DSSE projection, k-of-n SignedTrustSnapshot, HWM)
   ├── sigil-grpc       (tonic/tower gRPC transport + sigil-session-server bin)
   ├── sigil-server     (SigilSidecar SDK facade → core, mcp, probe, multimodal, s, vt)
@@ -58,10 +58,11 @@ Direction rule: no workspace crate depends on `sigil-cli`, `sigil-server`, or `s
 | ID | Claim | Check | Status |
 |---|---|---|---|
 | INV-M1 | zero `mod.rs` files in `crates/*/src` | `find crates/*/src -name 'mod.rs'` empty | verified |
-| INV-M2 | every production `.rs` file < 500 LOC | `find crates/*/src -name '*.rs' ! -name 'tests.rs' ! -name '*_tests.rs' ! -name 'tests_*.rs' ! -path '*/tests/*' \| xargs wc -l \| awk '$1>=500'` empty | verified |
+| INV-M2 | every production `.rs` file < 500 LOC | `python3 scripts/check_contracts.py` (enforces `INV-M1` and `INV-M2`) | verified |
 | INV-M3 | `sigil-core` pure kernel (`forbid(unsafe_code)`, zero `std::fs`/`process`/`net`) | `python3 scripts/check_contracts.py` | verified |
 | INV-M4 | perception adapters emit no `Verdict` | `! rg 'Verdict::' crates/sigil-perception/src/` | verified |
 | INV-M5 | functions `<= 50` lines workspace-wide | `cargo clippy --workspace --all-targets -- -D warnings` (`clippy::too_many_lines`) | verified |
 | INV-M6 | contract docs, QA scorecard, & doc links in sync | `python3 scripts/check_contracts.py && python3 scripts/check_docs_links.py` | verified |
 | INV-M7 | 3-language session verification parity | `python3 scripts/verify_cross_lang_session.py` | verified |
 | INV-M8 | Blood workspace lint-clean + 5-suite `ckodex-blood-verify` SHA-384 replay (340 rows) | `cd blood && blood check . && blood lint . && blood test .` + `blood_conformance`/`blood_replay`/`blood_trajectory_replay` | verified |
+| INV-M9 | TLA+ formal specs pass TLC + non-vacuity mutant fails `CriticalEnforcement` | `just formal` | verified |

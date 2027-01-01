@@ -125,3 +125,9 @@ Before `RUSTSEC-2026-0387` is removed from `deny.toml`, all of the following MUS
 - **Positive:** Protects network-facing `sigil-session-server` and FIPS deployments with constant-time `aws-lc-rs` P-384 without breaking pure-Rust air-gapped library builds or forcing CMake onto downstream `sigil-core` users who do not enable `sigil-sigstore`.
 - **Negative / Trade-offs:** Requires maintaining dual-backend CI matrix coverage (`default` and `--features aws-lc-p384`) and keeping signature-equality assertions in tests decoupled from deterministic RFC 6979 nonces when `aws-lc-p384` is active.
 - **Follow-up (remaining):** Path 1/2 retirement of the `RUSTSEC-2026-0387` derogation in `deny.toml` once `p384`/`p256` `0.14` (`crypto-bigint >= 0.7.6`) is available offline or air-gap policy standardizes on C/CMake `aws-lc-rs`. `sigil-core` / `sigil-session` / `sigil-grpc` opt-in `aws-lc-p384`, cross-backend interop tests (`crates/sigil-core/tests/crypto_interop.rs`), and `sigil-sigstore` runtime `aws-lc-rs` consolidation are implemented.
+
+---
+
+## Resolution Update (2026-12-31)
+
+**Path 1 completed.** The workspace upgraded to `p384 0.14.0` (`crypto-bigint 0.7.12`), retired the `RUSTSEC-2026-0387` derogation (`[advisories].ignore = []` in `deny.toml`), banned `p256` and `x-wing` in `deny.toml`, added FIPS 204 `ML-DSA-65` and `ML-DSA-87` signers/verifiers in `sigil-core`, and separated the strict CNSA 2.0 sovereign profile (`TLS13_AES_256_GCM_SHA384`, `MLKEM1024` / `SECP384R1MLKEM1024`, `ML-DSA-87`, RSA `>= 3072`) from commercial PQC (`TLS13_CHACHA20_POLY1305_SHA256`, `MLKEM768`, `ML-DSA-65`). `sigil-sigstore` enforces the same sovereign TLS 1.3 profile by default unless `--features legacy-public-sigstore-p256` is explicitly enabled as an external third-party boundary derogation.

@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.7",
-  "serialNumber": "urn:uuid:214d1448-e44b-40f7-abd7-b09dc45062d3",
+  "serialNumber": "urn:uuid:8fc335af-f799-421e-b65b-85f555357768",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-31T07:05:45Z",
+    "timestamp": "2027-01-01T22:02:07Z",
     "tools": {
       "components": [
         {
@@ -20,12 +20,12 @@
       "bom-ref": "0e919771bbf0fc6c",
       "type": "application",
       "name": "ckodex-safir-tokenizer",
-      "version": "0.4.0-77-g082e4ae",
-      "purl": "pkg:cargo/ckodex-safir-tokenizer@0.4.0-77-g082e4ae",
+      "version": "0.4.0-81-g8e4d5d1",
+      "purl": "pkg:cargo/ckodex-safir-tokenizer@0.4.0-81-g8e4d5d1",
       "supplier": {
         "name": "ckodex-safir-tokenizer Authors"
       },
-      "description": "Repository application ckodex-safir-tokenizer v0.4.0-77-g082e4ae",
+      "description": "Repository application ckodex-safir-tokenizer v0.4.0-81-g8e4d5d1",
       "licenses": [
         {
           "license": {
@@ -36,7 +36,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "470ae7aa9fb192f1bf0898257ded55e6c0f803a086e4166537f4a5307c990e5c86eec922e64dfdf95e2eb433276c9715"
+          "content": "db7ea201914453318d068716fda3cf46fa4f27f5f0824c5371816cf5dd8b2743226d5b733d3d9d666630e52a60aaf763"
         }
       ],
       "externalReferences": [
@@ -94,7 +94,7 @@
       "bom-ref": "8b733514e5812074",
       "type": "library",
       "name": "./.github/workflows/release-build-reusable.yml",
-      "version": "0.4.0-77-g082e4ae",
+      "version": "0.4.0-81-g8e4d5d1",
       "cpe": "cpe:2.3:a:.\\/.github\\/workflows\\/release-build-reusable.yml:.\\/.github\\/workflows\\/release-build-reusable.yml:*:*:*:*:*:*:*:*",
       "properties": [
         {
@@ -155,7 +155,7 @@
       "supplier": {
         "name": "ckodex-safir-tokenizer Authors"
       },
-      "description": "Software component ./.github/workflows/release-build-reusable.yml v0.4.0-77-g082e4ae",
+      "description": "Software component ./.github/workflows/release-build-reusable.yml v0.4.0-81-g8e4d5d1",
       "licenses": [
         {
           "license": {
@@ -428,6 +428,71 @@
         "name": "Upstream Maintainers (actions/download-artifact)"
       },
       "description": "Software component actions/download-artifact vv8.0.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "NOASSERTION"
+          }
+        }
+      ],
+      "hashes": [],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:github/actions/setup-java@v6.3.0?package-id=d0ee2c55e6317084",
+      "type": "library",
+      "name": "actions/setup-java",
+      "version": "v6.3.0",
+      "cpe": "cpe:2.3:a:actions\\/setup-java:actions\\/setup-java:v6.3.0:*:*:*:*:*:*:*",
+      "purl": "pkg:github/actions/setup-java@v6.3.0",
+      "properties": [
+        {
+          "name": "syft:package:foundBy",
+          "value": "github-actions-usage-cataloger"
+        },
+        {
+          "name": "syft:package:type",
+          "value": "github-action"
+        },
+        {
+          "name": "syft:package:metadataType",
+          "value": "github-actions-use-statement"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:actions\\/setup-java:actions\\/setup_java:v6.3.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:actions\\/setup_java:actions\\/setup-java:v6.3.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:actions\\/setup_java:actions\\/setup_java:v6.3.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:actions\\/setup:actions\\/setup-java:v6.3.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:actions\\/setup:actions\\/setup_java:v6.3.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:location:0:path",
+          "value": "/.github/workflows/ci.yml"
+        }
+      ],
+      "scope": "excluded",
+      "supplier": {
+        "name": "Upstream Maintainers (actions/setup-java)"
+      },
+      "description": "Software component actions/setup-java vv6.3.0",
       "licenses": [
         {
           "license": {
@@ -2083,7 +2148,7 @@
         }
       ],
       "supplier": {
-        "name": "Marshall Pierce <marshall@mpierce.org>"
+        "name": "Alice Maz <alice@alicemaz.com>"
       },
       "description": "encodes and decodes base64 as bytes or utf8",
       "licenses": [
@@ -2661,7 +2726,7 @@
       "supplier": {
         "name": "RustCrypto Developers"
       },
-      "description": "Buffer types for block processing of data",
+      "description": "Buffer type for block processing of data",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -4270,7 +4335,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/Marwes/combine"
         }
       ],
       "properties": [
@@ -4300,14 +4365,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (combine)"
+        "name": "Markus Westerlind <marwes91@gmail.com>"
       },
-      "description": "Software component combine v4.6.10",
+      "description": "Fast parser combinators on arbitrary streams with zero-copy support.",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -5418,7 +5481,7 @@
       "supplier": {
         "name": "RustCrypto Developers"
       },
-      "description": "Common traits used by cryptographic algorithms",
+      "description": "Common cryptographic traits",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5587,7 +5650,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/dagger/dagger"
         }
       ],
       "properties": [
@@ -5641,9 +5704,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (dagger-sdk)"
+        "name": "kjuulh <contact@kasperhermansen.com>"
       },
-      "description": "Software component dagger-sdk v1.0.0-beta.32",
+      "description": "A dagger sdk for rust, written in rust",
       "licenses": [
         {
           "license": {
@@ -5765,7 +5828,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/TedDriggs/darling"
         }
       ],
       "properties": [
@@ -5795,14 +5858,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (darling)"
+        "name": "Ted Driggs <ted.driggs@outlook.com>"
       },
-      "description": "Software component darling v0.14.4",
+      "description": "A proc-macro library for reading attributes into structs when implementing custom derives.",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -5826,7 +5887,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/TedDriggs/darling"
         }
       ],
       "properties": [
@@ -5880,14 +5941,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (darling_core)"
+        "name": "Ted Driggs <ted.driggs@outlook.com>"
       },
-      "description": "Software component darling_core v0.14.4",
+      "description": "Helper crate for proc-macro library for reading attributes into structs when implementing custom derives. Use https://crates.io/crates/darling in your code.",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -5911,7 +5970,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/TedDriggs/darling"
         }
       ],
       "properties": [
@@ -5965,14 +6024,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (darling_macro)"
+        "name": "Ted Driggs <ted.driggs@outlook.com>"
       },
-      "description": "Software component darling_macro v0.14.4",
+      "description": "Internal support for a proc-macro library for reading attributes into structs when implementing custom derives. Use https://crates.io/crates/darling in your code.",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -6288,7 +6345,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/colin-kiegel/rust-derive-builder"
         }
       ],
       "properties": [
@@ -6342,9 +6399,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (derive_builder)"
+        "name": "Colin Kiegel <kiegel@gmx.de>"
       },
-      "description": "Software component derive_builder v0.12.0",
+      "description": "Rust macro to automatically implement the builder pattern for arbitrary structs.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -6371,7 +6428,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/colin-kiegel/rust-derive-builder"
         }
       ],
       "properties": [
@@ -6441,9 +6498,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (derive_builder_core)"
+        "name": "Colin Kiegel <kiegel@gmx.de>"
       },
-      "description": "Software component derive_builder_core v0.12.0",
+      "description": "Internal helper library for the derive_builder crate.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -6470,7 +6527,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/colin-kiegel/rust-derive-builder"
         }
       ],
       "properties": [
@@ -6540,9 +6597,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (derive_builder_macro)"
+        "name": "Colin Kiegel <kiegel@gmx.de>"
       },
-      "description": "Software component derive_builder_macro v0.12.0",
+      "description": "Rust macro to automatically implement the builder pattern for arbitrary structs.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -6687,7 +6744,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/soc/dirs-rs"
         }
       ],
       "properties": [
@@ -6717,9 +6774,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (dirs)"
+        "name": "Simon Ochsenreither <simon@ochsenreither.de>"
       },
-      "description": "Software component dirs v5.0.1",
+      "description": "A tiny low-level library that provides platform-specific standard locations of directories for config, cache and other data on Linux, Windows, macOS and Redox by leveraging the mechanisms defined by the XDG base/user directory specifications on Linux, the Known Folder API on Windows, and the Standard Directory guidelines on macOS.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -6746,7 +6803,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/dirs-dev/dirs-sys-rs"
         }
       ],
       "properties": [
@@ -6800,9 +6857,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (dirs-sys)"
+        "name": "Simon Ochsenreither <simon@ochsenreither.de>"
       },
-      "description": "Software component dirs-sys v0.4.1",
+      "description": "System-level helper functions for the dirs and directories crates.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -7513,7 +7570,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/eyre-rs/eyre"
         }
       ],
       "properties": [
@@ -7543,9 +7600,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (eyre)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component eyre v0.6.14",
+      "description": "Flexible concrete Error Reporting type built on std::error::Error with customizable Reports",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -8014,7 +8071,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/alexcrichton/filetime"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/alexcrichton/filetime"
         }
       ],
       "properties": [
@@ -8044,9 +8105,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (filetime)"
+        "name": "Alex Crichton <alex@alexcrichton.com>"
       },
-      "description": "Software component filetime v0.2.30",
+      "description": "Platform-agnostic accessors of timestamps in File metadata",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -8574,7 +8635,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/rust-lang/futures-rs"
+        },
+        {
+          "type": "website",
+          "url": "https://rust-lang.github.io/futures-rs"
         }
       ],
       "properties": [
@@ -8604,9 +8669,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (futures)"
+        "name": "rust-lang (github.com)"
       },
-      "description": "Software component futures v0.3.34",
+      "description": "An implementation of futures and streams featuring zero allocations, composability, and iterator-like interfaces.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -8815,7 +8880,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/rust-lang/futures-rs"
+        },
+        {
+          "type": "website",
+          "url": "https://rust-lang.github.io/futures-rs"
         }
       ],
       "properties": [
@@ -8869,9 +8938,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (futures-executor)"
+        "name": "rust-lang (github.com)"
       },
-      "description": "Software component futures-executor v0.3.34",
+      "description": "Executors for asynchronous tasks based on the futures-rs library.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -8989,7 +9058,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/rust-lang/futures-rs"
+        },
+        {
+          "type": "website",
+          "url": "https://rust-lang.github.io/futures-rs"
         }
       ],
       "properties": [
@@ -9043,9 +9116,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (futures-macro)"
+        "name": "rust-lang (github.com)"
       },
-      "description": "Software component futures-macro v0.3.34",
+      "description": "The futures-rs procedural macro implementations.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -9317,7 +9390,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/fizyk20/generic-array.git"
         }
       ],
       "properties": [
@@ -9343,14 +9416,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (generic-array)"
+        "name": "Bart\u0142omiej Kami\u0144ski <fizyk20@gmail.com>"
       },
-      "description": "Software component generic-array v0.14.7",
+      "description": "Generic types implementing functionality of arrays",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -9492,7 +9563,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/graphql-rust/graphql-client"
         }
       ],
       "properties": [
@@ -9562,9 +9633,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (graphql-introspection-query)"
+        "name": "Tom Houl\u00e9 <tom@tomhoule.com>"
       },
-      "description": "Software component graphql-introspection-query v0.3.0",
+      "description": "GraphQL introspection query and response types.",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -9588,6 +9659,10 @@
         {
           "url": "registry+https://github.com/rust-lang/crates.io-index",
           "type": "distribution"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/graphql-rust/graphql-parser"
         },
         {
           "type": "vcs",
@@ -9645,9 +9720,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (graphql-parser)"
+        "name": "Paul Colomiets <paul@colomiets.name>"
       },
-      "description": "Software component graphql-parser v0.4.1",
+      "description": "A parser, AST and serializer for graphql query language and scheme definition language (sometimes called IDL).",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -9674,7 +9749,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/graphql-rust/graphql-client"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/graphql-rust/graphql-client"
         }
       ],
       "properties": [
@@ -9728,9 +9807,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (graphql_client)"
+        "name": "Tom Houl\u00e9 <tom@tomhoule.com>"
       },
-      "description": "Software component graphql_client v0.16.1",
+      "description": "Typed GraphQL requests and responses",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -9757,7 +9836,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/graphql-rust/graphql-client"
         }
       ],
       "properties": [
@@ -9827,9 +9906,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (graphql_client_codegen)"
+        "name": "Tom Houl\u00e9 <tom@tomhoule.com>"
       },
-      "description": "Software component graphql_client_codegen v0.16.1",
+      "description": "Utility crate for graphql_client",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -9856,7 +9935,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/graphql-rust/graphql-client"
         }
       ],
       "properties": [
@@ -9926,9 +10005,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (graphql_query_derive)"
+        "name": "Tom Houl\u00e9 <tom@tomhoule.com>"
       },
-      "description": "Software component graphql_query_derive v0.16.1",
+      "description": "Utility crate for graphql_client",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -10380,7 +10459,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/RustCrypto/utils"
         }
       ],
       "properties": [
@@ -10434,9 +10513,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (hex-literal)"
+        "name": "RustCrypto Developers"
       },
-      "description": "Software component hex-literal v0.4.1",
+      "description": "Macro for converting hexadecimal string to a byte array at compile time",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -10522,7 +10601,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/rust-lang/cargo"
         }
       ],
       "properties": [
@@ -10552,9 +10631,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (home)"
+        "name": "Brian Anderson <andersrb@gmail.com>"
       },
-      "description": "Software component home v0.5.9",
+      "description": "Shared definitions of home directories.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -12123,7 +12202,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/TedDriggs/ident_case"
         }
       ],
       "properties": [
@@ -12177,9 +12256,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (ident_case)"
+        "name": "Ted Driggs <ted.driggs@outlook.com>"
       },
-      "description": "Software component ident_case v1.0.1",
+      "description": "Utility for applying case rules to Rust identifiers.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -12419,7 +12498,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/yaahc/indenter"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/yaahc/indenter"
         }
       ],
       "properties": [
@@ -12449,9 +12532,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (indenter)"
+        "name": "Jane Lusby <jlusby@yaah.dev>"
       },
-      "description": "Software component indenter v0.3.4",
+      "description": "A formatter wrapper that indents the text, designed for error display impls",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -13982,7 +14065,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/rust-lang-nursery/lazy-static.rs"
         }
       ],
       "properties": [
@@ -14036,9 +14119,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (lazy_static)"
+        "name": "Marvin L\u00f6bel <loebel.marvin@gmail.com>"
       },
-      "description": "Software component lazy_static v1.5.1",
+      "description": "A macro for declaring lazily evaluated statics in Rust.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -14310,7 +14393,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://gitlab.redox-os.org/redox-os/libredox.git"
         }
       ],
       "properties": [
@@ -14340,14 +14423,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (libredox)"
+        "name": "4lDO2 <4lDO2@protonmail.com>"
       },
-      "description": "Software component libredox v0.1.25",
+      "description": "Redox stable ABI",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -14636,7 +14717,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/Amanieu/parking_lot"
         }
       ],
       "properties": [
@@ -14662,9 +14743,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (lock_api)"
+        "name": "Amanieu d'Antras <amanieu@gmail.com>"
       },
-      "description": "Software component lock_api v0.4.14",
+      "description": "Wrappers to create fully-featured Mutex and RwLock types. Compatible with no_std.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -16400,7 +16481,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/nushell/nu-ansi-term"
         }
       ],
       "properties": [
@@ -16470,14 +16551,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (nu-ansi-term)"
+        "name": "ogham@bsago.me"
       },
-      "description": "Software component nu-ansi-term v0.50.3",
+      "description": "Library for ANSI terminal colors and styles (bold, underline)",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -17035,7 +17114,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/soc/option-ext.git"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/soc/option-ext"
         }
       ],
       "properties": [
@@ -17089,14 +17172,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (option-ext)"
+        "name": "Simon Ochsenreither <simon@ochsenreither.de>"
       },
-      "description": "Software component option-ext v0.2.0",
+      "description": "Extends `Option` with additional operations",
       "licenses": [
         {
-          "license": {
-            "id": "MPL-2.0"
-          }
+          "expression": "MPL-2.0"
         }
       ],
       "hashes": [
@@ -17183,7 +17264,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/Amanieu/parking_lot"
         }
       ],
       "properties": [
@@ -17237,9 +17318,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (parking_lot)"
+        "name": "Amanieu d'Antras <amanieu@gmail.com>"
       },
-      "description": "Software component parking_lot v0.12.5",
+      "description": "More compact and efficient implementations of the standard synchronization primitives.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -17266,7 +17347,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/Amanieu/parking_lot"
         }
       ],
       "properties": [
@@ -17336,9 +17417,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (parking_lot_core)"
+        "name": "Amanieu d'Antras <amanieu@gmail.com>"
       },
-      "description": "Software component parking_lot_core v0.9.12",
+      "description": "An advanced API for creating custom synchronization primitives.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -18175,7 +18256,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/uutils/platform-info"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/uutils/platform-info"
         }
       ],
       "properties": [
@@ -18229,14 +18314,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (platform-info)"
+        "name": "uutils (github.com)"
       },
-      "description": "Software component platform-info v2.2.1",
+      "description": "A simple cross-platform interface to get info about a system",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -20767,7 +20850,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://gitlab.redox-os.org/redox-os/syscall"
         }
       ],
       "properties": [
@@ -20821,14 +20904,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (redox_syscall)"
+        "name": "Jeremy Soller <jackpot51@gmail.com>"
       },
-      "description": "Software component redox_syscall v0.5.18",
+      "description": "A Rust library to access raw Redox system calls",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -20852,7 +20933,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://gitlab.redox-os.org/redox-os/users"
         }
       ],
       "properties": [
@@ -20906,14 +20987,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (redox_users)"
+        "name": "Jose Narvaez <goyox86@gmail.com>"
       },
-      "description": "Software component redox_users v0.4.6",
+      "description": "A Rust library to access Redox users and groups functionality",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -22406,7 +22485,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/dtolnay/ryu"
         }
       ],
       "properties": [
@@ -22436,9 +22515,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (ryu)"
+        "name": "David Tolnay <dtolnay@gmail.com>"
       },
-      "description": "Software component ryu v1.0.23",
+      "description": "Fast floating point to string conversion",
       "licenses": [
         {
           "expression": "Apache-2.0 OR BSL-1.0"
@@ -23148,7 +23227,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/kjuulh/serde-graphql-input"
         }
       ],
       "properties": [
@@ -23218,9 +23297,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (serde_graphql_input)"
+        "name": "kjuulh (github.com)"
       },
-      "description": "Software component serde_graphql_input v0.1.2",
+      "description": "serde graphql input serializes to graphqls input objects, as used in graphql functions",
       "licenses": [
         {
           "license": {
@@ -23419,7 +23498,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/nox/serde_urlencoded"
         }
       ],
       "properties": [
@@ -23473,9 +23552,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (serde_urlencoded)"
+        "name": "Anthony Ramine <n.oxyde@gmail.com>"
       },
-      "description": "Software component serde_urlencoded v0.7.1",
+      "description": "`x-www-form-urlencoded` meets Serde",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -23734,7 +23813,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/hawkw/sharded-slab"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/hawkw/sharded-slab"
         }
       ],
       "properties": [
@@ -23788,14 +23871,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (sharded-slab)"
+        "name": "Eliza Weisman <eliza@buoyant.io>"
       },
-      "description": "Software component sharded-slab v0.1.7",
+      "description": "A lock-free concurrent slab.",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -23939,7 +24020,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "f2b14c3b2de6bec4121e355747d8ef7117ab43bf0fe2b3fec521d4239e520e9bef5da36b4a1cdc8fbfbb31a3f5b3b2ff"
+          "content": "181e832121f2e8f1b53c9018de29579e4fc88a396145cd3b941ed0e0a72f857be049138de280d9a183068f7f5a9a29dd"
         }
       ],
       "externalReferences": [
@@ -24020,7 +24101,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "ed4394de1b03a67e0b77fb0819d483a83ed20988efb3c76dfbb49036491d1963b7a7c985253392a91fa0645d5908cac4"
+          "content": "62c0e18b98703e6bd0b24932fe64aaacff39759352ef9e5184a3a8023189ad3e9d071094f160de2a8c069bfc7f318080"
         }
       ],
       "externalReferences": [
@@ -24101,7 +24182,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "515cba74ebab270a450a76efb2a28a82303f1f11f6637714e59173ee0934ca1b5a64b845ebfdcb4b7cfc648eefdd983b"
+          "content": "219c636b799c24ae46595f19bf56dadbaf246be1247905e192f7fb6f7c904f8ad7bed1fe458d1528e2fff47865711e75"
         }
       ],
       "externalReferences": [
@@ -24263,7 +24344,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "8aa5a1363a84f9d9c5fcb48cdfb75b36b30482b2b09504f6812ecb257b34f96585a4003f5e9dd19b238e27f780758518"
+          "content": "0cb960764affc1c7c57cd3c78bf6a108243fe17f924a3d6da3b487654ea5dfce482ab1f57f86caa606c7a299526fddb2"
         }
       ],
       "externalReferences": [
@@ -24506,7 +24587,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "4bb33b7dc8dfcc11f493526b96272d60e8a0d131c2474390287d7bd4aa9e131b4811fd3f55e094190f04b21ed3e5ad9e"
+          "content": "2c34ee7ccd721e96f386dbef7eebdaa5bdfba79b407c16dde48989c7482fc8cc4f1c7e7f1da4c3f024a83e2d5df0856a"
         }
       ],
       "externalReferences": [
@@ -24841,7 +24922,7 @@
       ]
     },
     {
-      "bom-ref": "25e0573072dbda49",
+      "bom-ref": "ace3567326c41d7c",
       "type": "library",
       "name": "sigil-sigstore",
       "version": "0.5.0",
@@ -24911,7 +24992,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "990328a65802d46ffa8176c461d2a7444017a754ae6fc6d7078a1652af135c92592e8ded5a714dd41e6d4fafc0cc9059"
+          "content": "7347a647d32d91b0da476371c6ef217e355dcdcb2835b692fea6f56d12cdd7dbf587e95acfecdb70036ecac69ee767a9"
         }
       ],
       "externalReferences": [
@@ -24992,7 +25073,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "bfc8ca844de0e65b3b91a35744914efb17a20c62bba7b2fe6838b83a6f7214ae61e0dd8f127c0a766860092b82254839"
+          "content": "61a3077c41524df9dfbdf45a599640efc018e1ef5e67ff8530dcf56b4b5d8aefb5cf8f1f0792545901acddd70b3dd362"
         }
       ],
       "externalReferences": [
@@ -25073,7 +25154,7 @@
       "hashes": [
         {
           "alg": "SHA-384",
-          "content": "53ef663ce48673e17de6872bdea26477ad694370334135547633c399263248dc14891e4b464b7ee3557231fedb72992a"
+          "content": "6dde77f1fe87022c815cccbc4f4db36fef1610f573626efd4f0f7df7744db553e509a8a15df1683d3b4433b19592c7ee"
         }
       ],
       "externalReferences": [
@@ -26552,11 +26633,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/rapidfuzz/strsim-rs"
+          "url": "https://github.com/dguo/strsim-rs"
         },
         {
           "type": "website",
-          "url": "https://github.com/rapidfuzz/strsim-rs"
+          "url": "https://github.com/dguo/strsim-rs"
         }
       ],
       "properties": [
@@ -27153,7 +27234,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/composefs/tar-rs"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/composefs/tar-rs"
         }
       ],
       "properties": [
@@ -27179,9 +27264,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (tar)"
+        "name": "composefs (github.com)"
       },
-      "description": "Software component tar v0.4.47",
+      "description": "A Rust implementation of a TAR file reader and writer. This library does not currently handle compression, but it is abstract over all I/O readers and writers. Additionally, great lengths are taken to ensure that the entire contents are never required to be entirely resident in memory all at once.",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -27567,7 +27652,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/Amanieu/thread_local-rs"
         }
       ],
       "properties": [
@@ -27621,9 +27706,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (thread_local)"
+        "name": "Amanieu d'Antras <amanieu@gmail.com>"
       },
-      "description": "Software component thread_local v1.1.10",
+      "description": "Per-object thread-local storage",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -29665,7 +29750,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/tokio-rs/tracing"
+        },
+        {
+          "type": "website",
+          "url": "https://tokio.rs"
         }
       ],
       "properties": [
@@ -29719,14 +29808,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (tracing-log)"
+        "name": "Tokio Contributors <team@tokio.rs>"
       },
-      "description": "Software component tracing-log v0.2.0",
+      "description": "Provides compatibility between `tracing` and the `log` crate.",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -29750,7 +29837,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/tokio-rs/tracing"
+        },
+        {
+          "type": "website",
+          "url": "https://tokio.rs"
         }
       ],
       "properties": [
@@ -29804,14 +29895,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (tracing-subscriber)"
+        "name": "Eliza Weisman <eliza@buoyant.io>"
       },
-      "description": "Software component tracing-subscriber v0.3.24",
+      "description": "Utilities for implementing and composing `tracing` subscribers.",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -31221,7 +31310,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/tokio-rs/valuable"
         }
       ],
       "properties": [
@@ -31251,14 +31340,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (valuable)"
+        "name": "tokio-rs (github.com)"
       },
-      "description": "Software component valuable v0.1.1",
+      "description": "Object-safe value inspection, used to pass un-typed structured data across trait-object boundaries.",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -32030,7 +32117,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/MattiasBuelens/wasm-streams/"
         }
       ],
       "properties": [
@@ -32084,9 +32171,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (wasm-streams)"
+        "name": "Mattias Buelens <mattias@buelens.com>"
       },
-      "description": "Software component wasm-streams v0.4.2",
+      "description": "Bridging between web streams and Rust streams using WebAssembly",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -32394,7 +32481,11 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/rustls/webpki-roots"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/rustls/webpki-roots"
         }
       ],
       "properties": [
@@ -32448,14 +32539,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (webpki-roots)"
+        "name": "rustls (github.com)"
       },
-      "description": "Software component webpki-roots v1.0.12",
+      "description": "Mozilla's CA root certificates for use with webpki",
       "licenses": [
         {
-          "license": {
-            "id": "CDLA-Permissive-2.0"
-          }
+          "expression": "CDLA-Permissive-2.0"
         }
       ],
       "hashes": [
@@ -32538,7 +32627,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/harryfei/which-rs.git"
         }
       ],
       "properties": [
@@ -32568,14 +32657,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (which)"
+        "name": "Harry Fei <tiziyuanfang@gmail.com>"
       },
-      "description": "Software component which v6.0.3",
+      "description": "A Rust equivalent of Unix command \"which\". Locate installed executable in cross platforms.",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -35117,7 +35204,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/rodrigocfd/winsafe"
         }
       ],
       "properties": [
@@ -35147,14 +35234,12 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (winsafe)"
+        "name": "Rodrigo Cesar de Freitas Dias <rcesar@gmail.com>"
       },
-      "description": "Software component winsafe v0.0.19",
+      "description": "Windows API and GUI in safe, idiomatic Rust.",
       "licenses": [
         {
-          "license": {
-            "id": "MIT"
-          }
+          "expression": "MIT"
         }
       ],
       "hashes": [
@@ -35474,7 +35559,7 @@
         },
         {
           "type": "vcs",
-          "url": "https://github.com/ckodex-labs/ckodex-sigil-ric.git"
+          "url": "https://github.com/Stebalien/xattr"
         }
       ],
       "properties": [
@@ -35504,9 +35589,9 @@
         }
       ],
       "supplier": {
-        "name": "Upstream Maintainers (xattr)"
+        "name": "Steven Allen <steven@stebalien.com>"
       },
-      "description": "Software component xattr v1.7.0",
+      "description": "unix extended filesystem attributes",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -36651,6 +36736,7 @@
         "pkg:github/actions/attest-sbom@v4.1.0?package-id=057bce93563841c5",
         "pkg:github/actions/checkout@v7.0.1?package-id=59a6287b56ee7240",
         "pkg:github/actions/download-artifact@v8.0.2?package-id=381ae784e7b50600",
+        "pkg:github/actions/setup-java@v6.3.0?package-id=d0ee2c55e6317084",
         "pkg:github/actions/upload-artifact@v7.0.2?package-id=df23a6c91675a780",
         "pkg:github/dagger/dagger-for-github@v8.4.1?package-id=d68ee7d653a3a07e",
         "pkg:github/dtolnay/rust-toolchain@2026?package-id=ba54a435f5430893",
@@ -36668,26 +36754,6 @@
         "pkg:cargo/serde_json@1.0.157?package-id=4222786527fdd7e9",
         "pkg:cargo/sha2@0.11.3?package-id=38e61422e7e63ac7",
         "pkg:cargo/thiserror@2.0.21?package-id=5c9cac00ddda5378"
-      ]
-    },
-    {
-      "ref": "25e0573072dbda49",
-      "dependsOn": [
-        "6f7e5c5dd39fbea4",
-        "pkg:cargo/aws-lc-rs@1.20.0?package-id=d74cc60f738ceed7",
-        "pkg:cargo/base64@0.23.1?package-id=05f1c7f8ff063e41",
-        "pkg:cargo/const-oid@0.10.3?package-id=0ced0585e24134f1",
-        "pkg:cargo/der@0.8.3?package-id=6805cecbdd30df46",
-        "pkg:cargo/hex@0.4.3?package-id=9a814c55e8b0d7a9",
-        "pkg:cargo/p384@0.14.0?package-id=a3610e3e27c025ed",
-        "pkg:cargo/reqwest@0.13.5?package-id=6ab59d424e3f4cbd",
-        "pkg:cargo/serde@1.0.230?package-id=c6841f8785e2890f",
-        "pkg:cargo/serde_json@1.0.157?package-id=4222786527fdd7e9",
-        "pkg:cargo/sha2@0.11.3?package-id=38e61422e7e63ac7",
-        "pkg:cargo/sigstore-trust-root@0.16.0?package-id=ae80494945a4d763",
-        "pkg:cargo/sigstore-types@0.16.0?package-id=37642d87cc6de405",
-        "pkg:cargo/thiserror@2.0.21?package-id=5c9cac00ddda5378",
-        "pkg:cargo/x509-cert@0.3.1?package-id=6c5c3dd194d4b924"
       ]
     },
     {
@@ -36835,6 +36901,29 @@
       ]
     },
     {
+      "ref": "ace3567326c41d7c",
+      "dependsOn": [
+        "6f7e5c5dd39fbea4",
+        "pkg:cargo/aws-lc-rs@1.20.0?package-id=d74cc60f738ceed7",
+        "pkg:cargo/base64@0.23.1?package-id=05f1c7f8ff063e41",
+        "pkg:cargo/const-oid@0.10.3?package-id=0ced0585e24134f1",
+        "pkg:cargo/der@0.8.3?package-id=6805cecbdd30df46",
+        "pkg:cargo/hex@0.4.3?package-id=9a814c55e8b0d7a9",
+        "pkg:cargo/p384@0.14.0?package-id=a3610e3e27c025ed",
+        "pkg:cargo/reqwest@0.13.5?package-id=6ab59d424e3f4cbd",
+        "pkg:cargo/rustls-native-certs@0.8.5?package-id=4f2157c5bf0871aa",
+        "pkg:cargo/rustls-webpki@0.103.17?package-id=a01b51e2ec2f40b4",
+        "pkg:cargo/rustls@0.23.49?package-id=be75528e7b1177aa",
+        "pkg:cargo/serde@1.0.230?package-id=c6841f8785e2890f",
+        "pkg:cargo/serde_json@1.0.157?package-id=4222786527fdd7e9",
+        "pkg:cargo/sha2@0.11.3?package-id=38e61422e7e63ac7",
+        "pkg:cargo/sigstore-trust-root@0.16.0?package-id=ae80494945a4d763",
+        "pkg:cargo/sigstore-types@0.16.0?package-id=37642d87cc6de405",
+        "pkg:cargo/thiserror@2.0.21?package-id=5c9cac00ddda5378",
+        "pkg:cargo/x509-cert@0.3.1?package-id=6c5c3dd194d4b924"
+      ]
+    },
+    {
       "ref": "c0e880cd9fe25e76",
       "dependsOn": [
         "6f7e5c5dd39fbea4",
@@ -36851,11 +36940,11 @@
         "0c27c848b386013e",
         "0dc64b21e1424eb8",
         "1d8d680de71afc10",
-        "25e0573072dbda49",
         "464546ff06a70fe8",
         "6c49a54ff50c7ae9",
         "6f7e5c5dd39fbea4",
         "94b61af290ed2547",
+        "ace3567326c41d7c",
         "c0e880cd9fe25e76",
         "pkg:cargo/anyhow@1.0.105?package-id=bb39eca71fbf9a60",
         "pkg:cargo/clap@4.6.10?package-id=f29841f7555e940a",
@@ -39513,6 +39602,6 @@
     "excludes": [
       "signature"
     ],
-    "value": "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"
+    "value": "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"
   }
 }

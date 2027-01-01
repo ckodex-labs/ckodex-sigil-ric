@@ -33,7 +33,7 @@ flowchart TD
         Normalize["Intake normalization"]
         Detectors["Injection and terminal repaint detectors"]
         TokenizerFirewall["Tokenizer firewall and BPE byte tracking"]
-        ReceiptSigner["ECDSA P-384 admission receipt"]
+        ReceiptSigner["ML-DSA-87 / P-384 admission receipt"]
     end
 
     subgraph DelegationControl["Delegation and authority gate"]
@@ -116,7 +116,9 @@ The engine outputs an admission decision, prints the tokenized byte spans, and r
 
 ### Signed admission receipts
 
-Before a model runs, SIGIL signs the admission receipt using an ECDSA P-384 private key:
+Before a model runs, SIGIL signs the admission receipt using FIPS 204
+`ML-DSA-87` (sovereign CNSA 2.0), `ML-DSA-65` (commercial PQC), or ECDSA P-384
+(`sigil-cli keygen --algorithm ml-dsa-87`):
 
 ```sh
 target/release/sigil-cli scan \
@@ -247,15 +249,15 @@ content it cannot tie to such a receipt at `observe` (RIC-SPEC §4.3).
 
 | Crate | Purpose |
 | --- | --- |
-| `crates/sigil-core` | Pure `#![forbid(unsafe_code)]` kernel: text normalization, detectors, delegation v2, and ECDSA P-384 receipts |
+| `crates/sigil-core` | Pure `#![forbid(unsafe_code)]` kernel: text normalization, detectors, delegation v2, and ML-DSA-87/65 + ECDSA P-384 receipts |
 | `crates/sigil-tokenizer` | Safe Rust FFI wrapper (`RwLock` handle cache) and single `links = "zig_tiktoken"` static build boundary (opt-in `blood-backend`) |
 | `crates/sigil-mcp` | Model Context Protocol content security gate for tool definitions, arguments, and responses |
 | `crates/sigil-probe` | Tokenizer health metrics, drift measurement, and canary probes |
 | `crates/sigil-multimodal` | Cross-modal taint tracking, parallel modality scan, and fusion boundary validation (opt-in `blood-backend`) |
 | `crates/sigil-perception` | Adapters for audio, images, video, documents, code, and VLM reference tokenization (opt-in `blood-backend`) |
-| `crates/sigil-sigstore` | Sigstore keyless signing, `aws-lc-rs` ECDSA verification, and Fulcio/Rekor validation |
+| `crates/sigil-sigstore` | Sigstore keyless signing, sovereign TLS 1.3 default (`legacy-public-sigstore-p256` opt-in), and Fulcio/Rekor validation |
 | `crates/sigil-session` | Offline v2 session receipts, restricted JCS, DSSE projection, and k-of-n trust snapshot verification |
-| `crates/sigil-grpc` | Bounded gRPC `SessionEvidenceService` server, mTLS/authz, hot-reload, health, and telemetry |
+| `crates/sigil-grpc` | Bounded gRPC `SessionEvidenceService` server, sovereign CNSA 2.0 TLS 1.3 mTLS/UDS `SO_PEERCRED`, authz, hot-reload, health, and telemetry |
 | `crates/sigil-s` | Semantic companion layer for composite model verdicts |
 | `crates/sigil-server` | Local sidecar daemon and service interfaces |
 | `crates/sigil-ffi` | C ABI exports, shared library compilation (`libsigil`), and native bindings support |
@@ -269,11 +271,11 @@ SIGIL includes bindings and offline verifiers for multiple runtimes:
 - **Zig**: static, shared, and WebAssembly (`wasm32-freestanding`) builds under `zig/tiktoken/src/lib.zig`.
 - **Blood (`0.0.27`, opt-in)**: 5-member pure-`std` workspace under `blood/` (`tiktoken`, `multimodal`, `vt`, `vlm`, `token_trajectory`) with isolated `--rt-prefix` static/shared C ABI builds, `.incbin` vocabulary embedding, and opt-in Cargo `blood-backend` features. See [blood/README.md](./blood/README.md).
 - **Python**: `ctypes` wrapper (`bindings/python/pyproject.toml`) and `sigil_tiktoken.session_verify` offline v2 verifier package (`python3 -m sigil_tiktoken.session_verify`).
-- **Go**: `cgo` wrapper (`bindings/go/tiktoken`), offline v2 verifier (`bindings/go/sessionverify`), and verifier CLI (`bindings/go/cmd/sigil-verify-session`).
+- **Go (`1.27+`)**: `cgo` wrapper (`bindings/go/tiktoken`), offline v2 verifier (`bindings/go/sessionverify`, including stdlib `crypto/mldsa` for ML-DSA-65/87), and verifier CLI (`bindings/go/cmd/sigil-verify-session`).
 - **C ABI**: stable header (`bindings/c/sigil_tiktoken.h`) and shared library (`crates/sigil-ffi` / `libsigil`).
 - **WebAssembly**: standalone wasm reactor (`zig/tiktoken/zig-out/sigil.wasm` via `scripts/build_wasm.sh`).
 
-All tokenizer bindings maintain byte-for-byte parity with the core Rust engine (the Blood `tiktoken` backend also passes 126/126 differential `ctypes` checks against `zig/tiktoken` across all 7 encodings and 260/260 `sigil-core` tests under `--features sigil-tokenizer/blood-backend`), and the Go and Python session verifiers match `sigil-session` against `tests/fixtures/session/v2_vectors.json`.
+All tokenizer bindings maintain byte-for-byte parity with the core Rust engine (the Blood `tiktoken` backend also passes 126/126 differential `ctypes` checks against `zig/tiktoken` across all 7 encodings and 260/260 `sigil-core` tests under `--features sigil-tokenizer/blood-backend`), and the Go and Python session verifiers match `sigil-session` against both `tests/fixtures/session/v2_vectors.json` (P-384) and `tests/fixtures/session/v2_pqc_vectors.json` (ML-DSA-65/87).
 
 ## Containerized builds and CI pipeline
 
@@ -286,17 +288,16 @@ For native Zig targets and cross-compilation, the build pipeline integrates with
 The attack classes and the tests that block them are listed in
 [docs/QA-SCORECARD.md](./docs/QA-SCORECARD.md). Verification gates include:
 
-- `cargo nextest run --workspace`: **933 tests, 0 failures** (`327` `aws-lc-p384` tests under `--features aws-lc-p384`).
-- `cargo clippy --workspace --all-targets -- -D warnings`, with functions held
-  to 50 lines (`clippy.toml`) and zero `mod.rs` files.
-- `cargo-deny` dependency/advisory/source gate (`deny.toml`), `buf lint`,
-  `scripts/check_contracts.py`, and `scripts/check_docs_links.py`.
+- `cargo nextest run --workspace`: **988 tests, 0 failures** (`366` under `--features aws-lc-p384`, `63` under `sigil-sigstore --features legacy-public-sigstore-p256`).
+- `cargo clippy --workspace --all-targets -- -D warnings`, `just doc` (`RUSTDOCFLAGS="-D warnings"`), functions held to 50 lines (`clippy.toml`), zero `mod.rs` files, and `< 500` LOC production `.rs` enforced by `scripts/check_contracts.py`.
+- `cargo-deny` dependency/advisory/source gate (`deny.toml`, zero ignores), `buf lint`, `scripts/check_contracts.py`, and `scripts/check_docs_links.py`.
+- `just formal`: TLA+ / TLC model checking (`SigilPipeline`, `SigilMcpSafety`, `SigilValanceComp`, `SigilSafety`) plus `MutantCriticalBypass` non-vacuity check.
 - Standalone `cargo-fuzz` harness (`fuzz/fuzz_targets/*.rs`: 6 targets) and
   Go `sessionverify` stdlib fuzz tests (`bindings/go/sessionverify/fuzz_test.go`).
-- Blood workspace (`cd blood && blood check . && blood lint . && blood test .`):
-  24 tests, 0 lint findings, plus 340 SHA-384-pinned conformance rows replayed
-  across `sigil-tokenizer`, `sigil-multimodal`, `sigil-vt`, and
-  `sigil-perception` from `ckodex-blood-verify` suites 21–25.
+- Blood workspace (`just blood-verify`): **25 tests**, 0 lint findings, plus 340
+  SHA-384-pinned conformance rows replayed across `sigil-tokenizer`,
+  `sigil-multimodal`, `sigil-vt`, and `sigil-perception` from
+  `ckodex-blood-verify` suites 21–25.
 - Run `just verify-all` locally, or reproduce CI lanes with Dagger:
 
 ```sh
