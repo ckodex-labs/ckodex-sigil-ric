@@ -164,9 +164,9 @@ dependencies = [
 
 [[package]]
 name = "dagger-sdk"
-version = "1.0.0-beta.32"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "375798d35e3e3575f652e719401c96c3dd363662e9648c5cb0a8572abf84349c"
+checksum = "ca1d9aa2ff5bc5be0d0333c03227fdccdbc9a1d4292b6be030a89dc05bc0ba9d"
 dependencies = [
  "async-trait",
  "base64 0.21.7",
