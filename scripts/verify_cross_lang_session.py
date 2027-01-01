@@ -412,23 +412,258 @@ def _verify_golden_vectors(sigil_cli: Path, go_cli: Path, work: Path) -> None:
                 )
 
 
+def _resolve_libsigil() -> Path:
+    if env_lib := os.environ.get("SIGIL_TIKTOKEN_LIB"):
+        path = Path(env_lib).resolve()
+        if path.is_file():
+            return path
+    names = ("libsigil.dylib", "libsigil.so")
+    roots = [ROOT / "target" / "release", ROOT / "target" / "debug"]
+    if env_dir := os.environ.get("CARGO_TARGET_DIR"):
+        base = Path(env_dir)
+        roots = [base / "release", base / "debug", *roots]
+    for root in roots:
+        for name in names:
+            cand = root / name
+            if cand.is_file():
+                return cand
+    _run(["cargo", "build", "-p", "sigil-ffi", "--release", "--offline"])
+    _run(["bash", "scripts/build_ffi_shared.sh"])
+    for root in roots:
+        for name in names:
+            cand = root / name
+            if cand.is_file():
+                return cand
+    raise RuntimeError("unable to locate or build libsigil shared library")
+
+
+def _verify_pqc_vectors(sigil_cli: Path, go_cli: Path, libsigil: Path, work: Path) -> None:
+    fixtures = json.loads((ROOT / "tests" / "fixtures" / "session" / "v2_pqc_vectors.json").read_text(encoding="utf-8"))
+    py_env = {"PYTHONPATH": str(ROOT / "bindings" / "python"), "SIGIL_TIKTOKEN_LIB": str(libsigil)}
+
+    for vec in fixtures["vectors"]:
+        alg = vec["algorithm"]
+        vdir = work / f"pqc_{alg}"
+        vdir.mkdir()
+        rcpt_path = vdir / "receipt.json"
+        dsse_path = vdir / "receipt.dsse.json"
+        art_path = vdir / "artifact.txt"
+        snap_path = vdir / "snapshot.json"
+        signed_snap_path = vdir / "snapshot.signed.json"
+        policy_path = vdir / "trust_root.json"
+        hwm_path = vdir / "hwm.json"
+
+        rcpt_path.write_text(json.dumps(vec["receipt"]), encoding="utf-8")
+        dsse_path.write_text(json.dumps(vec["dsse_envelope"]), encoding="utf-8")
+        art_path.write_bytes(vec["artifact_utf8"].encode("utf-8"))
+        snap_path.write_text(json.dumps(vec["trust_snapshot"]), encoding="utf-8")
+        signed_snap_path.write_text(json.dumps(vec["signed_trust_snapshot"]), encoding="utf-8")
+        policy_path.write_text(json.dumps(vec["trust_root_policy"]), encoding="utf-8")
+
+        rust_snap = _sigil_json(
+            _run(
+                [
+                    str(sigil_cli),
+                    "--format",
+                    "json",
+                    "trust",
+                    "verify",
+                    "--file",
+                    str(signed_snap_path),
+                    "--trust-root",
+                    str(policy_path),
+                    "--hwm-file",
+                    str(hwm_path),
+                    "--now-unix",
+                    str(vec["now_unix"]),
+                ]
+            )
+        )
+        go_snap = json.loads(
+            _run([str(go_cli), "verify-snapshot", "--file", str(signed_snap_path), "--trust-root", str(policy_path)]).stdout
+        )
+        py_snap = json.loads(
+            _run(
+                [
+                    sys.executable,
+                    "-m",
+                    "sigil_tiktoken.session_verify",
+                    "verify-snapshot",
+                    "--file",
+                    str(signed_snap_path),
+                    "--trust-root",
+                    str(policy_path),
+                ],
+                env=py_env,
+            ).stdout
+        )
+        for lang, out in (("rust", rust_snap), ("go", go_snap), ("python", py_snap)):
+            assert out["valid"] is True, f"{lang} {alg} trust snapshot verify failed: {out}"
+
+        binding = vec["expected_binding"]
+        binding_flags = [
+            "--tenant",
+            binding["tenant_id"],
+            "--session",
+            binding["session_id"],
+            "--turn",
+            binding["turn_id"],
+            "--attempt",
+            binding["attempt_id"],
+            "--now-unix",
+            str(vec["now_unix"]),
+        ]
+
+        for dsse in (False, True):
+            in_path = dsse_path if dsse else rcpt_path
+            extra = ["--dsse"] if dsse else []
+            rust_out = _sigil_json(
+                _run(
+                    [
+                        str(sigil_cli),
+                        "--format",
+                        "json",
+                        "verify-session-receipt",
+                        "--receipt",
+                        str(in_path),
+                        "--artifact",
+                        str(art_path),
+                        "--trust-snapshot",
+                        str(snap_path),
+                        *extra,
+                        *binding_flags,
+                    ]
+                )
+            )
+            go_out = json.loads(
+                _run(
+                    [
+                        str(go_cli),
+                        "verify-receipt",
+                        "--receipt",
+                        str(in_path),
+                        "--artifact",
+                        str(art_path),
+                        "--trust-snapshot",
+                        str(snap_path),
+                        *extra,
+                        *binding_flags,
+                    ]
+                ).stdout
+            )
+            py_out = json.loads(
+                _run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "sigil_tiktoken.session_verify",
+                        "verify-receipt",
+                        "--receipt",
+                        str(in_path),
+                        "--artifact",
+                        str(art_path),
+                        "--trust-snapshot",
+                        str(snap_path),
+                        *extra,
+                        *binding_flags,
+                    ],
+                    env=py_env,
+                ).stdout
+            )
+            assert rust_out["disposition"] == "accept", f"rust {alg} dsse={dsse}: {rust_out}"
+            assert go_out["disposition"] == "accept", f"go {alg} dsse={dsse}: {go_out}"
+            assert py_out["disposition"] == "accept", f"python {alg} dsse={dsse}: {py_out}"
+
+        # Tampered direct signature must fail closed identically across all 3 languages.
+        bad_rcpt = json.loads(json.dumps(vec["receipt"]))
+        sig_hex = bad_rcpt["signature"]["signature"]
+        bad_rcpt["signature"]["signature"] = ("ff" if sig_hex[:2] != "ff" else "00") + sig_hex[2:]
+        bad_path = vdir / "receipt.tampered.json"
+        bad_path.write_text(json.dumps(bad_rcpt), encoding="utf-8")
+        rust_bad = _sigil_json(
+            _run(
+                [
+                    str(sigil_cli),
+                    "--format",
+                    "json",
+                    "verify-session-receipt",
+                    "--receipt",
+                    str(bad_path),
+                    "--artifact",
+                    str(art_path),
+                    "--trust-snapshot",
+                    str(snap_path),
+                    *binding_flags,
+                ],
+                allowed_codes=(1,),
+            )
+        )
+        go_bad = json.loads(
+            _run(
+                [
+                    str(go_cli),
+                    "verify-receipt",
+                    "--receipt",
+                    str(bad_path),
+                    "--artifact",
+                    str(art_path),
+                    "--trust-snapshot",
+                    str(snap_path),
+                    *binding_flags,
+                ],
+                allowed_codes=(1,),
+            ).stdout
+        )
+        py_bad = json.loads(
+            _run(
+                [
+                    sys.executable,
+                    "-m",
+                    "sigil_tiktoken.session_verify",
+                    "verify-receipt",
+                    "--receipt",
+                    str(bad_path),
+                    "--artifact",
+                    str(art_path),
+                    "--trust-snapshot",
+                    str(snap_path),
+                    *binding_flags,
+                ],
+                env=py_env,
+                allowed_codes=(1,),
+            ).stdout
+        )
+        rust_reasons = [r["code"] for r in rust_bad["reasons"]]
+        assert rust_bad["disposition"] == "reject" and "signature_invalid" in rust_reasons, rust_bad
+        assert go_bad["disposition"] == "reject" and "signature_invalid" in (go_bad["reasons"] or []), go_bad
+        assert py_bad["disposition"] == "reject" and "signature_invalid" in (py_bad["reasons"] or []), py_bad
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Live 3-language SIGIL session-evidence interop verifier")
     parser.add_argument("--sigil-cli", default=None, help="Path to sigil-cli binary")
     args = parser.parse_args()
 
     sigil_cli = _resolve_sigil_cli(args.sigil_cli)
+    libsigil = _resolve_libsigil()
     with tempfile.TemporaryDirectory(prefix="sigil-interop-") as tmp:
         work = Path(tmp)
         go_cli = work / "sigil-verify-session"
         _run(["go", "build", "-o", str(go_cli), "./cmd/sigil-verify-session"], cwd=ROOT / "bindings" / "go")
         _verify_trust_lifecycle(sigil_cli, go_cli, work)
         _verify_golden_vectors(sigil_cli, go_cli, work)
+        _verify_pqc_vectors(sigil_cli, go_cli, libsigil, work)
 
     digest = hashlib.sha256(
         (ROOT / "tests" / "fixtures" / "session" / "v2_vectors.json").read_bytes()
     ).hexdigest()[:12]
-    print(f"3-language live session interop passed (Rust/Go/Python, trust v1->v2 revoke + direct/DSSE vectors {digest})")
+    pqc_digest = hashlib.sha256(
+        (ROOT / "tests" / "fixtures" / "session" / "v2_pqc_vectors.json").read_bytes()
+    ).hexdigest()[:12]
+    print(
+        "3-language live session interop passed "
+        f"(Rust/Go/Python, trust v1->v2 revoke + P-384 {digest} + ML-DSA-65/87 {pqc_digest})"
+    )
     return 0
 
 

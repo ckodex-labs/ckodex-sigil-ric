@@ -73,25 +73,44 @@ dtig:
 
 # Check and lint the 5-member Blood workspace
 blood-check:
-    cd blood && blood check . && blood lint .
+    PATH="$HOME/.blood/bin:$PATH" bash -euo pipefail -c 'cd blood && blood check . && blood lint .'
 
 # Run all pure-Blood workspace unit and replay tests
 blood-test:
-    cd blood && blood test .
+    PATH="$HOME/.blood/bin:$PATH" bash -euo pipefail -c 'cd blood && blood test .'
 
 # Build all 5 Blood cdylibs with isolated runtime prefixes into target/blood-cdylib
 blood-cdylib:
     mkdir -p target/blood-cdylib
-    cd blood && for pkg in tiktoken multimodal vt vlm token_trajectory; do blood build "$pkg" --release --emit cdylib --rt-prefix "blood_${pkg}_rt" --emit-header "../target/blood-cdylib/blood_${pkg}.h" -o "../target/blood-cdylib/libblood_${pkg}.dylib"; done
+    PATH="$HOME/.blood/bin:$PATH" bash -euo pipefail -c 'cd blood && for pkg in tiktoken multimodal vt vlm token_trajectory; do blood build "$pkg" --release --emit cdylib --rt-prefix "blood_${pkg}_rt" --emit-header "../target/blood-cdylib/blood_${pkg}.h" -o "../target/blood-cdylib/libblood_${pkg}.dylib"; done'
 
 # Check, test, and verify all 4 Rust crates against opt-in Blood staticlib backends
 blood-verify: blood-check blood-test
-    BLOOD="$(command -v blood)" cargo clippy -p sigil-tokenizer -p sigil-multimodal -p sigil-vt -p sigil-perception --all-targets --features sigil-tokenizer/blood-backend,sigil-multimodal/blood-backend,sigil-vt/blood-backend,sigil-perception/blood-backend -- -D warnings
-    BLOOD="$(command -v blood)" cargo test -p sigil-tokenizer --features blood-backend
-    BLOOD="$(command -v blood)" cargo test -p sigil-tokenizer -p sigil-multimodal --features sigil-tokenizer/blood-backend,sigil-multimodal/blood-backend
-    BLOOD="$(command -v blood)" cargo test -p sigil-tokenizer -p sigil-vt --features sigil-tokenizer/blood-backend,sigil-vt/blood-backend
-    BLOOD="$(command -v blood)" cargo test -p sigil-tokenizer -p sigil-perception --lib --features sigil-tokenizer/blood-backend,sigil-perception/blood-backend
-    BLOOD="$(command -v blood)" cargo test -p sigil-tokenizer -p sigil-perception --features sigil-tokenizer/blood-backend,sigil-perception/blood-backend --test blood_replay
+    PATH="$HOME/.blood/bin:$PATH" BLOOD="$(PATH="$HOME/.blood/bin:$PATH" command -v blood)" cargo clippy -p sigil-tokenizer -p sigil-multimodal -p sigil-vt -p sigil-perception --all-targets --features sigil-tokenizer/blood-backend,sigil-multimodal/blood-backend,sigil-vt/blood-backend,sigil-perception/blood-backend -- -D warnings
+    PATH="$HOME/.blood/bin:$PATH" BLOOD="$(PATH="$HOME/.blood/bin:$PATH" command -v blood)" cargo test -p sigil-tokenizer --features blood-backend
+    PATH="$HOME/.blood/bin:$PATH" BLOOD="$(PATH="$HOME/.blood/bin:$PATH" command -v blood)" cargo test -p sigil-tokenizer -p sigil-multimodal --features sigil-tokenizer/blood-backend,sigil-multimodal/blood-backend
+    PATH="$HOME/.blood/bin:$PATH" BLOOD="$(PATH="$HOME/.blood/bin:$PATH" command -v blood)" cargo test -p sigil-tokenizer -p sigil-vt --features sigil-tokenizer/blood-backend,sigil-vt/blood-backend
+    PATH="$HOME/.blood/bin:$PATH" BLOOD="$(PATH="$HOME/.blood/bin:$PATH" command -v blood)" cargo test -p sigil-tokenizer -p sigil-perception --lib --features sigil-tokenizer/blood-backend,sigil-perception/blood-backend
+    PATH="$HOME/.blood/bin:$PATH" BLOOD="$(PATH="$HOME/.blood/bin:$PATH" command -v blood)" cargo test -p sigil-tokenizer -p sigil-perception --features sigil-tokenizer/blood-backend,sigil-perception/blood-backend --test blood_replay
+
+# Build workspace rustdoc with warnings denied
+doc:
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+
+# Run TLA+ formal model checks (including negative mutant non-vacuity check)
+formal:
+    tmp="$(mktemp -d)" && trap 'rm -rf "$tmp"' EXIT && \
+    (cd formal && \
+      tlc -deadlock -cleanup -metadir "$tmp/pipeline" -config MC/pipeline.cfg SigilPipeline.tla && \
+      tlc -deadlock -cleanup -metadir "$tmp/mcp" -config MC/mcp.cfg SigilMcpSafety.tla && \
+      tlc -deadlock -cleanup -metadir "$tmp/valance" -config MC/composition.cfg SigilValanceComp.tla && \
+      tlc -deadlock -cleanup -metadir "$tmp/safety" -config MC/safety.cfg SigilSafety.tla && \
+      if tlc -deadlock -cleanup -metadir "$tmp/mutant" -config MC/mutant_critical_bypass.cfg MutantCriticalBypass.tla >/dev/null 2>&1; then \
+        echo "ERROR: MutantCriticalBypass unexpectedly passed CriticalEnforcement" >&2; exit 1; \
+      else \
+        rm -f MutantCriticalBypass_TTrace_*.tla MutantCriticalBypass_TTrace_*.bin; \
+        echo "OK: MutantCriticalBypass rejected by CriticalEnforcement"; \
+      fi)
 
 # Run the full local verification suite
-verify-all: fmt clippy test test-aws-lc contracts docs-links audit buf wasm ffi go-test py-test interop dtig
+verify-all: fmt clippy doc test test-aws-lc contracts docs-links audit buf wasm ffi go-test py-test interop blood-verify formal dtig

@@ -8,10 +8,17 @@ use eyre::Result;
 /// cargo deny check advisories bans licenses sources
 pub async fn deny(client: &Query) -> Result<()> {
     rust(client, MSRV)
-        .with_exec(sh("command -v cargo-deny >/dev/null 2>&1 || { \
+        .with_exec(sh("set -eu; command -v cargo-deny >/dev/null 2>&1 || { \
              arch=$(uname -m); \
-             curl -fsSL \"https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-${arch}-unknown-linux-musl.tar.gz\" \
-               | tar -xz --strip-components=1 -C /usr/local/cargo/bin --wildcards '*/cargo-deny'; \
+             case \"$arch\" in \
+               x86_64) sha=\"f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c\" ;; \
+               aarch64) sha=\"7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d\" ;; \
+               *) echo \"unsupported arch: $arch\" >&2; exit 1 ;; \
+             esac; \
+             tmp=$(mktemp -d); trap 'rm -rf \"$tmp\"' EXIT; \
+             curl -fsSL \"https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-${arch}-unknown-linux-musl.tar.gz\" -o \"$tmp/deny.tar.gz\"; \
+             echo \"${sha}  $tmp/deny.tar.gz\" | sha256sum -c -; \
+             tar -xzf \"$tmp/deny.tar.gz\" --strip-components=1 -C /usr/local/cargo/bin --wildcards '*/cargo-deny'; \
              }"))
         .with_exec(sh(
             "CARGO_HOME=/tmp/cargo-deny-home cargo deny check advisories bans licenses sources",
@@ -171,6 +178,7 @@ pub async fn bindings(client: &Query) -> Result<()> {
              go run ./cmd/sigil-bench --json --rounds 1 \
                --corpus ../../bench/corpora/small.json"))
         .with_exec(sh("cargo build -p sigil-cli --release && \
+             SIGIL_TIKTOKEN_LIB=\"$PWD/target/release/libsigil.so\" \
              PATH=\"$PWD/target/release:$PATH\" PYTHONDONTWRITEBYTECODE=1 \
              python3 scripts/verify_cross_lang_session.py"))
         .sync()
@@ -326,11 +334,11 @@ pub async fn sbom(client: &Query, version: &str) -> Result<()> {
     Ok(())
 }
 
-/// Syft, pinned (the version the maintainer's host runs, 2026-11-23).
-const SYFT_IMAGE: &str = "anchore/syft:v1.57.2";
+/// Syft, pinned by OCI multi-arch manifest digest (2026-11-23).
+const SYFT_IMAGE: &str = "anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a";
 
-/// Buf, pinned (the version the maintainer's host runs, 2026-12-13).
-const BUF_IMAGE: &str = "bufbuild/buf:1.76.0";
+/// Buf, pinned by OCI multi-arch manifest digest (2026-12-13).
+const BUF_IMAGE: &str = "bufbuild/buf:1.76.0@sha256:d81ef436d89faaffda2f5241ebccc9e4a5a9c3aed626a2dab1a54086b01487ed";
 
 const RELEASE_BUILD: &str = r#"set -eu
 ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)

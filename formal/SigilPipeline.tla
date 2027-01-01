@@ -5,8 +5,6 @@ CONSTANTS Stages
 
 VARIABLES stage
 
-Stages == {"Init", "Intake", "Taint", "Scan", "Merge", "Emit", "Complete"}
-
 TypeInvariant == stage \in Stages
 
 Init == stage = "Init"

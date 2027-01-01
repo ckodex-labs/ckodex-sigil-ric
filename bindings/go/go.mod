@@ -1,3 +1,3 @@
 module github.com/ckodex-labs/ckodex-sigil-ric/bindings/go
 
-go 1.22
+go 1.27

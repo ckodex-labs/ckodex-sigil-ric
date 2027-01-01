@@ -229,3 +229,47 @@ jobs:
           cargo test -p sigil-tokenizer -p sigil-vt --features sigil-tokenizer/blood-backend,sigil-vt/blood-backend
           cargo test -p sigil-tokenizer -p sigil-perception --lib --features sigil-tokenizer/blood-backend,sigil-perception/blood-backend
           cargo test -p sigil-tokenizer -p sigil-perception --features sigil-tokenizer/blood-backend,sigil-perception/blood-backend --test blood_replay
+
+  formal:
+    name: Formal verification (TLA+ / TLC)
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install tla2tools v1.8.0 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          jar="${tmp}/tla2tools.jar"
+          curl -fsSL "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar" -o "$jar"
+          echo "31fe0a81bb10c68f42b1a3fbfb9b3134122e866bfe6191869291b4d41a55191c  ${jar}" | sha256sum -c -
+          echo "TLA2TOOLS_JAR=${jar}" >> "$GITHUB_ENV"
+
+      - name: Run TLC model checks and mutant non-vacuity check
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          cd formal
+          java -cp "$TLA2TOOLS_JAR" tlc2.TLC -deadlock -cleanup -metadir "$tmp/pipeline" -config MC/pipeline.cfg SigilPipeline.tla
+          java -cp "$TLA2TOOLS_JAR" tlc2.TLC -deadlock -cleanup -metadir "$tmp/mcp" -config MC/mcp.cfg SigilMcpSafety.tla
+          java -cp "$TLA2TOOLS_JAR" tlc2.TLC -deadlock -cleanup -metadir "$tmp/valance" -config MC/composition.cfg SigilValanceComp.tla
+          java -cp "$TLA2TOOLS_JAR" tlc2.TLC -deadlock -cleanup -metadir "$tmp/safety" -config MC/safety.cfg SigilSafety.tla
+          if java -cp "$TLA2TOOLS_JAR" tlc2.TLC -deadlock -cleanup -metadir "$tmp/mutant" -config MC/mutant_critical_bypass.cfg MutantCriticalBypass.tla >/dev/null 2>&1; then
+            echo "ERROR: MutantCriticalBypass unexpectedly passed CriticalEnforcement" >&2
+            exit 1
+          fi
+          rm -f MutantCriticalBypass_TTrace_*.tla MutantCriticalBypass_TTrace_*.bin
+          echo "OK: MutantCriticalBypass rejected by CriticalEnforcement"

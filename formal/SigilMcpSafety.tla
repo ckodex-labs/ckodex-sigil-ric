@@ -46,7 +46,7 @@ ProcessCall(cost, observed_taint, valid_schema) ==
   /\ responded' = valid_schema
   /\ UNCHANGED <<server_trust>>
 
-Next == \E cost \in 0..MaxTokenBudget, t \in TaintRanks, v \in BOOLEAN : ProcessCall(cost, t, v)
+Next == \E cost \in 1..MaxTokenBudget, t \in TaintRanks, v \in BOOLEAN : ProcessCall(cost, t, v)
 
 Spec == Init /\ [][Next]_<<server_trust, accumulated_taint, mcp_evidence, scanned, tokens_used, schema_valid, responded>>
 

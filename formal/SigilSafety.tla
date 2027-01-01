@@ -4,9 +4,6 @@ EXTENDS Naturals, Sequences
 CONSTANTS Severities, Verdicts
 VARIABLES stage, tainted, scanned, verdict, evidence_emitted, provenance_preserved, ranges_bound
 
-Severities == {"None", "Low", "Medium", "High", "Critical"}
-Verdicts == {"Allow", "Flag", "Deny"}
-
 StageOrdering == stage \in {"Init", "Intake", "Taint", "Scan", "Merge", "Emit", "Complete"}
 
 Rank(s) ==
