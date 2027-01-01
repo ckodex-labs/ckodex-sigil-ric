@@ -154,7 +154,6 @@ pub async fn bindings(client: &Query) -> Result<()> {
              python3 -m py_compile bindings/python/sigil_tiktoken/__init__.py \
                bindings/python/sigil_tiktoken/session_verify/*.py \
                bindings/python/benchmark.py && \
-             pytest -p no:cacheprovider bindings/python/tests/test_session_verify.py && \
              python3 bindings/python/benchmark.py --json --rounds 1 \
                --corpus bench/corpora/small.json",
         ))
@@ -164,6 +163,7 @@ pub async fn bindings(client: &Query) -> Result<()> {
         .with_exec(sh(
             "export SIGIL_TIKTOKEN_LIB=$PWD/target/release/libsigil.so \
              PYTHONPATH=$PWD/bindings/python PYTHONDONTWRITEBYTECODE=1 && \
+             pytest -p no:cacheprovider bindings/python/tests/test_session_verify.py && \
              python3 bindings/python/benchmark.py --json --rounds 1 \
                --corpus bench/corpora/small.json",
         ))
