@@ -141,4 +141,24 @@ mod tests {
         assert_eq!(byte_to_unicode(b'A'), u32::from(b'A'));
         assert!(placeholders(2, BloodGridThw { t: 1, h: 3, w: 3 }).is_err());
     }
+
+    #[test]
+    fn blood_vlm_sha384_matches_rust_across_block_boundaries() {
+        // 0..260+ byte lengths covering SHA-384's 112-byte padding and 128-byte block boundaries.
+        for n in [0usize, 1, 27, 28, 29, 31, 32, 33, 63, 64, 65, 531] {
+            let ids: Vec<u32> = (0..n)
+                .map(|i| (i as u32).wrapping_mul(2654435761))
+                .collect();
+            let got: String = ids_sha384(&ids)
+                .expect("blood sha384")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(
+                got,
+                crate::vlm::ids_sha384(&ids),
+                "sha384 mismatch at len={n}"
+            );
+        }
+    }
 }

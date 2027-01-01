@@ -86,12 +86,12 @@ blood-cdylib:
 
 # Check, test, and verify all 4 Rust crates against opt-in Blood staticlib backends
 blood-verify: blood-check blood-test
-    BLOOD="$(command -v blood)" cargo clippy -p sigil-tokenizer -p sigil-multimodal -p sigil-vt -p sigil-perception --all-targets --features blood-backend -- -D warnings
+    BLOOD="$(command -v blood)" cargo clippy -p sigil-tokenizer -p sigil-multimodal -p sigil-vt -p sigil-perception --all-targets --features sigil-tokenizer/blood-backend,sigil-multimodal/blood-backend,sigil-vt/blood-backend,sigil-perception/blood-backend -- -D warnings
     BLOOD="$(command -v blood)" cargo test -p sigil-tokenizer --features blood-backend
-    BLOOD="$(command -v blood)" cargo test -p sigil-multimodal --features blood-backend
-    BLOOD="$(command -v blood)" cargo test -p sigil-vt --features blood-backend
-    BLOOD="$(command -v blood)" cargo test -p sigil-perception --lib --features blood-backend
-    BLOOD="$(command -v blood)" cargo test -p sigil-perception --features blood-backend --test blood_replay
+    BLOOD="$(command -v blood)" cargo test -p sigil-tokenizer -p sigil-multimodal --features sigil-tokenizer/blood-backend,sigil-multimodal/blood-backend
+    BLOOD="$(command -v blood)" cargo test -p sigil-tokenizer -p sigil-vt --features sigil-tokenizer/blood-backend,sigil-vt/blood-backend
+    BLOOD="$(command -v blood)" cargo test -p sigil-tokenizer -p sigil-perception --lib --features sigil-tokenizer/blood-backend,sigil-perception/blood-backend
+    BLOOD="$(command -v blood)" cargo test -p sigil-tokenizer -p sigil-perception --features sigil-tokenizer/blood-backend,sigil-perception/blood-backend --test blood_replay
 
 # Run the full local verification suite
 verify-all: fmt clippy test test-aws-lc contracts docs-links audit buf wasm ffi go-test py-test interop dtig

@@ -98,6 +98,6 @@ Apple Silicon (`darwin arm64`) `ctypes` medians comparing `blood/tiktoken` (`--r
 
 - **Pre-alpha toolchain:** Blood `0.0.27` is pre-alpha with no backward-compatibility guarantee before `1.0`.
 - **Unaudited crypto:** `blood/vlm/` and `blood/token_trajectory/` call `std.crypto.sha384`, which Blood marks unaudited pre-alpha; do not rely on it alone for production cryptographic custody.
-- **Platform verification:** Built and verified on macOS `arm64`. The Linux ELF `.incbin` branch in `blood/tiktoken/assets_embed.c` has not yet been tested on a Linux host.
+- **Platform verification:** Built and verified on macOS `arm64`. The Linux `x86_64` ELF `.incbin` branch in `blood/tiktoken/assets_embed.c` passed `blood build tiktoken --release --emit staticlib` on `ubuntu-latest` (CI run `53058787631`).
 - **C ABI trap checking:** Native Blood `staticlib`/`cdylib` `@export` calls return `0` on trap; Rust wrappers inspect `blood_<pkg>_rt_last_trap_code()` immediately on the same thread when `rc == 0` so traps never masquerade as `Ok`.
 - **Exclusive handle leases:** `std.hot.try_box_new_shared` grants exclusive per-call access, so `sigil-tokenizer`'s `BloodHandle` wraps its opaque `u64` handle in a `Mutex<u64>`.

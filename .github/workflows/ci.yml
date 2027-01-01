@@ -225,7 +225,7 @@ jobs:
       - name: Rust blood-backend tests (4 crates)
         run: |
           cargo test -p sigil-tokenizer --features blood-backend
-          cargo test -p sigil-multimodal --features blood-backend
-          cargo test -p sigil-vt --features blood-backend
-          cargo test -p sigil-perception --lib --features blood-backend
-          cargo test -p sigil-perception --features blood-backend --test blood_replay
+          cargo test -p sigil-tokenizer -p sigil-multimodal --features sigil-tokenizer/blood-backend,sigil-multimodal/blood-backend
+          cargo test -p sigil-tokenizer -p sigil-vt --features sigil-tokenizer/blood-backend,sigil-vt/blood-backend
+          cargo test -p sigil-tokenizer -p sigil-perception --lib --features sigil-tokenizer/blood-backend,sigil-perception/blood-backend
+          cargo test -p sigil-tokenizer -p sigil-perception --features sigil-tokenizer/blood-backend,sigil-perception/blood-backend --test blood_replay
