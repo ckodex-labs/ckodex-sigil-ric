@@ -67,6 +67,10 @@ interop:
 bench-throughput:
     cargo run -p sigil-cli --release -- bench --preset throughput
 
+# Run Rust security-pipeline microbenchmarks across core, vt, mcp, session, and multimodal
+microbench:
+    cargo bench --benches -p sigil-core -p sigil-vt -p sigil-mcp -p sigil-session -p sigil-multimodal
+
 # Run DTIG canonical health check
 dtig:
     dtig health --root . --fail-on-non-conformant
@@ -112,5 +116,14 @@ formal:
         echo "OK: MutantCriticalBypass rejected by CriticalEnforcement"; \
       fi)
 
+# Fast README contract staleness and rule check (no command execution)
+readme-check:
+    readme check
+    readme audit docs/GUIDE.md
+
+# Execute readme.yaml and regenerate README.md, readme.lock.json, and docs/readme/*.svg
+readme:
+    readme run
+
 # Run the full local verification suite
-verify-all: fmt clippy doc test test-aws-lc contracts docs-links audit buf wasm ffi go-test py-test interop blood-verify formal dtig
+verify-all: fmt clippy doc test test-aws-lc contracts docs-links readme-check audit buf wasm ffi go-test py-test interop blood-verify formal dtig

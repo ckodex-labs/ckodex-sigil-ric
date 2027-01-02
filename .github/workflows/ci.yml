@@ -273,3 +273,35 @@ jobs:
           fi
           rm -f MutantCriticalBypass_TTrace_*.tla MutantCriticalBypass_TTrace_*.bin
           echo "OK: MutantCriticalBypass rejected by CriticalEnforcement"
+
+  readme:
+    name: README contract check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-14
+        with:
+          toolchain: stable
+
+      - name: Cache readme binary
+        id: readme-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/bin/readme
+          key: readme-contract-1bb09d38471de9cef8e9dbeec07b7a7dec024b2e-${{ runner.os }}
+
+      - name: Install readme-contract CLI
+        if: steps.readme-cache.outputs.cache-hit != 'true'
+        run: cargo install --git https://github.com/MChorfa/readme-contract.git --rev 1bb09d38471de9cef8e9dbeec07b7a7dec024b2e --locked
+
+      - name: Verify README contract and docs/GUIDE.md
+        run: |
+          readme check
+          readme audit docs/GUIDE.md
