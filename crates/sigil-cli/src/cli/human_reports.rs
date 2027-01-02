@@ -65,10 +65,11 @@ pub fn render_batch_decode(r: &BatchDecodeResult, color: bool) -> String {
     out
 }
 
-pub fn render_keygen(r: &KeygenOutcome, color: bool) -> String {
+pub fn render_keygen(r: &KeygenOutcome, algorithm: &str, color: bool) -> String {
     format!(
-        "  {}  ecdsa-p384 signing key\n  key id      {}\n  private     {}\n  public      {}\n  verify      {}\n",
+        "  {}  {} signing key\n  key id      {}\n  private     {}\n  public      {}\n  verify      {}\n",
         paint(color, style::BOLD, "KEYGEN"),
+        algorithm,
         r.key_id,
         r.private_key_path,
         r.public_key_path,

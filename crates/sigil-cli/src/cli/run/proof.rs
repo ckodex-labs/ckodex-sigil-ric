@@ -17,7 +17,9 @@ pub(super) fn keygen(printer: Printer, command: &KeygenCommand) -> Result<()> {
         });
     }
     let outcome = keygen_command(command)?;
-    printer.emit(&outcome, |o| human_reports::render_keygen(o, printer.color))
+    printer.emit(&outcome, |o| {
+        human_reports::render_keygen(o, command.algorithm.as_str(), printer.color)
+    })
 }
 
 pub(super) fn verify_receipt(
