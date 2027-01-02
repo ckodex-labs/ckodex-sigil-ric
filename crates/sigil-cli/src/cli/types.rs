@@ -321,6 +321,16 @@ pub enum KeyAlgorithmArg {
     MlDsa87,
 }
 
+impl KeyAlgorithmArg {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EcdsaP384 => "ecdsa-p384",
+            Self::MlDsa65 => "ml-dsa-65",
+            Self::MlDsa87 => "ml-dsa-87",
+        }
+    }
+}
+
 #[derive(clap::Args, Debug)]
 pub struct KeygenCommand {
     /// Output path for the PKCS#8 PEM private key.

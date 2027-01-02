@@ -1,0 +1,50 @@
+{
+  "contract": 1,
+  "source_sha256": "8534a0217c10dd673c0f805138f64b577fbc9e6fa38b0ca2187b6face874a637",
+  "results": {
+    "claim.contracts": {
+      "ok": true
+    },
+    "claim.formal": {
+      "ok": true
+    },
+    "claim.go-verifier": {
+      "ok": true,
+      "count": 14
+    },
+    "claim.tests": {
+      "ok": true,
+      "count": 959
+    },
+    "need.1": {
+      "ok": true
+    },
+    "need.2": {
+      "ok": true
+    },
+    "start.1": {
+      "ok": true
+    },
+    "start.2": {
+      "ok": true
+    },
+    "task.1": {
+      "ok": true
+    },
+    "task.2": {
+      "ok": true
+    },
+    "task.3": {
+      "ok": true
+    },
+    "task.4": {
+      "ok": true
+    }
+  },
+  "badge_sha256": {
+    "docs/readme/contracts.svg": "b50755c30c063ae4bb303bb9d325159caa329785345644d69ef8cc2636b8fc8f",
+    "docs/readme/formal.svg": "9c4e15b019dfca7cbbabc0ab5d3952c80a05f9d8f7c5487a841b78657d442c98",
+    "docs/readme/go-verifier.svg": "532398dd1c6e1997d93f9bc2d5f5d765b3cef488cfc38bc6b54ee95a268e70d0",
+    "docs/readme/tests.svg": "797c4caeebfa082b08f97b8f001ef4303e49ffe7b41acd128e7adc63a0e5774e"
+  }
+}

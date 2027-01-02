@@ -51,11 +51,16 @@ fn push_summary(out: &mut String, output: &SigilOutput, color: bool) {
     // ── verdict banner ────────────────────────────────────────────
     out.push_str(&verdict_banner(&a.verdict, color));
     out.push('\n');
+    let injection_score = if a.injection_score == 0.0 {
+        0.0
+    } else {
+        a.injection_score
+    };
     out.push_str(&format!(
         "  severity {} · findings {} · injection {:.2}\n",
         sev(a.max_severity, color),
         a.threat_count,
-        a.injection_score
+        injection_score
     ));
     if let Some(report) = &a.perplexity {
         out.push_str(&format!("  perplexity {}\n", perplexity_line(report)));

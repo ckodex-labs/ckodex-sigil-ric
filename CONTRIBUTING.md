@@ -29,11 +29,16 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 just doc
 just formal
+readme check
+readme audit docs/GUIDE.md
 cargo test --workspace
 python3 scripts/check_contracts.py
 # or all of them, in the CI image:
 dagger run cargo run --manifest-path ci/Cargo.toml -- all
 ```
+
+`README.md`, `readme.lock.json`, and `docs/readme/*.svg` are generated from
+`readme.yaml` by `just readme` (`readme run`). Edit `readme.yaml` only.
 
 Enforced by the gates: functions of 50 lines or fewer (`clippy.toml`), files
 under 500 lines and zero `mod.rs` (`scripts/check_contracts.py`), no `unsafe`

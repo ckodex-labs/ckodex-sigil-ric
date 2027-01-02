@@ -110,10 +110,15 @@ fn render_keygen_outcome_lists_paths() {
         private_key_path: "/tmp/priv.pem".to_string(),
         public_key_path: "/tmp/pub.pem".to_string(),
     };
-    let rendered = render_keygen(&r, false);
+    let rendered = render_keygen(&r, "ml-dsa-87", false);
     assert!(rendered.contains("KEYGEN"));
+    assert!(rendered.contains("ml-dsa-87 signing key"));
+    assert!(!rendered.contains("ecdsa-p384"));
     assert!(rendered.contains("/tmp/priv.pem"));
     assert!(rendered.contains("k1"));
+
+    let p384 = render_keygen(&r, "ecdsa-p384", false);
+    assert!(p384.contains("ecdsa-p384 signing key"));
 }
 
 #[test]

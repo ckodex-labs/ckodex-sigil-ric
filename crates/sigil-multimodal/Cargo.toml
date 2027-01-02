@@ -19,5 +19,9 @@ thiserror.workspace = true
 sigil-core = { path = "../sigil-core" }
 sigil-vt = { path = "../sigil-vt" }
 
+[[bench]]
+name = "multimodal_bench"
+harness = false
+
 [lints]
 workspace = true

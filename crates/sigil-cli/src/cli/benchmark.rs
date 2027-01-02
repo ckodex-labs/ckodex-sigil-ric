@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const BENCH_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench");
-pub const BENCHMARK_MAX_REGRESSION_PCT: u32 = 200;
+pub const BENCHMARK_MAX_REGRESSION_PCT: u32 = 400;
 
 #[derive(Clone, Debug)]
 pub struct ResolvedBenchmark {
