@@ -43,5 +43,9 @@ rand = "0.10"
 tempfile = "3"
 sigil-s = { path = "../sigil-s" }
 
+[[bench]]
+name = "pipeline_bench"
+harness = false
+
 [lints]
 workspace = true

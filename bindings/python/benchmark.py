@@ -3,12 +3,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import statistics
 import sys
 import time
 from pathlib import Path
 
 from sigil_tiktoken import Tokenizer
+
+
+def compute_ns_per_token(samples: list[int], total_tokens: int) -> int:
+    """Return mean nanoseconds per token across all timed rounds."""
+    return sum(samples) // max(total_tokens, 1)
 
 
 def load_corpus(path: Path) -> list[str]:
@@ -56,9 +60,6 @@ def main() -> int:
             parity = parity and all(decoded[i] == corpus[i] for i in range(len(corpus)))
             total_tokens += sum(len(ids) for ids in encoded)
 
-        def ns_per_token(samples: list[int]) -> int:
-            return int(statistics.mean(samples) / max(total_tokens, 1))
-
         result = {
             "language": "python",
             "vocab": args.vocab,
@@ -66,8 +67,8 @@ def main() -> int:
             "rounds": max(1, args.rounds),
             "items": len(corpus),
             "total_tokens": total_tokens,
-            "encode_ns_per_token": ns_per_token(encode_times),
-            "decode_ns_per_token": ns_per_token(decode_times),
+            "encode_ns_per_token": compute_ns_per_token(encode_times, total_tokens),
+            "decode_ns_per_token": compute_ns_per_token(decode_times, total_tokens),
             "roundtrip_parity": parity,
             "specials": bool(args.specials),
         }

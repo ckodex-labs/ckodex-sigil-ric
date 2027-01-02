@@ -23,5 +23,9 @@ conformance = ["dep:libghostty-vt"]
 serde_json.workspace = true
 sha2 = "0.11"
 
+[[bench]]
+name = "vt_bench"
+harness = false
+
 [lints]
 workspace = true

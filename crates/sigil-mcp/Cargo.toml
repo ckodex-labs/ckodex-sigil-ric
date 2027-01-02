@@ -14,5 +14,9 @@ toml.workspace = true
 sigil-core = { path = "../sigil-core" }
 sigil-vt = { path = "../sigil-vt" }
 
+[[bench]]
+name = "mcp_bench"
+harness = false
+
 [lints]
 workspace = true

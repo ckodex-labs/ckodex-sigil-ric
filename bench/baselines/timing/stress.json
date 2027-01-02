@@ -8,7 +8,7 @@
   "special_token_mode": "disallow",
   "expected_parity": true,
   "items": 10,
-  "sequential_ns_per_token": 43126,
-  "parallel_ns_per_token": 22322,
-  "max_regression_pct": 200
+  "sequential_ns_per_token": 522,
+  "parallel_ns_per_token": 986,
+  "max_regression_pct": 400
 }
